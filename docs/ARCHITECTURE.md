@@ -34,7 +34,9 @@ ZeroXFourRouter.sol (Peripheral Privacy Router)
  ├── Verifies commitment preimage & forwards native `bytes proof` to OpenFourCore.buyByBudget()
  ├── Transfers ordinary purchases to the committer or credits the one-time router balance
  ├── Refunds exact unused BNB (bucket - actualSpent) & enforces 2% timeout fee on expired unrevealed commits
- └── Supports optional post-launch stealth buys during Open Curve
+ ├── Supports optional post-launch stealth buys during Open Curve
+ └── Accepts EIP-712 signed exits. The relayer submits a raw withdrawal,
+     a curve sale, or a PancakeSwap V2 sale after graduation.
 
          │  OpenFourCore.buyByBudget(..., bytes calldata proof)
          ▼
@@ -60,17 +62,17 @@ Reveals execute individually in block order. The first tranche has a fixed price
   - Every participant revealing within `sealedSupplyCap` fills at the exact same price regardless of block ordering inside the Reveal Window.
 - **Segment 2 — Smooth Linear-Slope Bonding Curve (`sold ∈ [sealedSupplyCap, saleAmount]`)**:
   - Starts smoothly at `P(sealedSupplyCap) = fairPrice` (zero price cliff) and rises linearly to `endPrice = (2 * bondQuoteTarget * 1e18 / bondSupply) - fairPrice`.
-  - Forward integral (`evaluate`) uses exact trapezoidal area; reverse integral (`evaluateReverse` for `buyByBudget`) solves the closed-form quadratic in `O(1)` using `Math.sqrt`.
-  - Selling `saleAmount` raises `raiseAmount` exactly, triggering `vault.isSoldOut() == true` and automatic PancakeSwap V2 graduation via `ZeroXFourMigrateModule`.
+  - Forward quotes integrate the price schedule with integer rounding. For budget orders, `evaluateReverse` uses a bounded binary search of up to 96 iterations.
+  - The vault reports sold out with at most one whole token (1e18 units) unsold. Migration checks router availability and both liquidity balances, burns the residual sale amount, seeds the V2 pool with the reserved tokens and quote, sends LP tokens to the dead address and records the migrated pool.
 
 ### 3.2 Trade Policy & Anti-Snipe Gate (`ZeroXFourTradeModule`)
 Implements `IOpenFourTradeModule` (strictly `view`, returns `allowed = false` with ABI-encoded custom errors):
-- **Phase 1 (`timestamp < commitEnd`)**: Rejects all buys and sells with `SealedWindowActive(commitEnd)`. **0-block sniping is impossible.**
+- **Phase 1 (`timestamp < commitEnd`)**: Rejects all buys and sells with `SealedWindowActive(commitEnd)`.
 - **Phase 2 (`commitEnd <= timestamp < revealEnd`)**:
   - Rejects sells with `SellLockedDuringReveal(revealEnd)`.
   - Requires `ctx.trader == authorizedRouter` (prevents bypassing Commit-Reveal with direct plaintext buys).
   - Decodes `RevealProof` from `ctx.proof`: verifies `commitId` has not been used in `CustomData`, verifies Groth16 proof if `zkMerkleRoot != 0`, enforces per-nullifier (ZK mode) or per-committer (public sealed mode) hard cap `maxPerParticipant`.
-- **Phase 3 (`timestamp >= revealEnd`)**: Open market — permits both direct `OpenFourCore` buys/sells (full ecosystem compatibility) and `ZeroXFourRouter.stealthBuy` with optional per-trade bounds.
+- **Phase 3 (`timestamp >= revealEnd`)**: Open market — permits both direct `OpenFourCore` buys/sells and `ZeroXFourRouter.stealthBuy` with optional per-trade bounds.
 
 ### 3.3 Stateful Audit & Nullifier Hook (`ZeroXFourCustomDataModule`)
 Implements `IOpenFourCustomDataModule` (`afterHook` & `onMigrate` restricted to `onlyFourCore`):
@@ -84,13 +86,19 @@ Implements `IOpenFourCustomDataModule` (`afterHook` & `onMigrate` restricted to 
 - **Public Signals (4)**:
   1. `merkleRoot` — verified against `CustomData.zkMerkleRoot`
   2. `tokenAddress` — `uint160(token)`, prevents cross-token proof replay
-  3. `nullifierHash` — `Poseidon(identitySecret, tokenAddress)`, prevents double-claiming
-  4. `recipientBinding` — `uint160(stealthRecipient)`, prevents mempool proof theft/front-running
+  3. `nullifierHash` — `Poseidon(identitySecret, tokenAddress)`, groups reveals by identity within this launch for a cumulative cap. Multiple fills are permitted within the cap. These fills are linkable
+  4. `recipientBinding` — `uint160(stealthRecipient)`, binds this proof to the specified recipient
 - The browser generates proofs locally with `snarkjs`. The verifier runs on the local fork.
 
 ---
 
-## 4. Threat Model & Privacy Boundaries
+## 4. Execution costs and verification
+
+OpenFour fees apply. The trade module can charge an additional configured buy or sell fee up to 10% per side. Unrevealed commitments can be refunded after expiry, subject to the router timeout penalty (2% by default). A signed relayed sale can pay a relayer up to 2% of gross BNB proceeds. The minimum output check is applied **before** deducting that fee. A raw token withdrawal bypasses the sale.
+
+The in-memory Hardhat suite uses mocks for boundary conditions. The launcher separately runs the lifecycle against OpenFour and PancakeSwap V2 on a local BSC testnet fork. Neither run is evidence of a public deployment or an independent audit. Groth16 setup is local and intended only for demonstration.
+
+## 5. Threat Model & Privacy Boundaries
 
 | Threat / Vector | Mitigation in 0xFour | Residual Limitation / Next Milestone |
 | --- | --- | --- |
@@ -98,6 +106,6 @@ Implements `IOpenFourCustomDataModule` (`afterHook` & `onMigrate` restricted to 
 | **Bid-size leakage during Commit** | Standardized deposit buckets (`0.01 / 0.05 / 0.1 / 0.5 / 1.0 / 2.0 BNB`) hide exact target spend inside commitment hash; excess refunded on Reveal. | Exact executed spend becomes visible on Reveal via `OpenFourCore.TradeExecuted` (required for global curve auditability). |
 | **Allowlist privacy** | A proof establishes membership while keeping the identity secret in the browser. The circuit uses a per-token nullifier. | The deposit wallet, tier, time and subsequent reveal are public. Funding and payout activity can link addresses. |
 | **Proof front-running in Reveal mempool** | `recipientBinding = uint160(stealthRecipient)` is constrained inside the Groth16 circuit and checked on-chain against the Reveal recipient. | The reveal transaction and recipient are visible to observers. |
-| **One-time account tracking** | A fresh signing key can authorize a relayed exit from the router. | The one-time address is public. The browser generates independent keys, so a scan of announcements cannot recover the signing key. Backups and browser storage contain unencrypted secrets. |
-| **Empty-commit griefing (slot squatting)** | Expired unrevealed commitments can be refunded after `revealEnd` with a `2%` (200 bps) timeout fee sent to treasury. | High-value launches can tune timeout fee via router governance. |
+| **One-time account tracking** | A fresh signing key can authorize a relayed exit from the router. | The one-time address is public. The browser generates independent keys, so a scan of announcements cannot recover the signing key. Downloaded backups are encrypted. Browser storage is plaintext. Loss of both the local state and backup makes the keys unrecoverable. |
+| **Empty-commit griefing (slot squatting)** | Expired unrevealed commitments can be refunded after `revealEnd` with a `2%` (200 bps) timeout fee sent to treasury. | The router owner can update this fee up to 10%. The applicable rate may change before a refund. |
 | **Multiple identities** | The module applies caps by committer or nullifier. | One person can control several eligible identities. The exported disclosure JSON is a user-provided record and requires independent verification. |

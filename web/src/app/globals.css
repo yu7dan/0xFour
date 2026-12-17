@@ -1722,3 +1722,23 @@ dialog::backdrop {
     gap: 5px;
   }
 }
+
+.vault-backup label {
+  display: block;
+  margin-top: 14px;
+  font-size: 13px;
+}
+.vault-backup label input {
+  margin-top: 7px;
+  min-width: 0;
+}
+.vault-backup label.vault-replace {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.vault-backup .vault-replace input {
+  width: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}

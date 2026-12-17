@@ -120,6 +120,15 @@ export function TokenTerminal({
     STANDARD_BUCKETS.find((v) => Number(v) >= Number(actualSpend)) || "";
   const [minTokens, setMin] = useState("1");
   const [minExit, setExit] = useState("");
+  const [exitReceipt, setExitReceipt] = useState<{
+    owner: string;
+    token: string;
+    recipient: string;
+    txHash: string;
+    net: string;
+    fee: string;
+    raw: boolean;
+  } | null>(null);
   const [modal, setModal] = useState<
     "order" | "swap" | "privacy" | "clock" | null
   >(null);
@@ -144,6 +153,8 @@ export function TokenTerminal({
   const balanceRequest = React.useRef(0);
   useEffect(() => {
     setPayoutAddr(walletAddr);
+    setExit("");
+    setExitReceipt(null);
     setWalletBnb(null);
     setWalletTok(null);
     setStealthBals({});
@@ -718,10 +729,25 @@ export function TokenTerminal({
         order,
       });
 
-      const res = await apiPost<{ ok: boolean; bnbOut: string }>(
-        "/api/relay/stealth-exit",
-        { order, signature },
-      );
+      const res = await apiPost<{
+        ok: boolean;
+        bnbOut: string;
+        relayerFee: string;
+        txHash: string;
+      }>("/api/relay/stealth-exit", { order, signature });
+      setExitReceipt({
+        owner: walletAddr,
+        token: tk.address,
+        recipient: targetPayout,
+        txHash: res.txHash,
+        net: withdrawRawTokens ? ethers.formatEther(bal) : res.bnbOut,
+        fee: res.relayerFee,
+        raw: withdrawRawTokens,
+      });
+      setExit("");
+      setSwapInput("");
+      setQuoteOutWei(0n);
+      setRailTab("buy");
       notify(
         withdrawRawTokens
           ? `${t.toastStealthWithdrew} (${shortAddr(targetPayout)})`
@@ -1592,6 +1618,43 @@ export function TokenTerminal({
                       </button>
                     )}
                   </div>
+                  {exitReceipt &&
+                    exitReceipt.owner === walletAddr &&
+                    exitReceipt.token === tk.address && (
+                      <div className="note section" role="status">
+                        <div className="between">
+                          <b>
+                            {exitReceipt.raw
+                              ? l("Withdrawal complete", "提取成功")
+                              : l("Sale complete", "卖出成功")}
+                          </b>
+                          <button
+                            className="mini"
+                            onClick={() => setExitReceipt(null)}
+                          >
+                            {l("Dismiss", "收起")}
+                          </button>
+                        </div>
+                        <KV label={l("Received", "实际到账")}>
+                          {exitReceipt.raw ? (
+                            exitReceipt.net + " " + tk.symbol
+                          ) : (
+                            <Bnb>{exitReceipt.net}</Bnb>
+                          )}
+                        </KV>
+                        {!exitReceipt.raw && (
+                          <KV label={l("Relay fee", "中继费")}>
+                            <Bnb>{exitReceipt.fee}</Bnb>
+                          </KV>
+                        )}
+                        <KV label={l("Recipient", "收款地址")}>
+                          <Copy value={exitReceipt.recipient} />
+                        </KV>
+                        <KV label={l("Transaction", "交易哈希")}>
+                          <Copy value={exitReceipt.txHash} />
+                        </KV>
+                      </div>
+                    )}
                   {railTab !== "stealth" ? (
                     form
                   ) : (

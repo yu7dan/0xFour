@@ -1,0 +1,246 @@
+import { ethers } from "ethers";
+import type { LocalReceipt, StealthPosition, ZkIdentityPass } from "./api";
+
+export const maxBackupBytes = 4 * 1024 * 1024;
+export const vaultKeys = {
+  orders: "zeroxfour_receipts_v2",
+  positions: "zeroxfour_stealth_vault_v2",
+  identity: "zeroxfour_zk_pass_v2",
+};
+export interface Scope {
+  chain: number;
+  deployment: string;
+  router: string;
+  wallet: string;
+}
+export interface VaultData {
+  scope: Scope;
+  orders: LocalReceipt[];
+  positions: StealthPosition[];
+  identity: ZkIdentityPass;
+}
+type Commit = (secret: bigint) => Promise<string>;
+const format = "0xFour-vault-v1";
+const encoder = new TextEncoder();
+const random = (size: number) => crypto.getRandomValues(new Uint8Array(size));
+function check(value: unknown): asserts value {
+  if (!value) throw Error("Invalid backup");
+}
+function bytes(s: string, length?: number) {
+  check(typeof s === "string" && ethers.isHexString(s, length ?? true));
+  return Uint8Array.from(ethers.getBytes(s));
+}
+async function key(password: string, salt: Uint8Array<ArrayBuffer>) {
+  check(password.trim().length >= 12 && password.length <= 1024);
+  const raw = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(password),
+    "PBKDF2",
+    false,
+    ["deriveKey"],
+  );
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", hash: "SHA-256", salt, iterations: 600000 },
+    raw,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}
+function params(iv: Uint8Array<ArrayBuffer>) {
+  return { name: "AES-GCM", iv, additionalData: encoder.encode(format) };
+}
+export async function encryptVault(data: VaultData, password: string) {
+  const salt = random(16),
+    iv = random(12);
+  const encrypted = await crypto.subtle.encrypt(
+    params(iv),
+    await key(password, salt),
+    encoder.encode(JSON.stringify(data)),
+  );
+  const file = JSON.stringify({
+    format,
+    salt: ethers.hexlify(salt),
+    iv: ethers.hexlify(iv),
+    data: ethers.encodeBase64(new Uint8Array(encrypted)),
+  });
+  check(file.length <= maxBackupBytes);
+  return file;
+}
+export async function decryptVault(
+  file: string,
+  password: string,
+  scope: Scope,
+  commit: Commit,
+): Promise<VaultData> {
+  check(file.length <= maxBackupBytes);
+  const envelope = JSON.parse(file);
+  check(envelope.format === format && typeof envelope.data === "string");
+  const decrypted = await crypto.subtle.decrypt(
+    params(bytes(envelope.iv, 12)),
+    await key(password, bytes(envelope.salt, 16)),
+    Uint8Array.from(ethers.decodeBase64(envelope.data)),
+  );
+  const data: VaultData = JSON.parse(new TextDecoder().decode(decrypted));
+  await validateVault(data, scope, commit);
+  return data;
+}
+
+const decimal = (x: string) => typeof x === "string" && /^\d{1,78}$/.test(x);
+const validTime = (n: number) => Number.isSafeInteger(n) && n > 0;
+const same = (a: string, b: string) =>
+  ethers.getAddress(a) === ethers.getAddress(b);
+function unique(list: string[]) {
+  check(new Set(list).size === list.length);
+}
+export async function validateVault(
+  data: VaultData,
+  scope: Scope,
+  commit: Commit,
+) {
+  const { identity, orders, positions, scope: s } = data;
+  if (
+    s.chain !== scope.chain ||
+    s.deployment !== scope.deployment ||
+    !same(s.router, scope.router) ||
+    !same(s.wallet, scope.wallet)
+  )
+    throw Error("Scope mismatch");
+  check(Array.isArray(orders) && Array.isArray(positions));
+  check(
+    decimal(identity.secretDec) &&
+      BigInt(identity.secretDec) < 1n << 248n &&
+      decimal(identity.commitmentDec),
+  );
+  check(validTime(identity.createdAt) && typeof identity.label === "string");
+  check((await commit(BigInt(identity.secretDec))) === identity.commitmentDec);
+  const start = scope.chain === 31337 ? Date.parse(scope.deployment) : 0;
+  function destination(p: LocalReceipt | StealthPosition) {
+    check(
+      validTime(p.createdAt) &&
+        p.createdAt >= start &&
+        ethers.isAddress(p.tokenAddress),
+    );
+    check(
+      typeof p.tokenSymbol === "string" && ethers.isHexString(p.viewTag, 1),
+    );
+    if (p.stealthPrivateKey === "") {
+      check(
+        "commitHash" in p &&
+          same(p.stealthAddress, scope.wallet) &&
+          p.ephemeralPubKey === "0x02",
+      );
+    } else {
+      check(
+        ethers.isHexString(p.stealthPrivateKey, 32) &&
+          ethers.isHexString(p.ephemeralPubKey, 33),
+      );
+      check(
+        same(
+          ethers.computeAddress(new ethers.SigningKey(p.stealthPrivateKey)),
+          p.stealthAddress,
+        ),
+      );
+    }
+  }
+  for (const p of positions) {
+    destination(p);
+    check(
+      p.owner &&
+        same(p.owner, scope.wallet) &&
+        (p.source === "stealth_buy" || p.source === "reveal"),
+    );
+    check(p.id === [p.tokenAddress, p.stealthAddress].join("-").toLowerCase());
+  }
+  for (const r of orders) {
+    destination(r);
+    check(
+      same(r.committer, scope.wallet) &&
+        ethers.isHexString(r.commitId, 32) &&
+        ethers.isHexString(r.salt, 32),
+    );
+    check(
+      typeof r.revealed === "boolean" &&
+        (r.refunded === undefined || typeof r.refunded === "boolean"),
+    );
+    check(decimal(r.minTokensOutWei) && BigInt(r.minTokensOutWei) > 0n);
+    const spend = ethers.parseEther(r.actualSpendBnb);
+    check(spend > 0n && spend <= ethers.parseEther(r.bucketBnb));
+    check(
+      r.commitHash ===
+        ethers.keccak256(
+          ethers.AbiCoder.defaultAbiCoder().encode(
+            ["address", "address", "uint256", "uint256", "bytes32"],
+            [
+              r.tokenAddress,
+              r.stealthAddress,
+              spend,
+              r.minTokensOutWei,
+              r.salt,
+            ],
+          ),
+        ),
+    );
+  }
+  unique(orders.map((r) => r.commitHash));
+  unique(orders.map((r) => r.commitId.toLowerCase()));
+  unique(positions.map((p) => p.id));
+}
+
+// Read again at confirmation time. Preserve unrelated accounts and newer local
+// receipts. An identified transaction may replace its own pre-broadcast draft.
+export function restoreVault(
+  store: Storage,
+  data: VaultData,
+  expectedIdentity: string | undefined,
+  replace: boolean,
+) {
+  const { orders, positions, identity } = vaultKeys;
+  const before = [orders, positions, identity].map((k) => store.getItem(k));
+  const receipts: LocalReceipt[] = JSON.parse(before[0] ?? "[]");
+  const accounts: StealthPosition[] = JSON.parse(before[1] ?? "[]");
+  const previous = JSON.parse(before[2] ?? "null");
+  check(
+    previous?.commitmentDec === expectedIdentity &&
+      Array.isArray(receipts) &&
+      Array.isArray(accounts),
+  );
+  for (const r of data.orders) {
+    const found = receipts.findIndex(
+      (x) => x.commitHash === r.commitHash && same(x.committer, r.committer),
+    );
+    check(
+      !receipts.some(
+        (x, i) =>
+          i !== found && x.commitId.toLowerCase() === r.commitId.toLowerCase(),
+      ),
+    );
+    if (found < 0) receipts.unshift(r);
+    else if (receipts[found].commitId === r.commitHash) receipts[found] = r;
+  }
+  for (const p of data.positions) {
+    const found = accounts.find((x) => x.id === p.id);
+    if (!found) accounts.unshift(p);
+    else
+      check(
+        found.stealthPrivateKey === p.stealthPrivateKey &&
+          (!found.owner || same(found.owner, data.scope.wallet)),
+      );
+  }
+  const active: ZkIdentityPass =
+    previous && !replace ? previous : data.identity;
+  const keys = [orders, positions, identity];
+  const saved = [receipts, accounts, active].map((x) => JSON.stringify(x));
+  let i = 0;
+  try {
+    for (; i < keys.length; i++) store.setItem(keys[i], saved[i]);
+  } catch (err) {
+    while (i-- > 0) {
+      const prior = before[i];
+      if (prior === null) store.removeItem(keys[i]);
+      else store.setItem(keys[i], prior);
+    }
+    throw err;
+  }
+  return active;
+}

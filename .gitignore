@@ -26,3 +26,6 @@ coverage/
 .DS_Store
 .idea/
 .vscode/
+
+# Internal competition planning
+/docs/参赛推进计划.md

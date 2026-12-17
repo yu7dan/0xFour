@@ -4,6 +4,8 @@ A sealed-order token launchpad built on [Four.meme OpenFour](https://github.com/
 
 **Local demo only.** The app uses an isolated Hardhat fork of BSC testnet. Use the local test wallet. Never deposit real funds or import a personal key. The contracts have not been independently audited.
 
+![0xFour markets on the local fork](docs/markets.png)
+
 ## Try the lifecycle
 
 1. **Sealed launch** — create a token with launch windows, project links, a fixed-price allocation and an optional Groth16 membership check. Deposit a standard BNB tier. Keep the receipt to reveal your exact budget and minimum output. Missed reveals can be refunded after the deadline, less the timeout fee.
@@ -25,11 +27,16 @@ node scripts/setup.mjs
 
 Setup checks out pinned upstream sources, installs locked dependencies, generates **demo-only** proving material and compiles the contracts. The launcher builds the app, forks block 148973271, deploys on chain 31337 and seeds sample markets. Open [127.0.0.1:3000](http://127.0.0.1:3000). Ports 3000, 4000 and 8545 must be free. Keep the services on loopback. Ctrl+C stops the demo. Relaunching creates a new chain with fresh state.
 
+## Back up a sealed order
+
+Open **Portfolio → Encrypted backup**. Save the encrypted JSON and keep the password separately. On a fresh browser, reconnect the same wallet to the same deployment, choose **Restore from file**, decrypt and review. A different browser identity is preserved unless you explicitly select replacement. Back it up before replacing it. Losing the password prevents backup recovery. Restarting the demo creates a different deployment.
+
 ## Verify
 
 ```sh
 node scripts/check-local.cjs --fresh   # immediately after launch, omit --fresh as windows expire
 node scripts/check-orders.cjs
+node scripts/check-backup.cjs
 npm --prefix web run typecheck
 npm --prefix backend run typecheck
 (cd openfour-docs/developer/startup && ../node_modules/.bin/hardhat test --network hardhat test/zeroxfour.test.js)

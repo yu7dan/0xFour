@@ -1,3 +1,4 @@
+import { vaultKeys } from "./vaultBackup";
 import { ethers } from "ethers";
 
 export const API_BASE =
@@ -271,9 +272,9 @@ export interface ZkIdentityPass {
   createdAt: number;
 }
 
-const RECEIPTS_KEY = "zeroxfour_receipts_v2";
-const STEALTH_KEY = "zeroxfour_stealth_vault_v2";
-const ZK_PASS_KEY = "zeroxfour_zk_pass_v2";
+const RECEIPTS_KEY = vaultKeys.orders;
+const STEALTH_KEY = vaultKeys.positions;
+const ZK_PASS_KEY = vaultKeys.identity;
 
 export function loadAllReceipts(): LocalReceipt[] {
   if (typeof window === "undefined") return [];

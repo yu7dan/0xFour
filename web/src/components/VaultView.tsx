@@ -1,4 +1,5 @@
 "use client";
+import { BackupPanel } from "./BackupPanel";
 import React, { useEffect, useState } from "react";
 import { ethers } from "ethers";
 import { DICT, Lang } from "@/lib/i18n";
@@ -151,28 +152,6 @@ export function VaultView({
     } finally {
       setBusy(false);
     }
-  }
-
-  function handleExportBackup() {
-    const payload = {
-      protocol: "0xFour Local Privacy Vault Backup",
-      warning:
-        "KEEP PRIVATE — contains ZK identity secret and one-time stealth private keys.",
-      zkPass,
-      receipts,
-      stealthPositions,
-      exportedAt: new Date().toISOString(),
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `0xFour-privacy-vault-backup.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    notify(t.toastVaultExported, "ok");
   }
 
   async function handleClaimRefund(rec: LocalReceipt) {
@@ -378,23 +357,36 @@ export function VaultView({
               )}
             </p>
             {zkPass && <Copy value={zkPass.commitmentDec} />}
-            <button
-              className="wide gray"
-              onClick={() => {
-                if (
-                  confirm(
-                    l(
-                      "Backup contains private keys. Keep it offline. Continue?",
-                      "备份包含私钥，请离线保管。继续？",
-                    ),
-                  )
-                )
-                  handleExportBackup();
-              }}
-            >
-              <Icon name="shield-check" />
-              {l("Export backup", "导出备份")}
-            </button>
+            {health && zkPass && (
+              <BackupPanel
+                key={[
+                  health.chainId,
+                  health.deployedAt,
+                  health.addresses.router,
+                  walletAddr,
+                  zkPass.commitmentDec,
+                ].join("/")}
+                current={{
+                  scope: {
+                    chain: health.chainId,
+                    deployment: health.deployedAt || "",
+                    router: health.addresses.router,
+                    wallet: walletAddr,
+                  },
+                  orders: receipts,
+                  positions: stealthPositions.filter(
+                    (p) => p.owner?.toLowerCase() === walletAddr.toLowerCase(),
+                  ),
+                  identity: zkPass,
+                }}
+                l={l}
+                notify={notify}
+                onChange={(pass) => {
+                  onZkPassChange(pass);
+                  onVaultUpdated();
+                }}
+              />
+            )}
             <details className="section">
               <summary>{l("Replace identity", "更换身份")}</summary>
               <p>
