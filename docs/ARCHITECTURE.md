@@ -1,0 +1,103 @@
+# 0xFour — Protocol Architecture & Threat Model
+
+> **Private Moves, Public Memes** — A privacy-first token launchpad built natively on Four.meme's **OpenFour Hub** on BNB Chain.
+
+## 1. Design Goals & Alignment with Four.meme / OpenFour
+
+1. **Zero modification to `OpenFourCore` or custody vaults**:
+   - Reuses `OpenFourToken` and `StandardVault`. The custom `ZeroXFourMigrateModule` sends PancakeSwap V2 LP tokens to `0xdead`.
+   - OpenFour handles fees and native BNB wrapping. Third-party wallet and aggregator compatibility has not been certified.
+2. **Native BNB UX**:
+   - Retail users always commit, buy, and sell with **native BNB** (`msg.value`); `WBNB` (`core.wrappedNative()`) is strictly an internal ERC-20 `quoteAsset` convention inside `StandardVault`.
+   - Fundraising (`raiseAmount`, e.g. `18 BNB`) accumulates in `StandardVault` and pairs with reserved liquidity tokens (20%) to seed PancakeSwap V2 LP burned to `0xdead`.
+3. **Three cohesive privacy layers wired through OpenFour's native `bytes calldata proof` pipeline**:
+   - **Sealed Commit-Reveal Launch** (anti-sniping + uniform deposit buckets + uniform fair price floor)
+   - **Groth16 ZK Anonymous Allowlist** (off-chain membership proof + per-token `nullifierHash`, the deposit wallet is public)
+   - **One-time accounts** (a browser-generated key controls a balance in the router)
+
+---
+
+## 2. System Architecture
+
+```text
+Browser Client (Local Privacy Layer)
+ ├── Circom / snarkjs  ──► Groth16 Proof (merkleRoot, tokenAddress, nullifierHash, stealthRecipient)
+ ├── Commitment Engine ──► keccak256(abi.encode(token, stealthRecipient, actualSpend, minTokensOut, salt))
+ └── One-time key      ──► One-time stealthRecipient + ephemeralPubKey + viewTag
+
+         │  Phase 1 (Commit): commitOrder{value: bucket}(token, commitHash)
+         │  Phase 2 (Reveal): revealAndBuy(commitId, stealthRecipient, actualSpend, minTokensOut, salt, zkProof, ...)
+         │  Phase 3 (Open):   OpenFourCore.buy / sell  OR  ZeroXFourRouter.stealthBuy
+         ▼
+ZeroXFourRouter.sol (Peripheral Privacy Router)
+ ├── Escrows standardized BNB buckets (0.01 / 0.05 / 0.1 / 0.5 / 1.0 / 2.0 BNB) during Commit Window
+ ├── Verifies commitment preimage & forwards native `bytes proof` to OpenFourCore.buyByBudget()
+ ├── Transfers ordinary purchases to the committer or credits the one-time router balance
+ ├── Refunds exact unused BNB (bucket - actualSpent) & enforces 2% timeout fee on expired unrevealed commits
+ └── Supports optional post-launch stealth buys during Open Curve
+
+         │  OpenFourCore.buyByBudget(..., bytes calldata proof)
+         ▼
+OpenFourCore.sol (Official Unmodified Protocol)
+ ├── Slot 0 · Token:      OpenFourToken              [REUSED OFFICIAL]
+ ├── Slot 1 · Vault:      StandardVault              [REUSED OFFICIAL]
+ ├── Slot 2 · Curve:      ZeroXFourHybridCurveModule [CUSTOM — View-only]
+ ├── Slot 3 · Trade:      ZeroXFourTradeModule       [CUSTOM — View-only]
+ ├── Slot 4 · Migrate:    ZeroXFourMigrateModule    [CUSTOM — PCS V2]
+ ├── Slot 5 · CustomData: ZeroXFourCustomDataModule  [CUSTOM — onlyCore hooks]
+ └── Validator:           ZeroXFourPresetValidator   [CUSTOM — Create-time invariants]
+```
+
+---
+
+## 3. Core Mechanism Specifications
+
+### 3.1 Hybrid Curve (`ZeroXFourHybridCurveModule`)
+Reveals execute individually in block order. The first tranche has a fixed price. Orders that cross or follow its boundary face a rising price. Each participant specifies a minimum output.
+- Let `saleAmount` be total tokens sold on the internal market (e.g. `800M`), `sealedSupplyCap` be the fair-launch allocation (e.g. `40%` of `saleAmount`), and `raiseAmount` be total quote target (e.g. `18 BNB`).
+- **Segment 1 — Uniform Fair Floor (`sold ∈ [0, sealedSupplyCap]`)**:
+  - Constant unit price `fairPrice` (strictly `< raiseAmount * 1e18 / saleAmount`).
+  - Every participant revealing within `sealedSupplyCap` fills at the exact same price regardless of block ordering inside the Reveal Window.
+- **Segment 2 — Smooth Linear-Slope Bonding Curve (`sold ∈ [sealedSupplyCap, saleAmount]`)**:
+  - Starts smoothly at `P(sealedSupplyCap) = fairPrice` (zero price cliff) and rises linearly to `endPrice = (2 * bondQuoteTarget * 1e18 / bondSupply) - fairPrice`.
+  - Forward integral (`evaluate`) uses exact trapezoidal area; reverse integral (`evaluateReverse` for `buyByBudget`) solves the closed-form quadratic in `O(1)` using `Math.sqrt`.
+  - Selling `saleAmount` raises `raiseAmount` exactly, triggering `vault.isSoldOut() == true` and automatic PancakeSwap V2 graduation via `ZeroXFourMigrateModule`.
+
+### 3.2 Trade Policy & Anti-Snipe Gate (`ZeroXFourTradeModule`)
+Implements `IOpenFourTradeModule` (strictly `view`, returns `allowed = false` with ABI-encoded custom errors):
+- **Phase 1 (`timestamp < commitEnd`)**: Rejects all buys and sells with `SealedWindowActive(commitEnd)`. **0-block sniping is impossible.**
+- **Phase 2 (`commitEnd <= timestamp < revealEnd`)**:
+  - Rejects sells with `SellLockedDuringReveal(revealEnd)`.
+  - Requires `ctx.trader == authorizedRouter` (prevents bypassing Commit-Reveal with direct plaintext buys).
+  - Decodes `RevealProof` from `ctx.proof`: verifies `commitId` has not been used in `CustomData`, verifies Groth16 proof if `zkMerkleRoot != 0`, enforces per-nullifier (ZK mode) or per-committer (public sealed mode) hard cap `maxPerParticipant`.
+- **Phase 3 (`timestamp >= revealEnd`)**: Open market — permits both direct `OpenFourCore` buys/sells (full ecosystem compatibility) and `ZeroXFourRouter.stealthBuy` with optional per-trade bounds.
+
+### 3.3 Stateful Audit & Nullifier Hook (`ZeroXFourCustomDataModule`)
+Implements `IOpenFourCustomDataModule` (`afterHook` & `onMigrate` restricted to `onlyFourCore`):
+- Stores per-token immutable privacy config: `commitEnd`, `revealEnd`, `zkMerkleRoot`, `maxPerParticipant`, `authorizedRouter`, `zkVerifier`.
+- On every Reveal fill (`afterHook`): marks `usedCommitments[commitId] = true`, marks `usedNullifiers[nullifierHash] = true`, increments `purchasedByNullifier[nullifierHash]` / `purchasedByCommitter[committer]`, and increments `totalSealedSold` & `revealCount`.
+- On graduation (`onMigrate`): records immutable graduation snapshot (`migratedAt`, `migrationTotalRaised`, `migrationRemainingForSale`).
+
+### 3.4 Groth16 ZK Eligibility Circuit (`circuits/eligibility.circom`)
+- **Tree**: Depth-12 Poseidon Merkle Tree (up to 4,096 eligible identities).
+- **Private Inputs**: `identitySecret`, `pathElements[12]`, `pathIndices[12]`.
+- **Public Signals (4)**:
+  1. `merkleRoot` — verified against `CustomData.zkMerkleRoot`
+  2. `tokenAddress` — `uint160(token)`, prevents cross-token proof replay
+  3. `nullifierHash` — `Poseidon(identitySecret, tokenAddress)`, prevents double-claiming
+  4. `recipientBinding` — `uint160(stealthRecipient)`, prevents mempool proof theft/front-running
+- The browser generates proofs locally with `snarkjs`. The verifier runs on the local fork.
+
+---
+
+## 4. Threat Model & Privacy Boundaries
+
+| Threat / Vector | Mitigation in 0xFour | Residual Limitation / Next Milestone |
+| --- | --- | --- |
+| **Early buying** | The trade module blocks open buying before the reveal deadline. Only the authorized router can execute valid reveals during the reveal window. | Reveal order can affect fills when the fixed tranche runs out. |
+| **Bid-size leakage during Commit** | Standardized deposit buckets (`0.01 / 0.05 / 0.1 / 0.5 / 1.0 / 2.0 BNB`) hide exact target spend inside commitment hash; excess refunded on Reveal. | Exact executed spend becomes visible on Reveal via `OpenFourCore.TradeExecuted` (required for global curve auditability). |
+| **Allowlist privacy** | A proof establishes membership while keeping the identity secret in the browser. The circuit uses a per-token nullifier. | The deposit wallet, tier, time and subsequent reveal are public. Funding and payout activity can link addresses. |
+| **Proof front-running in Reveal mempool** | `recipientBinding = uint160(stealthRecipient)` is constrained inside the Groth16 circuit and checked on-chain against the Reveal recipient. | The reveal transaction and recipient are visible to observers. |
+| **One-time account tracking** | A fresh signing key can authorize a relayed exit from the router. | The one-time address is public. The browser generates independent keys, so a scan of announcements cannot recover the signing key. Backups and browser storage contain unencrypted secrets. |
+| **Empty-commit griefing (slot squatting)** | Expired unrevealed commitments can be refunded after `revealEnd` with a `2%` (200 bps) timeout fee sent to treasury. | High-value launches can tune timeout fee via router governance. |
+| **Multiple identities** | The module applies caps by committer or nullifier. | One person can control several eligible identities. The exported disclosure JSON is a user-provided record and requires independent verification. |

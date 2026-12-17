@@ -1,0 +1,1777 @@
+"use client";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { ethers } from "ethers";
+import { DICT, Lang } from "@/lib/i18n";
+import {
+  ERC20_ABI,
+  HealthInfo,
+  localSigner,
+  LocalReceipt,
+  OPENFOUR_CORE_ABI,
+  OPENFOUR_TOOLS_ABI,
+  PCS_V2_ROUTER_ABI,
+  STANDARD_BUCKETS,
+  StealthPosition,
+  TokenDetailResponse,
+  ZEROXFOUR_ROUTER_ABI,
+  ZkIdentityPass,
+  apiGet,
+  apiPost,
+  fmtCompactNum,
+  fmtCountdown,
+  fmtPrice,
+  friendlyError,
+  generateBrowserGroth16Proof,
+  generateStealthDestination,
+  shortAddr,
+  signStealthExitOrder,
+  upsertReceipt,
+  upsertStealthPosition,
+} from "@/lib/api";
+import { PriceChart } from "./PriceChart";
+import {
+  Avatar,
+  Bar,
+  Bnb,
+  Icon,
+  Stat,
+  KV,
+  Dialog,
+  Copy,
+  Badge,
+  Allocation,
+  Change,
+  price,
+  pct,
+} from "./UI";
+import { createPortal } from "react-dom";
+
+import {
+  StatusMap,
+  orderStatus,
+  projectLink,
+  scheduleTime,
+} from "@/lib/lifecycle";
+import { OrderInfo, orderLabel } from "./OrderInfo";
+interface Props {
+  commitStatuses: StatusMap;
+  penaltyBps?: bigint;
+  onConnect: () => void;
+  favorite: React.ReactNode;
+  theme: string;
+  lang: Lang;
+  health: HealthInfo | null;
+  detail: TokenDetailResponse;
+  blockTs: number;
+  liveNowTs: number;
+  wallOffset: number;
+  walletAddr: string;
+  zkPass: ZkIdentityPass | null;
+  receipts: LocalReceipt[];
+  stealthPositions: StealthPosition[];
+  getSigner: () => Promise<ethers.Signer>;
+  onVaultUpdated: () => void;
+  onRefresh: () => Promise<void>;
+  onBack: () => void;
+  notify: (msg: string, tone?: "ok" | "err") => void;
+}
+
+const SLIPPAGES = [
+  { label: "0.5%", bps: 50n },
+  { label: "1%", bps: 100n },
+  { label: "3%", bps: 300n },
+];
+
+export function TokenTerminal({
+  commitStatuses,
+  penaltyBps,
+  onConnect,
+  favorite,
+  theme,
+  lang,
+  health,
+  detail,
+  blockTs,
+  liveNowTs,
+  wallOffset,
+  walletAddr,
+  zkPass,
+  receipts,
+  stealthPositions,
+  getSigner,
+  onVaultUpdated,
+  onRefresh,
+  onBack,
+  notify,
+}: Props) {
+  const t = DICT[lang];
+  const tk = detail.token;
+  const p = tk.privacy;
+  const phase = p?.lifecyclePhase ?? 2;
+
+  const [tab, setTab] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [provingStep, setProvingStep] = useState<string | null>(null);
+
+  // Commit state
+
+  const [actualSpend, setActualSpend] = useState<string>("");
+  const bucket =
+    STANDARD_BUCKETS.find((v) => Number(v) >= Number(actualSpend)) || "";
+  const [minTokens, setMin] = useState("1");
+  const [minExit, setExit] = useState("");
+  const [modal, setModal] = useState<
+    "order" | "swap" | "privacy" | "clock" | null
+  >(null);
+  const [stealthOn, setStealthOn] = useState(false);
+
+  // Reveal state
+  const [useRelayerReveal, setUseRelayerReveal] = useState(true);
+  const [allowLeaves, setAllowLeaves] = useState<string[] | null>(null);
+
+  // Open Curve / Graduated Swap state
+  const [railTab, setRailTab] = useState<"buy" | "sell" | "stealth">("buy");
+  const [swapInput, setSwapInput] = useState("");
+  const [slippageBps, setSlippageBps] = useState<bigint>(100n);
+  const [quoteOutWei, setQuoteOutWei] = useState<bigint>(0n);
+  const [quoteFeeWei, setQuoteFeeWei] = useState<bigint>(0n);
+  const [walletBnb, setWalletBnb] = useState<bigint | null>(null);
+  const [walletTok, setWalletTok] = useState<bigint | null>(null);
+
+  const [stealthBals, setStealthBals] = useState<Record<string, bigint>>({});
+  const [payoutAddr, setPayoutAddr] = useState<string>(walletAddr);
+
+  const balanceRequest = React.useRef(0);
+  useEffect(() => {
+    setPayoutAddr(walletAddr);
+    setWalletBnb(null);
+    setWalletTok(null);
+    setStealthBals({});
+
+    setModal(null);
+    setRailTab((v) => (v === "stealth" ? "buy" : v));
+  }, [walletAddr]);
+  const tokenReceipts = useMemo(
+    () =>
+      receipts.filter(
+        (r) => r.tokenAddress.toLowerCase() === tk.address.toLowerCase(),
+      ),
+    [receipts, tk.address],
+  );
+  const tokenStealthPositions = useMemo(
+    () =>
+      stealthPositions.filter(
+        (s) => s.tokenAddress.toLowerCase() === tk.address.toLowerCase(),
+      ),
+    [stealthPositions, tk.address],
+  );
+
+  // Load allowlist leaves (public commitments only!) if ZK-enabled
+  useEffect(() => {
+    let cancelled = false;
+    if (p?.zkEnabled && p.zkMerkleRoot && p.zkMerkleRoot !== ethers.ZeroHash) {
+      apiGet<{ leaves: string[] }>(`/api/allowlist/${p.zkMerkleRoot}`)
+        .then((res) => {
+          if (!cancelled) setAllowLeaves(res.leaves || []);
+        })
+        .catch(() => {
+          if (!cancelled) setAllowLeaves([]);
+        });
+    } else {
+      setAllowLeaves(null);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [p?.zkEnabled, p?.zkMerkleRoot]);
+
+  const zkEligible = useMemo(() => {
+    if (!p?.zkEnabled) return true;
+    if (!zkPass || !allowLeaves) return false;
+    return allowLeaves.includes(zkPass.commitmentDec);
+  }, [p?.zkEnabled, zkPass, allowLeaves]);
+
+  // Load live balances (Wallet BNB, Wallet ERC20 and Stealth Vault balances)
+  const loadBalances = useCallback(async () => {
+    const request = ++balanceRequest.current;
+    if (!health || !walletAddr) return;
+    try {
+      const provider = new ethers.JsonRpcProvider(health.rpcUrl, undefined, {
+        cacheTimeout: -1,
+      });
+      const erc20 = new ethers.Contract(tk.address, ERC20_ABI, provider);
+      const router = new ethers.Contract(
+        health.addresses.router,
+        ZEROXFOUR_ROUTER_ABI,
+        provider,
+      );
+
+      const [bnbBal, tokBal] = await Promise.all([
+        provider.getBalance(walletAddr).catch(() => 0n),
+        erc20.balanceOf(walletAddr).catch(() => 0n),
+      ]);
+      if (request !== balanceRequest.current) return;
+      setWalletBnb(bnbBal);
+      setWalletTok(tokBal);
+
+      const sBalMap: Record<string, bigint> = {};
+      await Promise.all(
+        tokenStealthPositions.map(async (pos) => {
+          try {
+            const b = await router.stealthBalances(
+              pos.tokenAddress,
+              pos.stealthAddress,
+            );
+            sBalMap[pos.id] = BigInt(b);
+          } catch {
+            sBalMap[pos.id] = 0n;
+          }
+        }),
+      );
+      if (request === balanceRequest.current) setStealthBals(sBalMap);
+    } catch {}
+  }, [health, tk.address, walletAddr, tokenStealthPositions]);
+
+  useEffect(() => {
+    loadBalances();
+  }, [loadBalances, detail.blockTimestamp]);
+
+  // Live Quotes: OpenFourTools (Phase 2) OR PancakeSwap V2 Router (Phase 3)
+  useEffect(() => {
+    let cancelled = false;
+    async function runQuote() {
+      if (!health || (phase !== 2 && phase !== 3) || railTab === "stealth") {
+        setQuoteOutWei(0n);
+        setQuoteFeeWei(0n);
+        return;
+      }
+      const num = parseFloat(swapInput);
+      if (!num || num <= 0) {
+        setQuoteOutWei(0n);
+        setQuoteFeeWei(0n);
+        return;
+      }
+      try {
+        if (phase === 2) {
+          const provider = new ethers.JsonRpcProvider(
+            health.rpcUrl,
+            undefined,
+            { cacheTimeout: -1 },
+          );
+          const tools = new ethers.Contract(
+            health.addresses.tools,
+            OPENFOUR_TOOLS_ABI,
+            provider,
+          );
+          if (railTab === "buy") {
+            const est = await tools.estimateBuyByBudget.staticCall(
+              tk.address,
+              walletAddr || ethers.ZeroAddress,
+              ethers.parseEther(swapInput),
+              0n,
+              "0x",
+            );
+            if (!cancelled) {
+              setQuoteOutWei(BigInt(est.tokenAmount));
+              setQuoteFeeWei(BigInt(est.totalFee));
+            }
+          } else {
+            const est = await tools.estimateSell.staticCall(
+              tk.address,
+              walletAddr || ethers.ZeroAddress,
+              ethers.parseUnits(swapInput, 18),
+              0n,
+              "0x",
+            );
+            if (!cancelled) {
+              setQuoteOutWei(BigInt(est.userReceives));
+              setQuoteFeeWei(BigInt(est.totalFee));
+            }
+          }
+        } else if (phase === 3) {
+          const amountInWei =
+            railTab === "buy"
+              ? ethers.parseEther(swapInput)
+              : ethers.parseUnits(swapInput, 18);
+          const q = await apiGet<{ amountOut: string }>(
+            `/api/pcs-quote?token=${tk.address}&side=${railTab}&amountIn=${amountInWei.toString()}`,
+          );
+          if (!cancelled) {
+            setQuoteOutWei(BigInt(q.amountOut || "0"));
+            setQuoteFeeWei(0n);
+          }
+        }
+      } catch {
+        if (!cancelled) {
+          setQuoteOutWei(0n);
+          setQuoteFeeWei(0n);
+        }
+      }
+    }
+    setQuoteOutWei(0n);
+    setQuoteFeeWei(0n);
+    const timer = setTimeout(runQuote, 160);
+    return () => {
+      clearTimeout(timer);
+      cancelled = true;
+    };
+  }, [health?.blockNumber, phase, railTab, swapInput, tk.address, walletAddr]);
+
+  const stateOf = (r: LocalReceipt) =>
+    orderStatus(commitStatuses[r.commitId], p, blockTs);
+  const pendingReceipts = tokenReceipts.filter(
+    (r) => commitStatuses[r.commitId] === 1,
+  );
+  const expiredReceipts = pendingReceipts.filter((r) =>
+    ["refund", "soldOut"].includes(stateOf(r)),
+  );
+  const checkingOrders = tokenReceipts.some((r) =>
+    ["checking", "unavailable"].includes(stateOf(r)),
+  );
+
+  async function handleCommit() {
+    if (!health) return;
+    setBusy(true);
+    try {
+      const signer = await getSigner();
+      const committer = await signer.getAddress();
+      const router = new ethers.Contract(
+        health.addresses.router,
+        ZEROXFOUR_ROUTER_ABI,
+        signer,
+      );
+      const bucketWei = ethers.parseEther(bucket);
+      const spendWei = ethers.parseEther(actualSpend);
+      if (spendWei <= 0n || spendWei > bucketWei) {
+        throw new Error(
+          lang === "zh"
+            ? "真实投入必须大于 0 且 ≤ 存款档位"
+            : "Hidden spend must be > 0 and <= bucket.",
+        );
+      }
+
+      const stealth = stealthOn
+        ? generateStealthDestination()
+        : {
+            stealthAddress: committer,
+            stealthPrivateKey: "",
+            ephemeralPubKey: "0x02",
+            viewTag: "0x00",
+          };
+
+      const salt = ethers.hexlify(ethers.randomBytes(32));
+      const minTokensOutWei = ethers.parseUnits(minTokens, 18);
+      if (minTokensOutWei <= 0n) throw Error("Invalid minimum");
+      const commitHash = ethers.keccak256(
+        ethers.AbiCoder.defaultAbiCoder().encode(
+          ["address", "address", "uint256", "uint256", "bytes32"],
+          [tk.address, stealth.stealthAddress, spendWei, minTokensOutWei, salt],
+        ),
+      );
+
+      // P0-2 & P0-5 Fix: Persist stealth key BEFORE broadcasting so it can never be lost!
+      if (stealthOn) {
+        upsertStealthPosition({
+          owner: walletAddr,
+          id: `${tk.address.toLowerCase()}-${stealth.stealthAddress.toLowerCase()}`,
+          tokenAddress: tk.address,
+          tokenSymbol: tk.symbol,
+          stealthAddress: stealth.stealthAddress,
+          stealthPrivateKey: stealth.stealthPrivateKey,
+          ephemeralPubKey: stealth.ephemeralPubKey,
+          viewTag: stealth.viewTag,
+          source: "reveal",
+          createdAt: Date.now(),
+        });
+      }
+
+      const draft: LocalReceipt = {
+        tokenAddress: tk.address,
+        tokenSymbol: tk.symbol,
+        commitId: commitHash,
+        commitHash,
+        committer,
+        bucketBnb: bucket,
+        actualSpendBnb: actualSpend,
+        minTokensOutWei: minTokensOutWei.toString(),
+        salt,
+        stealthAddress: stealth.stealthAddress,
+        stealthPrivateKey: stealth.stealthPrivateKey,
+        ephemeralPubKey: stealth.ephemeralPubKey,
+        viewTag: stealth.viewTag,
+        revealed: false,
+        createdAt: Date.now(),
+      };
+      upsertReceipt(draft);
+
+      const tx = await router.commitOrder(tk.address, commitHash, {
+        value: bucketWei,
+      });
+      const rec = await tx.wait();
+      const parsed = rec.logs
+        .map((l: any) => {
+          try {
+            return router.interface.parseLog(l);
+          } catch {
+            return null;
+          }
+        })
+        .find((ev: any) => ev?.name === "SealedCommitted");
+      const commitId = parsed?.args?.commitId;
+      if (!commitId) throw Error("Missing receipt event");
+      upsertReceipt({ ...draft, commitId });
+
+      onVaultUpdated();
+      await onRefresh();
+      await loadBalances();
+      notify(`${t.toastCommitted} (${bucket} BNB)`, "ok");
+    } catch (err: any) {
+      notify(friendlyError(err), "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleReveal(rec: LocalReceipt) {
+    if (!health) return;
+    setBusy(true);
+    try {
+      let zkPayload = {
+        nullifierHash: ethers.ZeroHash,
+        pA: ["0", "0"],
+        pB: [
+          ["0", "0"],
+          ["0", "0"],
+        ],
+        pC: ["0", "0"],
+      };
+
+      if (p?.zkEnabled) {
+        if (!zkPass || !allowLeaves) throw new Error(t.zkPassStatusMissing);
+        setProvingStep(t.zkProving);
+        zkPayload = await generateBrowserGroth16Proof({
+          pass: zkPass,
+          leaves: allowLeaves,
+          tokenAddress: tk.address,
+          stealthRecipient: rec.stealthAddress,
+        });
+        setProvingStep(null);
+      }
+
+      const actualSpendWei = ethers.parseEther(rec.actualSpendBnb);
+      const minOutWei = BigInt(rec.minTokensOutWei || "1");
+
+      if (useRelayerReveal) {
+        await apiPost("/api/relay/reveal", {
+          commitId: rec.commitId,
+          stealthRecipient: rec.stealthAddress,
+          actualSpendWei: actualSpendWei.toString(),
+          minTokensOutWei: minOutWei.toString(),
+          salt: rec.salt,
+          zk: zkPayload,
+          ephemeralPubKey: rec.ephemeralPubKey,
+          viewTag: rec.viewTag,
+        });
+      } else {
+        const signer = await getSigner();
+        const router = new ethers.Contract(
+          health.addresses.router,
+          ZEROXFOUR_ROUTER_ABI,
+          signer,
+        );
+        const tx = await router.revealAndBuy(
+          rec.commitId,
+          rec.stealthAddress,
+          actualSpendWei,
+          minOutWei,
+          rec.salt,
+          {
+            nullifierHash: zkPayload.nullifierHash,
+            pA: zkPayload.pA.map(BigInt),
+            pB: zkPayload.pB.map((row) => row.map(BigInt)),
+            pC: zkPayload.pC.map(BigInt),
+          },
+          rec.ephemeralPubKey,
+          rec.viewTag,
+        );
+        await tx.wait();
+      }
+
+      upsertReceipt({ ...rec, revealed: true });
+      onVaultUpdated();
+      await onRefresh();
+      await loadBalances();
+      notify(`${t.toastRevealed} (${shortAddr(rec.stealthAddress)})`, "ok");
+    } catch (err: any) {
+      setProvingStep(null);
+      notify(friendlyError(err), "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleClaimRefund(rec: LocalReceipt) {
+    if (!health) return;
+    setBusy(true);
+    try {
+      const signer = await getSigner();
+      const router = new ethers.Contract(
+        health.addresses.router,
+        ZEROXFOUR_ROUTER_ABI,
+        signer,
+      );
+      const tx = await router.refundExpiredCommitment(rec.commitId);
+      await tx.wait();
+      upsertReceipt({ ...rec, refunded: true });
+      onVaultUpdated();
+      await onRefresh();
+      await loadBalances();
+      notify(t.toastRefunded, "ok");
+    } catch (err: any) {
+      notify(friendlyError(err), "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSwap() {
+    if (!health) return;
+    setBusy(true);
+    try {
+      const signer = await getSigner();
+      const userAddr = await signer.getAddress();
+      const minOut = (quoteOutWei * (10000n - slippageBps)) / 10000n;
+      if (minOut <= 0n) throw Error("Refresh quote");
+
+      if (phase === 2) {
+        if (railTab === "buy") {
+          const val = ethers.parseEther(swapInput);
+          if (stealthOn) {
+            const s = generateStealthDestination();
+            // P0-2 Fix: Save StealthPosition BEFORE broadcasting so stealthPrivateKey is NEVER lost!
+            upsertStealthPosition({
+              owner: walletAddr,
+              id: `${tk.address.toLowerCase()}-${s.stealthAddress.toLowerCase()}`,
+              tokenAddress: tk.address,
+              tokenSymbol: tk.symbol,
+              stealthAddress: s.stealthAddress,
+              stealthPrivateKey: s.stealthPrivateKey,
+              ephemeralPubKey: s.ephemeralPubKey,
+              viewTag: s.viewTag,
+              source: "stealth_buy",
+              createdAt: Date.now(),
+            });
+            onVaultUpdated();
+            const router = new ethers.Contract(
+              health.addresses.router,
+              ZEROXFOUR_ROUTER_ABI,
+              signer,
+            );
+            const tx = await router.stealthBuy(
+              tk.address,
+              s.stealthAddress,
+              minOut > 0n ? minOut : 1n,
+              s.ephemeralPubKey,
+              s.viewTag,
+              {
+                value: val,
+              },
+            );
+            await tx.wait();
+            notify(
+              `${t.toastBought} (${t.stealthVault}: ${shortAddr(s.stealthAddress)})`,
+              "ok",
+            );
+          } else {
+            const core = new ethers.Contract(
+              health.addresses.core,
+              OPENFOUR_CORE_ABI,
+              signer,
+            );
+            const tx = await core.buyByBudget(
+              tk.address,
+              val,
+              minOut > 0n ? minOut : 1n,
+              0n,
+              "0x",
+              { value: val },
+            );
+            await tx.wait();
+            notify(t.toastBought, "ok");
+          }
+        } else {
+          const amt = ethers.parseUnits(swapInput, 18);
+          const erc20 = new ethers.Contract(tk.address, ERC20_ABI, signer);
+          const allowance = await erc20.allowance(
+            userAddr,
+            health.addresses.core,
+          );
+          if (allowance < amt) {
+            await (await erc20.approve(health.addresses.core, amt)).wait();
+          }
+          const core = new ethers.Contract(
+            health.addresses.core,
+            OPENFOUR_CORE_ABI,
+            signer,
+          );
+          await (
+            await core.sell(
+              tk.address,
+              amt,
+              minOut > 0n ? minOut : 1n,
+              0n,
+              "0x",
+            )
+          ).wait();
+          notify(t.toastSold, "ok");
+        }
+      } else if (phase === 3) {
+        // Post-graduation PancakeSwap V2 trade (P1-5 Fix!)
+        const pcs = new ethers.Contract(
+          health.pcsRouter,
+          PCS_V2_ROUTER_ABI,
+          signer,
+        );
+        const deadline = BigInt(blockTs + 600);
+        if (railTab === "buy") {
+          const val = ethers.parseEther(swapInput);
+          const tx =
+            await pcs.swapExactETHForTokensSupportingFeeOnTransferTokens(
+              minOut > 0n ? minOut : 1n,
+              [health.addresses.wrappedNative, tk.address],
+              userAddr,
+              deadline,
+              { value: val },
+            );
+          await tx.wait();
+          notify(t.toastBought, "ok");
+        } else {
+          const amt = ethers.parseUnits(swapInput, 18);
+          const erc20 = new ethers.Contract(tk.address, ERC20_ABI, signer);
+          const allowance = await erc20.allowance(userAddr, health.pcsRouter);
+          if (allowance < amt) {
+            await (await erc20.approve(health.pcsRouter, amt)).wait();
+          }
+          const tx =
+            await pcs.swapExactTokensForETHSupportingFeeOnTransferTokens(
+              amt,
+              minOut > 0n ? minOut : 1n,
+              [tk.address, health.addresses.wrappedNative],
+              userAddr,
+              deadline,
+            );
+          await tx.wait();
+          notify(t.toastSold, "ok");
+        }
+      }
+
+      await onRefresh();
+      await loadBalances();
+    } catch (err: any) {
+      notify(friendlyError(err), "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGaslessStealthExit(
+    pos: StealthPosition,
+    withdrawRawTokens: boolean,
+  ) {
+    if (!health) return;
+    const bal = stealthBals[pos.id] || 0n;
+    if (bal <= 0n) return;
+    setBusy(true);
+    try {
+      const targetPayout = ethers.getAddress(payoutAddr.trim());
+      const provider = new ethers.JsonRpcProvider(health.rpcUrl, undefined, {
+        cacheTimeout: -1,
+      });
+      const router = new ethers.Contract(
+        health.addresses.router,
+        ZEROXFOUR_ROUTER_ABI,
+        provider,
+      );
+      const nonce = BigInt(await router.stealthNonces(pos.stealthAddress));
+      const latest = await provider.getBlock("latest");
+      const deadline = BigInt(
+        (latest?.timestamp ?? Math.floor(Date.now() / 1000)) + 900,
+      );
+
+      const order = {
+        token: pos.tokenAddress,
+        stealthOwner: pos.stealthAddress,
+        amount: bal.toString(),
+        minBnbOut: withdrawRawTokens
+          ? "0"
+          : ethers.parseEther(minExit).toString(),
+        payoutRecipient: targetPayout,
+        relayerFeeBps: withdrawRawTokens ? 0 : 50,
+        nonce: nonce.toString(),
+        deadline: deadline.toString(),
+        withdrawRawTokens,
+      };
+      const signature = await signStealthExitOrder({
+        chainId: health.chainId,
+        routerAddress: health.addresses.router,
+        stealthPrivateKey: pos.stealthPrivateKey,
+        order,
+      });
+
+      const res = await apiPost<{ ok: boolean; bnbOut: string }>(
+        "/api/relay/stealth-exit",
+        { order, signature },
+      );
+      notify(
+        withdrawRawTokens
+          ? `${t.toastStealthWithdrew} (${shortAddr(targetPayout)})`
+          : `${t.toastStealthSold} (+${Number(res.bnbOut).toFixed(5)} BNB → ${shortAddr(targetPayout)})`,
+        "ok",
+      );
+      await onRefresh();
+      await loadBalances();
+    } catch (err: any) {
+      notify(friendlyError(err), "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTestSniper() {
+    if (!health) return;
+    setBusy(true);
+    try {
+      const sniper = await localSigner(health, 4);
+      const core = new ethers.Contract(
+        health.addresses.core,
+        OPENFOUR_CORE_ABI,
+        sniper,
+      );
+      await core.buyByBudget.staticCall(
+        tk.address,
+        ethers.parseEther("0.2"),
+        1n,
+        0n,
+        "0x",
+        {
+          value: ethers.parseEther("0.2"),
+        },
+      );
+      notify(t.toastSniperOpen, "err");
+    } catch (error) {
+      if (
+        ethers.isError(error, "CALL_EXCEPTION") &&
+        error.data
+          ?.toLowerCase()
+          .includes(ethers.id("SealedWindowActive(uint64)").slice(2, 10))
+      )
+        notify(t.toastSniperBlocked, "ok");
+      else
+        notify(
+          l(
+            "Could not confirm the early-buy restriction.",
+            "未能核实提前购买限制。",
+          ),
+          "err",
+        );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAdvanceWindow() {
+    if (!p) return;
+    setBusy(true);
+    try {
+      let delta = 305;
+      if (blockTs < p.commitEnd) delta = p.commitEnd - blockTs + 5;
+      else if (blockTs < p.revealEnd) delta = p.revealEnd - blockTs + 5;
+      await apiPost("/api/dev/advance-time", { seconds: delta });
+      await onRefresh();
+      notify(`${t.toastTimeAdvanced} (+${delta}s)`, "ok");
+    } catch (err: any) {
+      notify(friendlyError(err), "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleExportViewingKey() {
+    const payload = {
+      protocol: "0xFour / OpenFour",
+      token: tk.address,
+      symbol: tk.symbol,
+      zkMerkleRoot: p?.zkMerkleRoot,
+      pcsPair: tk.pcsPair,
+      fairnessInvariants: {
+        commitEnd: p?.commitEnd,
+        revealEnd: p?.revealEnd,
+        revealCount: p?.revealCount,
+        migrated: p?.migrated,
+      },
+      holderSelectiveDisclosure: tokenReceipts.map((r) => ({
+        commitId: r.commitId,
+        stealthAddress: r.stealthAddress,
+        actualSpendBnb: r.actualSpendBnb,
+        viewTag: r.viewTag,
+        revealed: r.revealed,
+      })),
+      exportedAt: new Date().toISOString(),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `0xFour-viewing-key-${tk.symbol}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    notify(t.toastViewingKey, "ok");
+  }
+
+  const copyText = (val: string) => {
+    navigator.clipboard?.writeText(val);
+    notify(t.copied, "ok");
+  };
+
+  const progressPct = Math.min(
+    100,
+    (parseFloat(tk.totalRaised) /
+      Math.max(0.0001, parseFloat(tk.raiseAmount))) *
+      100,
+  );
+  const activeStealthCount = tokenStealthPositions.filter(
+    (pos) => (stealthBals[pos.id] || 0n) > 0n,
+  ).length;
+
+  const countdownTarget =
+    phase === 0 ? p?.commitEnd : phase === 1 ? p?.revealEnd : null;
+  const countdownText = countdownTarget
+    ? fmtCountdown(countdownTarget, liveNowTs)
+    : null;
+
+  const setPctInput = (pct: number) => {
+    if (railTab === "buy") {
+      const b = walletBnb ?? 0n;
+      const avail =
+        b > ethers.parseEther("0.01") ? b - ethers.parseEther("0.01") : 0n;
+      const val = (avail * BigInt(pct)) / 100n;
+      setSwapInput(Number(ethers.formatEther(val)).toFixed(4));
+    } else {
+      const tok = walletTok ?? 0n;
+      const val = (tok * BigInt(pct)) / 100n;
+      setSwapInput(ethers.formatUnits(val, 18));
+    }
+  };
+
+  const zh = lang === "zh",
+    l = (a: string, b: string) => (zh ? b : a),
+    sealed = phase < 2,
+    selling = railTab === "sell",
+    pool = phase === 3;
+  const px = price(tk),
+    a = sealed ? actualSpend : swapInput,
+    valid = /^\d*\.?\d{0,18}$/.test(a) && +a > 0;
+  const amount = (n: bigint | null) =>
+    n == null ? "—" : fmtCompactNum(ethers.formatEther(n), 7);
+  const bnb = <Bnb />,
+    coin = (
+      <>
+        <Avatar token={tk} size={20} />
+        {tk.symbol}
+      </>
+    );
+  const formattedTime = (n: number) => scheduleTime(n, wallOffset, zh);
+  const canOrder =
+    valid &&
+    !!bucket &&
+    zkEligible &&
+    Number(minTokens) > 0 &&
+    (!p || Number(minTokens) <= +p.maxPerParticipant) &&
+    Math.max(liveNowTs, blockTs) < (p?.commitEnd ?? 0);
+  const show = () =>
+    document.getElementById("action")?.scrollIntoView({ behavior: "smooth" });
+  const mobile =
+    typeof document !== "undefined" ? document.getElementById("mobile") : null;
+  const change = (v: "buy" | "sell" | "stealth") => {
+    if (railTab !== v) {
+      setSwapInput("");
+      setQuoteOutWei(0n);
+      setRailTab(v);
+    }
+  };
+  const networkLink = (src?: string) =>
+    src && /^https?:\/\//i.test(src) ? src : undefined;
+  const summary = sealed ? (
+    <>
+      <KV label={l("Public deposit", "公开押金")}>
+        <Bnb>{bucket || "—"}</Bnb>
+      </KV>
+      <KV label={l("Budget", "预算")}>
+        <Bnb>{actualSpend}</Bnb>
+      </KV>
+      <KV label={l("Minimum tokens", "最少获得")}>
+        {minTokens} {tk.symbol}
+      </KV>
+      <KV
+        label={
+          wallOffset !== 0
+            ? l("Reveal deadline · est. local", "预计揭晓截止 · 本机时间")
+            : l("Reveal deadline", "揭晓截止")
+        }
+      >
+        {formattedTime(p!.revealEnd)}
+      </KV>
+    </>
+  ) : (
+    <>
+      <KV label={l("Pay", "支付")}>
+        {a} {selling ? tk.symbol : bnb}
+      </KV>
+      <KV label={l("Minimum received", "最低获得")}>
+        <span
+          title={ethers.formatEther(
+            (quoteOutWei * (10000n - slippageBps)) / 10000n,
+          )}
+        >
+          {ethers
+            .formatEther((quoteOutWei * (10000n - slippageBps)) / 10000n)
+            .replace(/(\.\d{8})\d+$/, "$1…")}
+        </span>{" "}
+        {selling ? bnb : tk.symbol}
+      </KV>
+      {!pool && (
+        <KV label={l("Fee", "费用")}>
+          <Bnb>{amount(quoteFeeWei)}</Bnb>
+        </KV>
+      )}
+    </>
+  );
+  const dest = !selling && !pool && stealthOn;
+  const form = (
+    <>
+      <div className="amount">
+        <div className="between">
+          <small>
+            {sealed ? l("Order budget", "认购预算") : l("You pay", "支付")}
+          </small>
+          <small>
+            {l("Balance", "余额")} {amount(selling ? walletTok : walletBnb)}
+          </small>
+        </div>
+        <div className="between">
+          <input
+            aria-label="Amount"
+            inputMode="decimal"
+            placeholder="0.00"
+            value={a}
+            onChange={(e) => {
+              if (sealed) setActualSpend(e.target.value);
+              else {
+                setQuoteOutWei(0n);
+                setSwapInput(e.target.value);
+              }
+            }}
+          />
+          <span className="currency">{selling ? coin : bnb}</span>
+        </div>
+        <div className="quick">
+          {selling
+            ? [10, 25, 50, 100].map((n) => (
+                <button key={n} onClick={() => setPctInput(n)}>
+                  {n === 100 ? "Max" : n + "%"}
+                </button>
+              ))
+            : (sealed
+                ? ["0.05", "0.1", "0.5", "1"]
+                : ["0.1", "0.5", "1", "Max"]
+              ).map((x) => (
+                <button
+                  key={x}
+                  onClick={() =>
+                    sealed
+                      ? setActualSpend(x)
+                      : x === "Max"
+                        ? setPctInput(100)
+                        : setSwapInput(x)
+                  }
+                >
+                  {x}
+                </button>
+              ))}
+        </div>
+      </div>
+      {!sealed && (
+        <button
+          className="flip"
+          aria-label="Reverse"
+          onClick={() => change(selling ? "buy" : "sell")}
+        >
+          <Icon name="arrow-down" />
+        </button>
+      )}
+      <div className="amount">
+        <small>
+          {sealed
+            ? l("Deposit tier · public", "锁定档位 · 公开")
+            : l("You receive", "预计获得")}
+        </small>
+        <div className="between">
+          <output>
+            {sealed ? (valid ? bucket || "—" : "0.0") : amount(quoteOutWei)}
+          </output>
+          <span className="currency">{selling || sealed ? bnb : coin}</span>
+        </div>
+      </div>
+      {!selling && !pool && (
+        <div className="between section">
+          <small>{l("Receive in", "接收方式")}</small>
+          <div className="switch slips">
+            {[l("Wallet", "钱包"), l("One-time", "一次性")].map((s, i) => (
+              <button
+                key={s}
+                onClick={() => setStealthOn(!!i)}
+                className={stealthOn === !!i ? "current" : ""}
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {dest && (
+        <div className="hint">
+          {l(
+            "Router custody. This browser holds your one-time key. Back up before clearing site data.",
+            "Router 托管，密钥保存在当前浏览器。清理数据前请备份。",
+          )}
+        </div>
+      )}
+      {sealed ? (
+        <>
+          <div className="section">
+            <label>
+              {l("Minimum tokens at reveal", "揭晓时最少获得")}
+              <input
+                type="number"
+                min="0"
+                value={minTokens}
+                onChange={(e) => setMin(e.target.value)}
+              />
+            </label>
+          </div>
+          {valid && bucket ? (
+            <KV label={l("Unused at full spend", "足额成交剩余")}>
+              <Bnb>{+(+bucket - +a).toFixed(8)}</Bnb>
+            </KV>
+          ) : valid ? (
+            <p className="error">
+              {l("Maximum deposit 2 BNB", "押金档位最高 2 BNB")}
+            </p>
+          ) : null}
+          {p?.zkEnabled && (
+            <p>{zkEligible ? t.zkPassStatusOk : t.zkPassStatusMissing}</p>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="between section">
+            <small>{l("Slippage", "滑点")}</small>
+            <div className="switch slips">
+              {SLIPPAGES.map((v) => (
+                <button
+                  key={v.label}
+                  className={v.bps === slippageBps ? "current" : ""}
+                  onClick={() => setSlippageBps(v.bps)}
+                >
+                  {v.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          {valid && quoteOutWei > 0n ? (
+            summary
+          ) : valid ? (
+            <p>{l("Waiting for a valid quote", "等待有效报价")}</p>
+          ) : null}
+        </>
+      )}
+      <button
+        className="wide primary"
+        disabled={
+          busy ||
+          (!!walletAddr && (sealed ? !canOrder : !valid || quoteOutWei <= 0n))
+        }
+        onClick={() =>
+          !walletAddr ? onConnect() : setModal(sealed ? "order" : "swap")
+        }
+      >
+        {busy
+          ? "…"
+          : !walletAddr
+            ? l("Connect wallet", "连接钱包")
+            : sealed
+              ? l("Review order", "核对认购")
+              : l("Review swap", "核对交易")}
+      </button>
+      <div className="hint">
+        {sealed
+          ? l(
+              "Reveal before the deadline. Each order counts toward the same " +
+                (p?.zkEnabled ? "identity" : "wallet") +
+                " cap. Orders that cannot fill may incur a late fee.",
+              "请按时揭晓。同一" +
+                (p?.zkEnabled ? "身份" : "钱包") +
+                "的订单累计占用额度。无法成交的订单逾期后可能扣费。",
+            )
+          : pool
+            ? "PancakeSwap V2"
+            : "OpenFour"}
+      </div>
+    </>
+  );
+  const orderRows = (rows: LocalReceipt[]) =>
+    rows.map((r) => (
+      <div key={r.commitId} className="note section">
+        <Copy value={r.commitId} />
+        <KV label={l("Budget", "认购金额")}>
+          <Bnb>{r.actualSpendBnb}</Bnb>
+        </KV>
+        <OrderInfo
+          state={stateOf(r)}
+          receipt={r}
+          privacy={p}
+          penaltyBps={penaltyBps}
+          now={liveNowTs}
+          wallOffset={wallOffset}
+          zh={zh}
+        />
+        {stateOf(r) === "reveal" ? (
+          <button
+            className="primary wide"
+            disabled={busy || !zkEligible || liveNowTs >= (p?.revealEnd ?? 0)}
+            onClick={() => handleReveal(r)}
+          >
+            {provingStep || l("Reveal & buy", "揭晓并购买")}
+          </button>
+        ) : stateOf(r) === "refund" ? (
+          <button
+            className="primary wide"
+            disabled={busy || penaltyBps == null}
+            onClick={() => handleClaimRefund(r)}
+          >
+            {l("Refund expired deposit", "退回逾期押金")}
+          </button>
+        ) : (
+          <small>{orderLabel(stateOf(r), zh)}</small>
+        )}
+      </div>
+    ));
+  const tabs = [
+    l("Activity", "动态"),
+    l("Allocation", "发行分配"),
+    l("Privacy", "隐私"),
+    ...(pool ? [l("Pool", "池子")] : []),
+  ];
+  return (
+    <>
+      <div className="between crumb">
+        <button className="gray" onClick={onBack}>
+          <Icon name="arrow-left" />
+          {l("Markets", "市场")}
+        </button>
+        <div className="row">
+          <button
+            className="ico gray"
+            title={l("Copy project link", "复制项目链接")}
+            aria-label={l("Copy project link", "复制项目链接")}
+            onClick={async () => {
+              try {
+                const link = new URL(
+                  projectLink(tk.address),
+                  window.location.origin + window.location.pathname,
+                );
+                await navigator.clipboard.writeText(link.href);
+                notify(
+                  health?.chainId === 31337
+                    ? l(
+                        "Local link copied · works on this device",
+                        "已复制本地链接，仅此设备可访问",
+                      )
+                    : l("Link copied", "已复制项目链接"),
+                );
+              } catch {
+                notify(
+                  l("Copy the link from the address bar", "请从地址栏复制链接"),
+                  "err",
+                );
+              }
+            }}
+          >
+            <Icon name="share-2" />
+          </button>
+          {favorite}
+          {health?.chainId === 31337 && sealed && (
+            <button className="gray" onClick={() => setModal("clock")}>
+              <Icon name="timer" />
+              {l("Fork clock", "分叉时钟")}
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="grid">
+        <div className="stack mainstack">
+          <section className="panel between identity">
+            <div className="id">
+              <Avatar token={tk} size={52} chain />
+              <div>
+                <div className="tags">
+                  <b className="titlecoin">{tk.symbol}</b>
+                  <span className="muted cut">{tk.name}</span>
+                </div>
+                <div className="tags">
+                  <span className="pill">
+                    <Icon name="bnb" size={13} />
+                    BNB Chain
+                  </span>
+                  <Copy value={tk.address} />
+                  {(
+                    [
+                      ["globe", tk.metadata?.website],
+                      ["xbrand", tk.metadata?.twitter],
+                      ["telegram", tk.metadata?.telegram],
+                    ] as const
+                  ).map(
+                    ([icon, url]) =>
+                      networkLink(url) && (
+                        <a
+                          key={icon}
+                          className="btn gray mini"
+                          title={url}
+                          href={url}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <Icon name={icon} />
+                        </a>
+                      ),
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="stats">
+              <Stat
+                label={
+                  sealed ? l("Starting price", "发行起价") : l("Price", "价格")
+                }
+              >
+                <Bnb>{px ? fmtPrice(px) : "—"}</Bnb>
+              </Stat>
+              {sealed ? (
+                <>
+                  <Stat label={l("Fixed tranche", "固定价额度")}>
+                    {fmtCompactNum(tk.sealedSupplyCap)}
+                  </Stat>
+                  <Stat label={l("Access", "资格")}>
+                    {p?.zkEnabled ? "ZK" : l("Public", "公开")}
+                  </Stat>
+                </>
+              ) : (
+                <>
+                  <Stat label="FDV">
+                    <Bnb>{px ? fmtCompactNum(px * +tk.maxSupply, 4) : "—"}</Bnb>
+                  </Stat>
+                  <Stat label="24h">
+                    <Change value={tk.change24h} />
+                  </Stat>
+                  <Stat
+                    label={
+                      pool
+                        ? l("Pool vol · 24h", "池内成交 · 24h")
+                        : l("Curve vol · 24h", "曲线成交 · 24h")
+                    }
+                  >
+                    <Bnb>
+                      {tk.volume24h == null
+                        ? "—"
+                        : fmtCompactNum(tk.volume24h, 6)}
+                    </Bnb>
+                  </Stat>
+                </>
+              )}
+            </div>
+          </section>
+          {sealed && p ? (
+            <>
+              <section className="panel salehero">
+                <img className="visual" src="/seal.svg" alt="" />
+                <Badge token={tk} zh={zh} />
+                <div className="section muted">
+                  {phase
+                    ? l("Reveal closes in", "距揭晓截止")
+                    : l("Orders close in", "距认购截止")}
+                </div>
+                <div className="big">{countdownText}</div>
+                <b>
+                  {tk.commitCount}{" "}
+                  {l(
+                    tk.commitCount === 1 ? "sealed order" : "sealed orders",
+                    "笔密封订单",
+                  )}
+                </b>
+                {wallOffset !== 0 && (
+                  <small className="schedule-note">
+                    {l("Estimated local times", "以下为本机预计时间")}
+                  </small>
+                )}
+                <div className="timeline">
+                  {[
+                    l("Orders open", "开放认购"),
+                    l("Reveal starts", "开始揭晓"),
+                    l("Trading starts", "开放交易"),
+                  ].map((s, i) => (
+                    <div key={s} className={i <= phase ? "on" : ""}>
+                      {s}
+                      <small>
+                        {i
+                          ? formattedTime(i === 1 ? p.commitEnd : p.revealEnd)
+                          : tk.launchTimestamp
+                            ? formattedTime(tk.launchTimestamp)
+                            : "#" + tk.blockNumber}
+                      </small>
+                    </div>
+                  ))}
+                </div>
+              </section>
+              <section className="panel">
+                <h3>{l("Launch terms", "发射规则")}</h3>
+                <p>{tk.metadata?.description}</p>
+                {tk.metadata?.cover && (
+                  <img className="cover" src={tk.metadata.cover} alt="" />
+                )}
+                <div className="stats">
+                  <Stat label={l("Personal limit", "个人限额")}>
+                    {fmtCompactNum(p.maxPerParticipant)} {tk.symbol}
+                  </Stat>
+                  <Stat label={l("Revealed", "已揭晓")}>{p.revealCount}</Stat>
+                  <Stat label={l("Graduation target", "毕业目标")}>
+                    <Bnb>{tk.raiseAmount}</Bnb>
+                  </Stat>
+                </div>
+                <div className="notice section">
+                  {l(
+                    "Orders execute on reveal. Once the fixed tranche sells out, the price rises along the curve.",
+                    "订单在揭晓时执行。固定价额度售完后，成交价格沿曲线上升。",
+                  )}
+                </div>
+              </section>
+            </>
+          ) : (
+            <section className="panel noPad chartbox">
+              <div className="pad">
+                {pool ? (
+                  <div className="between">
+                    <span className="inline">
+                      <Icon name="pcs" size={24} /> PancakeSwap V2
+                    </span>
+                    <button
+                      className="mini gray"
+                      onClick={() => {
+                        setTab(3);
+                        document.getElementById("records")?.scrollIntoView();
+                      }}
+                    >
+                      {l("Migration", "迁移凭证")} ↗
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="between">
+                      <b>OpenFour · {pct(progressPct)}</b>
+                      <Bnb>
+                        {fmtCompactNum(tk.totalRaised, 6)} /{" "}
+                        {Number(tk.raiseAmount)}
+                      </Bnb>
+                    </div>
+                    <Bar value={progressPct} />
+                  </>
+                )}
+              </div>
+              <PriceChart
+                pool={pool}
+                candles={detail.candles || []}
+                zh={zh}
+                theme={theme}
+              />
+            </section>
+          )}
+          <section id="records" className="panel noPad">
+            <div className="tabs pad">
+              {tabs.map((s, i) => (
+                <button
+                  key={s}
+                  className={tab === i ? "selected" : ""}
+                  onClick={() => setTab(i)}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+            {tab === 0 ? (
+              <div className="scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      {[
+                        l("Block", "区块"),
+                        l("Event", "事件"),
+                        l("Amount", "数量"),
+                        l("Details", "详情"),
+                        l("Transaction", "交易"),
+                      ].map((x) => (
+                        <th key={x}>{x}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detail.activity.map((x) => (
+                      <tr key={x.id}>
+                        <td>{x.blockNumber}</td>
+                        <td
+                          className={
+                            x.kind === "buy"
+                              ? "up"
+                              : x.kind === "sell"
+                                ? "down"
+                                : ""
+                          }
+                        >
+                          {x.kind}
+                        </td>
+                        <td>{x.amountPrimary}</td>
+                        <td>{x.amountSecondary}</td>
+                        <td>
+                          <Copy value={x.txHash} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {!detail.activity.length && (
+                  <div className="empty">{l("No events yet", "暂无记录")}</div>
+                )}
+              </div>
+            ) : (
+              <div className="pad">
+                {tab === 1 ? (
+                  <Allocation
+                    supply={+tk.maxSupply}
+                    sale={+tk.saleAmount}
+                    fixed={+tk.sealedSupplyCap}
+                    zh={zh}
+                  />
+                ) : tab === 2 ? (
+                  <>
+                    <KV label="Router">
+                      <Copy value={p?.authorizedRouter || ""} />
+                    </KV>
+                    <KV label="Merkle root">
+                      {p?.zkEnabled ? <Copy value={p.zkMerkleRoot} /> : "—"}
+                    </KV>
+                    <button onClick={handleExportViewingKey}>
+                      {l("Export disclosure record", "导出披露记录")}
+                    </button>
+                    {health?.chainId === 31337 && phase === 0 && (
+                      <button onClick={handleTestSniper}>
+                        {l("Test early buy", "测试提前购买")}
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <KV label={l("Pair", "交易对")}>
+                      <Copy value={tk.pcsPair || ""} />
+                    </KV>
+                    <KV label={l("Pool reserves", "池内储备")}>
+                      {tk.poolTokens && tk.poolQuote ? (
+                        <>
+                          {fmtCompactNum(+tk.poolTokens)} {tk.symbol} ·{" "}
+                          <Bnb>{fmtCompactNum(+tk.poolQuote, 4)}</Bnb>
+                        </>
+                      ) : (
+                        "—"
+                      )}
+                    </KV>
+                    <KV label={l("Migration tx", "迁移交易")}>
+                      <Copy value={tk.migrationTxHash || ""} />
+                    </KV>
+                    <KV label={l("Raised", "募集")}>
+                      <Bnb>{fmtCompactNum(tk.totalRaised, 6)}</Bnb>
+                    </KV>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+        </div>
+        <aside className="stack side">
+          <div id="action" className="stack">
+            {!sealed && expiredReceipts.length > 0 && (
+              <section className="panel">{orderRows(expiredReceipts)}</section>
+            )}
+            <section className="panel">
+              {sealed ? (
+                <>
+                  <h2>
+                    {phase === 0
+                      ? l("Place sealed order", "密封认购")
+                      : l("Reveal orders", "揭晓订单")}
+                  </h2>
+                  {phase === 0 ? (
+                    form
+                  ) : !walletAddr ? (
+                    <button className="primary wide" onClick={onConnect}>
+                      {l("Connect wallet", "连接钱包")}
+                    </button>
+                  ) : pendingReceipts.length ? (
+                    <>
+                      <label className="row">
+                        <input
+                          type="checkbox"
+                          checked={useRelayerReveal}
+                          onChange={(e) =>
+                            setUseRelayerReveal(e.target.checked)
+                          }
+                        />
+                        {l("Use relayer", "通过中继揭晓")}
+                      </label>
+                      <p>
+                        {l(
+                          "Your budget and recipient become public.",
+                          "揭晓后预算与接收地址公开。",
+                        )}
+                      </p>
+                    </>
+                  ) : checkingOrders ? (
+                    <p>{l("Checking on-chain orders…", "正在核对链上订单…")}</p>
+                  ) : (
+                    <p>
+                      {l(
+                        "No orders awaiting reveal. Public trading opens after the deadline.",
+                        "暂无待揭晓订单，截止后开放交易。",
+                      )}
+                    </p>
+                  )}
+                  {phase === 1 && pendingReceipts.length > 0 && !zkEligible && (
+                    <p className="notice">{t.zkPassStatusMissing}</p>
+                  )}
+                  {orderRows(pendingReceipts)}
+                </>
+              ) : (
+                <>
+                  <div className="switch">
+                    <button
+                      className={railTab === "buy" ? "buy" : ""}
+                      onClick={() => change("buy")}
+                    >
+                      {l("Buy", "买入")}
+                    </button>
+                    <button
+                      className={selling ? "sell" : ""}
+                      onClick={() => change("sell")}
+                    >
+                      {l("Sell", "卖出")}
+                    </button>
+                    {activeStealthCount > 0 && (
+                      <button
+                        className={railTab === "stealth" ? "current" : ""}
+                        onClick={() => change("stealth")}
+                      >
+                        {l("One-time", "一次性")}
+                      </button>
+                    )}
+                  </div>
+                  {railTab !== "stealth" ? (
+                    form
+                  ) : (
+                    <div className="section">
+                      <label>
+                        {l("Recipient", "收款地址")}
+                        <input
+                          value={payoutAddr}
+                          onChange={(e) => setPayoutAddr(e.target.value)}
+                        />
+                      </label>
+                      <label>
+                        {l(
+                          "Minimum BNB before relay fee",
+                          "扣除中继费前最低 BNB",
+                        )}
+                        <input
+                          value={minExit}
+                          onChange={(e) => setExit(e.target.value)}
+                        />
+                      </label>
+                      <p>
+                        {l(
+                          "Full balance · Selling fee 0.5%. Check the recipient before signing.",
+                          "全额操作 · 卖出中继费 0.5%。签名前请核对地址。",
+                        )}
+                      </p>
+                      {tokenStealthPositions
+                        .filter((pos) => stealthBals[pos.id] > 0n)
+                        .map((pos) => (
+                          <div key={pos.id}>
+                            <KV label={shortAddr(pos.stealthAddress)}>
+                              {amount(stealthBals[pos.id])} {tk.symbol}
+                            </KV>
+                            <button
+                              className="gray"
+                              disabled={busy || !(+minExit > 0)}
+                              onClick={() =>
+                                handleGaslessStealthExit(pos, false)
+                              }
+                            >
+                              {l("Sell all", "全部卖出")}
+                            </button>
+                            <button
+                              disabled={busy}
+                              onClick={() =>
+                                handleGaslessStealthExit(pos, true)
+                              }
+                            >
+                              {l("Withdraw tokens", "提取代币")}
+                            </button>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+          </div>
+          <section className="panel">
+            <h3>{l("Token info", "代币信息")}</h3>
+            <KV label={l("Contract", "合约")}>
+              <Copy value={tk.address} />
+            </KV>
+            <KV label={l("Creator", "创建人")}>
+              <Copy value={tk.creator} />
+            </KV>
+            <KV label={l("Supply", "总量")}>{fmtCompactNum(tk.maxSupply)}</KV>
+            {!sealed && <p>{tk.metadata?.description}</p>}
+            <button className="mini violet" onClick={() => setModal("privacy")}>
+              <Icon name="shield-check" />
+              {l("What stays private?", "哪些信息会公开？")}
+            </button>
+          </section>
+        </aside>
+      </div>
+      {mobile &&
+        createPortal(
+          <div className="cta row">
+            {sealed ? (
+              <button className="primary" onClick={show}>
+                {phase ? l("Reveal", "揭晓") : l("Order", "认购")}
+              </button>
+            ) : (
+              <>
+                <button
+                  className="mobileBuy"
+                  onClick={() => {
+                    change("buy");
+                    show();
+                  }}
+                >
+                  {l("Buy", "买入")}
+                </button>
+                <button
+                  className="mobileSell"
+                  onClick={() => {
+                    change("sell");
+                    show();
+                  }}
+                >
+                  {l("Sell", "卖出")}
+                </button>
+              </>
+            )}
+          </div>,
+          mobile,
+        )}
+      {modal && (
+        <Dialog
+          title={
+            modal === "privacy"
+              ? l("Privacy", "隐私")
+              : modal === "clock"
+                ? l("Local fork only", "仅本地分叉")
+                : l("Review", "核对交易")
+          }
+          close={() => setModal(null)}
+        >
+          {modal === "privacy" ? (
+            <p>
+              {l(
+                "Sender and deposit are public. Reveal links budget and recipient to the order. One-time keys are stored in this browser, unencrypted.",
+                "付款人与押金公开，揭晓会关联金额、接收人和订单。一次性密钥未加密保存在当前浏览器。",
+              )}
+            </p>
+          ) : modal === "clock" ? (
+            <>
+              <p>
+                {l(
+                  "Advance all local projects to the next deadline. Pending orders may expire.",
+                  "推进整条本地分叉的时钟，可能令待办订单逾期。",
+                )}
+              </p>
+              <button
+                className="primary wide"
+                onClick={() => {
+                  setModal(null);
+                  handleAdvanceWindow();
+                }}
+              >
+                {l("Advance", "推进")}
+              </button>
+            </>
+          ) : (
+            <>
+              {summary}
+              {sealed && (
+                <p className="notice">
+                  {l(
+                    "Keep this browser's receipt until you reveal. Orders fill in reveal order. After the fixed tranche, the curve price rises.",
+                    "请保留本浏览器的凭证直到揭晓。订单按揭晓顺序成交，固定额度用完后价格沿曲线上升。",
+                  )}
+                </p>
+              )}
+              <p>
+                {dest
+                  ? l("One-time Router account", "一次性 Router 账户")
+                  : shortAddr(walletAddr)}
+              </p>
+              <button
+                className="primary wide"
+                disabled={
+                  busy ||
+                  (modal === "order"
+                    ? !sealed || !canOrder
+                    : sealed || !quoteOutWei)
+                }
+                onClick={() => {
+                  setModal(null);
+                  if (modal === "order") handleCommit();
+                  else handleSwap();
+                }}
+              >
+                {l("Confirm", "确认")}
+              </button>
+            </>
+          )}
+        </Dialog>
+      )}
+    </>
+  );
+}

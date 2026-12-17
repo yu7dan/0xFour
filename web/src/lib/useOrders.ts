@@ -1,0 +1,122 @@
+import { useEffect, useState } from "react";
+import { ethers } from "ethers";
+import {
+  HealthInfo,
+  LocalReceipt,
+  ZEROXFOUR_ROUTER_ABI,
+  TokenDetailResponse,
+  apiGet,
+  upsertReceipt,
+} from "./api";
+import { StatusMap, verifiedStatus } from "./lifecycle";
+
+interface Book {
+  scope: string;
+  statuses: StatusMap;
+  penaltyBps?: bigint;
+}
+const empty: Book = { scope: "", statuses: {} };
+
+// One verified view of the connected wallet's commitments across all pages.
+// Never infer a pending order from a failed RPC read.
+export function useOrders(
+  health: HealthInfo | null,
+  receipts: LocalReceipt[],
+  wallet: string,
+  onChange: () => void,
+) {
+  const [book, setBook] = useState<Book>(empty);
+  const rpc = health?.rpcUrl,
+    routerAddress = health?.addresses.router;
+  const scope = [
+    health?.chainId,
+    health?.deployedAt,
+    routerAddress,
+    wallet,
+  ].join("/");
+  useEffect(() => {
+    if (!rpc || !routerAddress || !wallet || !receipts.length) {
+      setBook(empty);
+      return;
+    }
+    let cancelled = false;
+    const provider = new ethers.JsonRpcProvider(rpc, undefined, {
+      cacheTimeout: -1,
+    });
+    const router = new ethers.Contract(
+      routerAddress,
+      [
+        ...ZEROXFOUR_ROUTER_ABI,
+        "function timeoutPenaltyBps() view returns (uint16)",
+      ],
+      provider,
+    );
+    async function read() {
+      const statuses: StatusMap = {};
+      const drafts = new Map<string, Promise<TokenDetailResponse>>();
+      const recovered: LocalReceipt[] = [];
+      const fee = router.timeoutPenaltyBps().catch(() => undefined);
+      await Promise.all(
+        receipts.map(async (r) => {
+          try {
+            let id = r.commitId;
+            if (id === r.commitHash) {
+              if (!ethers.isAddress(r.tokenAddress))
+                throw Error("Invalid token");
+              if (!drafts.has(r.tokenAddress))
+                drafts.set(
+                  r.tokenAddress,
+                  apiGet<TokenDetailResponse>("/api/tokens/" + r.tokenAddress),
+                );
+              const detail = await drafts.get(r.tokenAddress)!;
+              const event = detail.commits.find(
+                (c) => c.commitHash === r.commitHash,
+              );
+              if (!event) {
+                statuses[id] = 0;
+                return;
+              }
+              id = event.commitId;
+            }
+            const c = await router.commitments(id);
+            const status =
+              Number(c.status) > 0 &&
+              ethers.parseEther(r.bucketBnb) !== c.bucketAmount
+                ? -1
+                : verifiedStatus(r, c);
+            statuses[r.commitId] = status;
+            if (id !== r.commitId && status > 0) {
+              statuses[id] = status;
+              recovered.push({ ...r, commitId: id });
+            }
+          } catch {
+            statuses[r.commitId] = -1;
+          }
+        }),
+      );
+      const penaltyBps = await fee;
+      if (cancelled) return;
+      if (recovered.length) {
+        recovered.forEach(upsertReceipt);
+        onChange();
+      }
+      setBook({ scope, statuses, penaltyBps });
+    }
+    read().catch(() => {
+      if (!cancelled) setBook(empty);
+    });
+    return () => {
+      cancelled = true;
+      provider.destroy();
+    };
+  }, [
+    rpc,
+    routerAddress,
+    health?.blockNumber,
+    scope,
+    receipts,
+    onChange,
+    wallet,
+  ]);
+  return book.scope === scope ? book : empty;
+}

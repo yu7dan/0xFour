@@ -1,0 +1,129 @@
+import type { LocalReceipt, TokenItem } from "./api";
+
+export type Route =
+  "markets" | "token" | "launch" | "vault" | "orders" | "invalid";
+export function parseRoute(hash: string): { view: Route; address: string } {
+  const token = /^#\/token\/(0x[\da-f]{40})$/i.exec(hash);
+  if (token) return { view: "token", address: token[1].toLowerCase() };
+  const view =
+    hash === "#/portfolio/orders"
+      ? "orders"
+      : hash === "#/portfolio"
+        ? "vault"
+        : hash === "#/create"
+          ? "launch"
+          : !hash || hash === "#" || hash === "#/markets"
+            ? "markets"
+            : "invalid";
+  return { view, address: "" };
+}
+export function projectLink(address: string) {
+  return "#/token/" + address.toLowerCase();
+}
+export type OrderStatus =
+  | "checking"
+  | "unconfirmed"
+  | "unavailable"
+  | "waiting"
+  | "reveal"
+  | "refund"
+  | "revealed"
+  | "refunded"
+  | "soldOut";
+export type ChainOrder = {
+  status: number;
+  token: string;
+  committer: string;
+  commitHash: string;
+  bucketAmount: bigint;
+};
+export type StatusMap = Record<string, number | undefined>;
+export function verifiedStatus(r: LocalReceipt, onChain: ChainOrder) {
+  if (Number(onChain.status) === 0) return 0;
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  return same(r.committer, onChain.committer) &&
+    same(r.tokenAddress, onChain.token) &&
+    same(r.commitHash, onChain.commitHash)
+    ? Number(onChain.status)
+    : -1;
+}
+export function orderStatus(
+  status: number | undefined,
+  privacy: TokenItem["privacy"] | undefined,
+  block: number,
+): OrderStatus {
+  if (status === undefined) return "checking";
+  if (status === 0) return "unconfirmed";
+  if (status === 2) return "revealed";
+  if (status === 3) return "refunded";
+  if (status !== 1 || !privacy || !block) return "unavailable";
+  if (block >= privacy.revealEnd) return "refund";
+  if (privacy.lifecyclePhase === 3) return "soldOut";
+  return block < privacy.commitEnd ? "waiting" : "reveal";
+}
+export function refundBreakdown(bucket: bigint, bps: bigint) {
+  if (bucket <= 0n || bps < 0n || bps > 10000n)
+    throw Error("Invalid refund terms");
+  const penalty = (bucket * bps) / 10000n;
+  return { penalty, refund: bucket - penalty };
+}
+export function getOrderTasks(
+  receipts: LocalReceipt[],
+  tokens: TokenItem[],
+  statuses: StatusMap,
+  block: number,
+) {
+  const lookup = new Map(tokens.map((t) => [t.address.toLowerCase(), t]));
+  const rank = { reveal: 0, refund: 1, waiting: 2, soldOut: 3 };
+  return receipts
+    .flatMap((receipt) => {
+      const token = lookup.get(receipt.tokenAddress.toLowerCase());
+      const state = orderStatus(
+        statuses[receipt.commitId],
+        token?.privacy,
+        block,
+      );
+      if (
+        !token?.privacy ||
+        !(
+          state === "reveal" ||
+          state === "waiting" ||
+          state === "refund" ||
+          state === "soldOut"
+        )
+      )
+        return [];
+      return [
+        {
+          receipt,
+          token,
+          state,
+          deadline:
+            state === "waiting"
+              ? token.privacy.commitEnd
+              : token.privacy.revealEnd,
+          priority: rank[state],
+        },
+      ];
+    })
+    .sort((a, b) => a.priority - b.priority || a.deadline - b.deadline);
+}
+
+// Project future deadlines onto the device clock for time-shifted demo forks.
+// Eligibility always uses the latest confirmed block, never this display value.
+export function scheduleTime(
+  timestamp: number,
+  wallOffset: number,
+  zh: boolean,
+) {
+  return new Date((timestamp - wallOffset) * 1000).toLocaleString(
+    zh ? "zh-CN" : "en-GB",
+    {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    },
+  );
+}

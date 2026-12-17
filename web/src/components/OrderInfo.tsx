@@ -1,0 +1,104 @@
+import { ethers } from "ethers";
+import { fmtCountdown, LocalReceipt, TokenItem } from "@/lib/api";
+import { OrderStatus, refundBreakdown, scheduleTime } from "@/lib/lifecycle";
+import { Bnb, Icon, KV } from "./UI";
+
+export const orderLabel = (state: OrderStatus, zh: boolean) =>
+  ({
+    checking: ["Checking on-chain status", "正在核对链上状态"],
+    unconfirmed: ["Not confirmed on chain", "链上尚未确认"],
+    unavailable: ["Status unavailable · retrying", "暂时无法核实，正在重试"],
+    waiting: ["Waiting for reveal", "等待揭晓"],
+    reveal: ["Reveal now", "现在揭晓"],
+    refund: ["Refund available", "可申请退款"],
+    soldOut: ["Sold out · refund after deadline", "已售罄，揭晓截止后可退款"],
+    revealed: ["Revealed", "已揭晓"],
+    refunded: ["Refunded", "已退款"],
+  })[state][zh ? 1 : 0];
+
+export function OrderInfo({
+  state,
+  receipt,
+  privacy,
+  penaltyBps,
+  now,
+  wallOffset,
+  zh,
+}: {
+  state: OrderStatus;
+  receipt: LocalReceipt;
+  privacy: TokenItem["privacy"];
+  penaltyBps?: bigint;
+  now: number;
+  wallOffset: number;
+  zh: boolean;
+}) {
+  if (!privacy) return null;
+  const waiting = state === "waiting";
+  if (waiting || state === "reveal" || state === "soldOut") {
+    const due = waiting ? privacy.commitEnd : privacy.revealEnd;
+    const time = (ts: number) => scheduleTime(ts, wallOffset, zh);
+    return (
+      <div className="order-info">
+        <div className="between">
+          <span className="inline">
+            <Icon name="clock-3" />
+            {waiting
+              ? zh
+                ? "揭晓开始"
+                : "Reveal opens"
+              : state === "soldOut"
+                ? zh
+                  ? "退款开放"
+                  : "Refund opens"
+                : zh
+                  ? "揭晓截止"
+                  : "Reveal closes"}
+          </span>
+          <strong>
+            {now >= due
+              ? zh
+                ? "等待新区块"
+                : "Awaiting block"
+              : fmtCountdown(due, now)}
+          </strong>
+        </div>
+        <small>
+          {wallOffset !== 0 && (zh ? "本机预计时间 · " : "Est. local time · ")}
+          {waiting ? time(privacy.commitEnd) + " – " : ""}
+          {time(privacy.revealEnd)}
+        </small>
+      </div>
+    );
+  }
+  if (state !== "refund") return null;
+  if (penaltyBps === undefined)
+    return (
+      <p>
+        {zh
+          ? "暂时无法读取逾期扣费，请稍后重试。"
+          : "Unable to load the late fee. Retrying…"}
+      </p>
+    );
+  const { penalty, refund } = refundBreakdown(
+    ethers.parseEther(receipt.bucketBnb),
+    penaltyBps,
+  );
+  return (
+    <>
+      <KV
+        label={
+          (zh ? "逾期扣费" : "Late fee") +
+          " · " +
+          Number(penaltyBps) / 100 +
+          "%"
+        }
+      >
+        <Bnb>{ethers.formatEther(penalty)}</Bnb>
+      </KV>
+      <KV label={zh ? "退回原钱包" : "Back to deposit wallet"}>
+        <Bnb>{ethers.formatEther(refund)}</Bnb>
+      </KV>
+    </>
+  );
+}

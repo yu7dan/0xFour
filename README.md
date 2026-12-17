@@ -1,0 +1,38 @@
+# 0xFour
+
+A sealed-order token launchpad built on [Four.meme OpenFour](https://github.com/four-meme-community/openfour-docs) for the BNB Chain privacy track. [中文体验指南](docs/本地体验.md) · [Architecture and privacy limits](docs/ARCHITECTURE.md)
+
+**Local demo only.** The app uses an isolated Hardhat fork of BSC testnet. Use the local test wallet. Never deposit real funds or import a personal key. The contracts have not been independently audited.
+
+## Try the lifecycle
+
+1. **Sealed launch** — create a token with launch windows, project links, a fixed-price allocation and an optional Groth16 membership check. Deposit a standard BNB tier. Keep the receipt to reveal your exact budget and minimum output. Missed reveals can be refunded after the deadline, less the timeout fee.
+2. **Curve trading** — inspect trades, candles and remaining supply. Trade from the connected wallet or use a separate one-time account. The fixed-price allocation is finite. Reveal order can affect execution.
+3. **Graduated** — inspect the migration transaction and PancakeSwap V2 pool. Migration checks liquidity and handles residual sale dust.
+
+The funding address, deposit tier and time are public. Revealing discloses order details. Membership proofs hide the secret used to qualify. Reusing addresses can link transactions. Browser storage contains plaintext secrets, and a public wallet address alone cannot recover an order.
+
+## Run locally
+
+Use Node.js 24 with npm, Git, Bash, curl and lsof on macOS or Linux. Allow network access for dependencies, the compiler and public testnet RPC reads.
+
+```sh
+git clone https://github.com/yu7dan/0xFour.git
+cd 0xFour
+node scripts/setup.mjs
+./start-local.command
+```
+
+Setup checks out pinned upstream sources, installs locked dependencies, generates **demo-only** proving material and compiles the contracts. The launcher builds the app, forks block 148973271, deploys on chain 31337 and seeds sample markets. Open [127.0.0.1:3000](http://127.0.0.1:3000). Ports 3000, 4000 and 8545 must be free. Keep the services on loopback. Ctrl+C stops the demo. Relaunching creates a new chain with fresh state.
+
+## Verify
+
+```sh
+node scripts/check-local.cjs --fresh   # immediately after launch, omit --fresh as windows expire
+node scripts/check-orders.cjs
+npm --prefix web run typecheck
+npm --prefix backend run typecheck
+(cd openfour-docs/developer/startup && ../node_modules/.bin/hardhat test --network hardhat test/zeroxfour.test.js)
+```
+
+Change contracts and tests in `protocol/`. Run `node scripts/setup.mjs --sync` to copy changes into the local toolkit before testing. The setup script guards against overwriting independent edits. See [third-party notices](NOTICE.md).

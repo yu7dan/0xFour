@@ -1,0 +1,28 @@
+# Never commit environment files, wallet data, dev-chain state or local uploads
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*backup*.json
+*backup*.four
+*viewing-key*.json
+backend/data/
+deployments/
+openfour-docs/
+# Browser prototypes and draft artwork are separate from the app
+design/
+node_modules/
+.next/
+*.tsbuildinfo
+next-env.d.ts
+circuits/build/
+*.ptau
+*.zkey
+*.wtns
+coverage/
+.cache/
+*.log
+.DS_Store
+.idea/
+.vscode/

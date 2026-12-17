@@ -1,0 +1,96 @@
+// Run with Node 22.18+ from the project root. No wallet, RPC, or deployment needed.
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  parseRoute,
+  projectLink,
+  verifiedStatus,
+  orderStatus,
+  refundBreakdown,
+  getOrderTasks,
+} = require("../web/src/lib/lifecycle.ts");
+const address = "0x" + "Ab".repeat(20);
+const p = { commitEnd: 100, revealEnd: 200, lifecyclePhase: 1 };
+test("Project links round-trip only the public contract address", () => {
+  assert.deepEqual(parseRoute(projectLink(address)), {
+    view: "token",
+    address: address.toLowerCase(),
+  });
+  assert.equal(parseRoute("#/portfolio/orders").view, "orders");
+  for (const bad of [
+    "#/token/abc",
+    "#/token/" + address + "/salt",
+    "#/token/" + address + "?secret=x",
+    "#/token/../api",
+  ])
+    assert.equal(parseRoute(bad).view, "invalid");
+});
+test("Unknown statuses and failed reads never offer a transaction", () => {
+  assert.equal(orderStatus(undefined, p, 155), "checking");
+  assert.equal(orderStatus(-1, p, 155), "unavailable");
+  assert.equal(orderStatus(0, p, 155), "unconfirmed");
+  assert.equal(orderStatus(1, null, 210), "unavailable");
+});
+test("An order must match its token, committer and commitment", () => {
+  const receipt = {
+    committer: address,
+    tokenAddress: "0x01",
+    commitHash: "0xff",
+  };
+  const stored = {
+    status: 1n,
+    token: "0x01",
+    commitHash: "0xff",
+    committer: address.toLowerCase(),
+  };
+  assert.equal(verifiedStatus(receipt, stored), 1);
+  for (const key of ["token", "committer", "commitHash"])
+    assert.equal(verifiedStatus(receipt, { ...stored, [key]: "0x00" }), -1);
+});
+test("Order deadlines follow block time, including exact transitions", () => {
+  const cases = [
+    [99, "waiting"],
+    [100, "reveal"],
+    [199, "reveal"],
+    [200, "refund"],
+  ];
+  for (const [ts, expected] of cases)
+    assert.equal(orderStatus(1, p, ts), expected);
+  assert.equal(orderStatus(1, { ...p, lifecyclePhase: 3 }, 180), "soldOut");
+  assert.equal(orderStatus(1, { ...p, lifecyclePhase: 3 }, 200), "refund");
+  assert.equal(orderStatus(2, p, 201), "revealed");
+  assert.equal(orderStatus(3, p, 201), "refunded");
+});
+test("Reveal deadlines take priority, including multiple orders on one token", () => {
+  const tokens = [210, 170, 130, 110].map((revealEnd, i) => ({
+    address: "T" + i,
+    privacy: { ...p, commitEnd: revealEnd - 80, revealEnd },
+  }));
+  const receipts = [0, 1, 2, 3, 2, 1, 0].map((i, id) => ({
+    commitId: String(id),
+    tokenAddress: "t" + i,
+  }));
+  const orders = getOrderTasks(receipts, tokens, [1, 1, 1, 1, 1, 2, 3], 120);
+  assert.deepEqual(
+    orders.map((t) => t.receipt.commitId),
+    ["2", "4", "1", "3", "0"],
+  );
+});
+test("Refund math truncates the penalty in wei using the current contract rate", () => {
+  assert.deepEqual(refundBreakdown(50000000000000000n, 200n), {
+    refund: 49000000000000000n,
+    penalty: 1000000000000000n,
+  });
+  assert.deepEqual(refundBreakdown(101n, 300n), { refund: 98n, penalty: 3n });
+  assert.deepEqual(refundBreakdown(1n, 0n), { refund: 1n, penalty: 0n });
+  assert.throws(() => refundBreakdown(1n, -1n));
+});
+test("Projected fork deadlines agree with the countdown on the device", () => {
+  const { scheduleTime } = require("../web/src/lib/lifecycle.ts");
+  const device = 1800000000,
+    chain = device - 10800;
+  assert.equal(
+    scheduleTime(chain + 600, chain - device, true),
+    scheduleTime(device + 600, 0, true),
+  );
+});
