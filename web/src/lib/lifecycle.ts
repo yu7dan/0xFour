@@ -127,3 +127,28 @@ export function scheduleTime(
     },
   );
 }
+
+// The relayer may have mined a transaction even when its HTTP reply is lost.
+// Check independently before and after every user-initiated submission.
+export async function reconcileReveal(
+  read: () => Promise<OrderStatus>,
+  send: () => Promise<void>,
+) {
+  const inspect = async (): Promise<OrderStatus> => {
+    try {
+      return await read();
+    } catch {
+      return "unavailable";
+    }
+  };
+  const before = await inspect();
+  if (before !== "reveal")
+    return { state: before, attempted: false, error: undefined };
+  let error: unknown;
+  try {
+    await send();
+  } catch (e) {
+    error = e;
+  }
+  return { state: await inspect(), attempted: true, error };
+}

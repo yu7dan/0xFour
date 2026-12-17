@@ -94,3 +94,97 @@ test("Projected fork deadlines agree with the countdown on the device", () => {
     scheduleTime(device + 600, 0, true),
   );
 });
+const { reconcileReveal } = require("../web/src/lib/lifecycle.ts");
+const { publicRecord } = require("../web/src/lib/disclosure.ts");
+test("a dropped HTTP reply after settlement cannot trigger another submission", async () => {
+  let state = "reveal",
+    submissions = 0;
+  const read = async () => state;
+  const send = async () => {
+    submissions++;
+    state = "revealed";
+    throw Error("lost response");
+  };
+  assert.equal((await reconcileReveal(read, send)).state, "revealed");
+  assert.equal((await reconcileReveal(read, send)).attempted, false);
+  assert.equal(submissions, 1);
+});
+test("pending or unknown status never triggers automatic failover", async () => {
+  let calls = 0;
+  const send = async () => {
+    calls++;
+    throw Error("offline");
+  };
+  const pending = await reconcileReveal(async () => "reveal", send);
+  assert.equal(pending.state, "reveal");
+  assert.equal(pending.error.message, "offline");
+  for (const state of [
+    "waiting",
+    "refund",
+    "refunded",
+    "unavailable",
+    "unconfirmed",
+    "soldOut",
+  ]) {
+    assert.equal(
+      (await reconcileReveal(async () => state, send)).attempted,
+      false,
+    );
+  }
+  assert.equal(
+    (
+      await reconcileReveal(async () => {
+        throw Error("RPC");
+      }, send)
+    ).state,
+    "unavailable",
+  );
+  assert.equal(calls, 1);
+});
+test("a relay success reply is insufficient without a matching on-chain reveal", async () => {
+  let read = 0;
+  assert.equal(
+    (
+      await reconcileReveal(
+        async () => (++read === 1 ? "reveal" : "unavailable"),
+        async () => {},
+      )
+    ).state,
+    "unavailable",
+  );
+});
+test("public export selects one event and excludes pending secrets and unrelated orders", () => {
+  const secret = "PRIVATE_VALUE";
+  const meta = {
+    salt: secret,
+    stealthAddress: secret,
+    actualSpendBnb: secret,
+    witness: { secretDec: secret },
+    stealthPrivateKey: secret,
+  };
+  const detail = {
+    token: { address, privacy: { authorizedRouter: address } },
+    commits: [
+      { commitId: "a", bucketAmount: "0.05", ...meta },
+      { commitId: "b", ...meta },
+    ],
+    reveals: [{ commitId: "b", quoteSpent: secret }],
+    refunds: [],
+  };
+  const pending = publicRecord(detail, "a", 31337);
+  assert.equal(pending.reveal, null);
+  assert.equal(pending.commit.depositBnb, "0.05");
+  assert(!JSON.stringify(pending).includes(secret));
+  assert.equal(publicRecord(detail, "missing", 31337), null);
+  detail.reveals.push({ commitId: "a", quoteSpent: "0.03", ...meta });
+  const revealed = publicRecord(detail, "a", 31337);
+  assert.equal(revealed.reveal.spentBnb, "0.03");
+  assert(!JSON.stringify(revealed).includes(secret));
+  detail.reveals = [];
+  detail.refunds = [
+    { commitId: "a", refundedAmount: "0.049", penaltyAmount: "0.001", ...meta },
+  ];
+  const refunded = publicRecord(detail, "a", 31337);
+  assert.equal(refunded.expiryRefund.refundBnb, "0.049");
+  assert(!JSON.stringify(refunded).includes(secret));
+});

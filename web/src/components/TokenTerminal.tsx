@@ -22,12 +22,15 @@ import {
   fmtPrice,
   friendlyError,
   generateBrowserGroth16Proof,
+  prepareWitness,
   generateStealthDestination,
   shortAddr,
   signStealthExitOrder,
   upsertReceipt,
   upsertStealthPosition,
 } from "@/lib/api";
+import type { OrderWitness } from "@/lib/vaultBackup";
+import { PublicRecord } from "./PublicRecord";
 import { PriceChart } from "./PriceChart";
 import {
   Avatar,
@@ -49,6 +52,8 @@ import { createPortal } from "react-dom";
 import {
   StatusMap,
   orderStatus,
+  verifiedStatus,
+  reconcileReveal,
   projectLink,
   scheduleTime,
 } from "@/lib/lifecycle";
@@ -136,7 +141,17 @@ export function TokenTerminal({
 
   // Reveal state
   const [useRelayerReveal, setUseRelayerReveal] = useState(true);
-  const [allowLeaves, setAllowLeaves] = useState<string[] | null>(null);
+  const [witness, setWitness] = useState<OrderWitness>();
+  const [eligibility, setEligibility] = useState<
+    "checking" | "missing" | "failed" | "ready"
+  >("checking");
+  const [attempt, setAttempt] = useState(0);
+  const [revealNote, setRevealNote] = useState<{
+    id: string;
+    message: string;
+    canSwitch: boolean;
+  }>();
+  const [workingId, setWorkingId] = useState("");
 
   // Open Curve / Graduated Swap state
   const [railTab, setRailTab] = useState<"buy" | "sell" | "stealth">("buy");
@@ -177,30 +192,53 @@ export function TokenTerminal({
     [stealthPositions, tk.address],
   );
 
-  // Load allowlist leaves (public commitments only!) if ZK-enabled
+  // A saved path can be used even if the original allowlist is offline.
+  const needsPath =
+    !!p?.zkEnabled &&
+    (phase === 0 ||
+      (phase === 1 &&
+        tokenReceipts.some(
+          (r) => !r.witness && commitStatuses[r.commitId] === 1,
+        )));
   useEffect(() => {
     let cancelled = false;
-    if (p?.zkEnabled && p.zkMerkleRoot && p.zkMerkleRoot !== ethers.ZeroHash) {
-      apiGet<{ leaves: string[] }>(`/api/allowlist/${p.zkMerkleRoot}`)
-        .then((res) => {
-          if (!cancelled) setAllowLeaves(res.leaves || []);
-        })
-        .catch(() => {
-          if (!cancelled) setAllowLeaves([]);
-        });
-    } else {
-      setAllowLeaves(null);
-    }
+    setWitness(undefined);
+    setEligibility("checking");
+    if (!needsPath || !p?.zkMerkleRoot || !zkPass) return;
+    const root = p.zkMerkleRoot;
+    apiGet<{ leaves: string[] }>(
+      "/api/allowlist/" + root,
+      AbortSignal.timeout(15000),
+    )
+      .then(async ({ leaves }) => {
+        if (cancelled) return;
+        if (!Array.isArray(leaves) || !leaves.length)
+          throw Error("No allowlist");
+        if (!leaves.includes(zkPass.commitmentDec)) {
+          setEligibility("missing");
+          return;
+        }
+        const proof = await prepareWitness(zkPass, leaves, root);
+        if (!cancelled) {
+          setWitness(proof);
+          setEligibility("ready");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setEligibility("failed");
+      });
     return () => {
       cancelled = true;
     };
-  }, [p?.zkEnabled, p?.zkMerkleRoot]);
+  }, [needsPath, p?.zkMerkleRoot, zkPass, attempt]);
 
-  const zkEligible = useMemo(() => {
-    if (!p?.zkEnabled) return true;
-    if (!zkPass || !allowLeaves) return false;
-    return allowLeaves.includes(zkPass.commitmentDec);
-  }, [p?.zkEnabled, zkPass, allowLeaves]);
+  function witnessFor(rec?: LocalReceipt) {
+    const saved = rec?.witness ?? witness;
+    if (!saved || !p?.zkMerkleRoot) return;
+    if (!rec?.witness && saved.secretDec !== zkPass?.secretDec) return;
+    if (BigInt(saved.rootDec) === BigInt(p.zkMerkleRoot)) return saved;
+  }
+  const zkEligible = !p?.zkEnabled || !!witnessFor();
 
   // Load live balances (Wallet BNB, Wallet ERC20 and Stealth Vault balances)
   const loadBalances = useCallback(async () => {
@@ -396,7 +434,9 @@ export function TokenTerminal({
         });
       }
 
+      if (p?.zkEnabled && !witnessFor()) throw Error(t.zkPassStatusMissing);
       const draft: LocalReceipt = {
+        ...(p?.zkEnabled ? { witness: witnessFor() } : {}),
         tokenAddress: tk.address,
         tokenSymbol: tk.symbol,
         commitId: commitHash,
@@ -444,7 +484,12 @@ export function TokenTerminal({
   }
 
   async function handleReveal(rec: LocalReceipt) {
-    if (!health) return;
+    if (!health || !p || busy) return;
+    setRevealNote(undefined);
+    setWorkingId(rec.commitId);
+    const provider = new ethers.JsonRpcProvider(health.rpcUrl, undefined, {
+      cacheTimeout: -1,
+    });
     setBusy(true);
     try {
       let zkPayload = {
@@ -458,11 +503,12 @@ export function TokenTerminal({
       };
 
       if (p?.zkEnabled) {
-        if (!zkPass || !allowLeaves) throw new Error(t.zkPassStatusMissing);
+        const saved = witnessFor(rec);
+        if (!saved) throw new Error(t.zkPassStatusMissing);
         setProvingStep(t.zkProving);
         zkPayload = await generateBrowserGroth16Proof({
-          pass: zkPass,
-          leaves: allowLeaves,
+          witness: saved,
+          root: p.zkMerkleRoot,
           tokenAddress: tk.address,
           stealthRecipient: rec.stealthAddress,
         });
@@ -472,51 +518,126 @@ export function TokenTerminal({
       const actualSpendWei = ethers.parseEther(rec.actualSpendBnb);
       const minOutWei = BigInt(rec.minTokensOutWei || "1");
 
-      if (useRelayerReveal) {
-        await apiPost("/api/relay/reveal", {
-          commitId: rec.commitId,
-          stealthRecipient: rec.stealthAddress,
-          actualSpendWei: actualSpendWei.toString(),
-          minTokensOutWei: minOutWei.toString(),
-          salt: rec.salt,
-          zk: zkPayload,
-          ephemeralPubKey: rec.ephemeralPubKey,
-          viewTag: rec.viewTag,
+      const lookup = new ethers.Contract(
+        health.addresses.router,
+        ZEROXFOUR_ROUTER_ABI,
+        provider,
+      );
+      const result = await reconcileReveal(
+        async () => {
+          const [onChain, block] = await Promise.all([
+            lookup.commitments(rec.commitId),
+            provider.getBlock("latest"),
+          ]);
+          if (
+            !block ||
+            onChain.bucketAmount !== ethers.parseEther(rec.bucketBnb)
+          )
+            return "unavailable";
+          return orderStatus(verifiedStatus(rec, onChain), p, block.timestamp);
+        },
+        async () => {
+          if (useRelayerReveal) {
+            await apiPost(
+              "/api/relay/reveal",
+              {
+                commitId: rec.commitId,
+                stealthRecipient: rec.stealthAddress,
+                actualSpendWei: actualSpendWei.toString(),
+                minTokensOutWei: minOutWei.toString(),
+                salt: rec.salt,
+                zk: zkPayload,
+                ephemeralPubKey: rec.ephemeralPubKey,
+                viewTag: rec.viewTag,
+              },
+              AbortSignal.timeout(30000),
+            );
+          } else {
+            const signer = await getSigner();
+            const router = new ethers.Contract(
+              health.addresses.router,
+              ZEROXFOUR_ROUTER_ABI,
+              signer,
+            );
+            const tx = await router.revealAndBuy(
+              rec.commitId,
+              rec.stealthAddress,
+              actualSpendWei,
+              minOutWei,
+              rec.salt,
+              {
+                nullifierHash: zkPayload.nullifierHash,
+                pA: zkPayload.pA.map(BigInt),
+                pB: zkPayload.pB.map((row) => row.map(BigInt)),
+                pC: zkPayload.pC.map(BigInt),
+              },
+              rec.ephemeralPubKey,
+              rec.viewTag,
+            );
+            await tx.wait();
+          }
+        },
+      );
+      if (result.state === "revealed") {
+        upsertReceipt({ ...rec, revealed: true });
+        onVaultUpdated();
+        notify(
+          rec.stealthPrivateKey
+            ? l(
+                "Revealed · one-time account credited",
+                "已揭晓，代币已记入一次性账户",
+              )
+            : l("Revealed · tokens sent to wallet", "已揭晓，代币已转入钱包"),
+          "ok",
+        );
+      } else if (result.state === "reveal") {
+        const rejected = ethers.isError(result.error, "ACTION_REJECTED");
+        setRevealNote({
+          id: rec.commitId,
+          canSwitch: useRelayerReveal,
+          message: rejected
+            ? l(
+                "Signature declined. Your order is still pending.",
+                "已取消签名，订单仍待揭晓。",
+              )
+            : useRelayerReveal
+              ? l(
+                  "No confirmation on chain yet. The relay may still complete. Check activity before retrying. A wallet transaction costs gas.",
+                  "链上仍待揭晓，中继交易可能仍在确认。重试前请检查动态，改用钱包提交需支付 Gas。",
+                )
+              : l(
+                  "Order still pending. Check your wallet activity before trying again.",
+                  "订单仍待揭晓，请先检查钱包中的交易状态再重试。",
+                ),
         });
       } else {
-        const signer = await getSigner();
-        const router = new ethers.Contract(
-          health.addresses.router,
-          ZEROXFOUR_ROUTER_ABI,
-          signer,
+        notify(
+          result.state === "unavailable" || result.state === "unconfirmed"
+            ? l(
+                "Could not verify this order. No automatic retry.",
+                "暂时无法核实这笔订单，系统不会自动重试。",
+              )
+            : l(
+                "Order status changed. Refreshing…",
+                "订单状态已变化，正在刷新…",
+              ),
+          "err",
         );
-        const tx = await router.revealAndBuy(
-          rec.commitId,
-          rec.stealthAddress,
-          actualSpendWei,
-          minOutWei,
-          rec.salt,
-          {
-            nullifierHash: zkPayload.nullifierHash,
-            pA: zkPayload.pA.map(BigInt),
-            pB: zkPayload.pB.map((row) => row.map(BigInt)),
-            pC: zkPayload.pC.map(BigInt),
-          },
-          rec.ephemeralPubKey,
-          rec.viewTag,
-        );
-        await tx.wait();
       }
-
-      upsertReceipt({ ...rec, revealed: true });
-      onVaultUpdated();
       await onRefresh();
       await loadBalances();
-      notify(`${t.toastRevealed} (${shortAddr(rec.stealthAddress)})`, "ok");
-    } catch (err: any) {
-      setProvingStep(null);
-      notify(friendlyError(err), "err");
+    } catch {
+      notify(
+        l(
+          "Could not prepare the reveal. Your receipt is still saved.",
+          "准备揭晓失败，本地凭证已保留。",
+        ),
+        "err",
+      );
     } finally {
+      provider.destroy();
+      setWorkingId("");
+      setProvingStep(null);
       setBusy(false);
     }
   }
@@ -822,40 +943,6 @@ export function TokenTerminal({
     }
   }
 
-  function handleExportViewingKey() {
-    const payload = {
-      protocol: "0xFour / OpenFour",
-      token: tk.address,
-      symbol: tk.symbol,
-      zkMerkleRoot: p?.zkMerkleRoot,
-      pcsPair: tk.pcsPair,
-      fairnessInvariants: {
-        commitEnd: p?.commitEnd,
-        revealEnd: p?.revealEnd,
-        revealCount: p?.revealCount,
-        migrated: p?.migrated,
-      },
-      holderSelectiveDisclosure: tokenReceipts.map((r) => ({
-        commitId: r.commitId,
-        stealthAddress: r.stealthAddress,
-        actualSpendBnb: r.actualSpendBnb,
-        viewTag: r.viewTag,
-        revealed: r.revealed,
-      })),
-      exportedAt: new Date().toISOString(),
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `0xFour-viewing-key-${tk.symbol}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    notify(t.toastViewingKey, "ok");
-  }
-
   const copyText = (val: string) => {
     navigator.clipboard?.writeText(val);
     notify(t.copied, "ok");
@@ -909,6 +996,32 @@ export function TokenTerminal({
       </>
     );
   const formattedTime = (n: number) => scheduleTime(n, wallOffset, zh);
+  const eligibilityInfo =
+    eligibility === "failed" ? (
+      <>
+        <p role="alert">
+          {l(
+            "Could not verify the allowlist. Try again before depositing.",
+            "暂时无法核验白名单，请重试后再认购。",
+          )}
+        </p>
+        <button className="gray" onClick={() => setAttempt((n) => n + 1)}>
+          {l("Retry verification", "重新核验")}
+        </button>
+      </>
+    ) : eligibility === "missing" ? (
+      <p>{t.zkPassStatusMissing}</p>
+    ) : zkEligible ? (
+      <p>
+        {t.zkPassStatusOk}{" "}
+        {l(
+          "Your receipt will include the private proof inputs. Back it up after confirmation.",
+          "凭证会保存生成证明所需的私密资料，请在认购成功后加密备份。",
+        )}
+      </p>
+    ) : (
+      <p>{l("Verifying allowlist…", "正在核验白名单…")}</p>
+    );
   const canOrder =
     valid &&
     !!bucket &&
@@ -1096,9 +1209,7 @@ export function TokenTerminal({
               {l("Maximum deposit 2 BNB", "押金档位最高 2 BNB")}
             </p>
           ) : null}
-          {p?.zkEnabled && (
-            <p>{zkEligible ? t.zkPassStatusOk : t.zkPassStatusMissing}</p>
-          )}
+          {p?.zkEnabled && eligibilityInfo}
         </>
       ) : (
         <>
@@ -1174,13 +1285,58 @@ export function TokenTerminal({
           zh={zh}
         />
         {stateOf(r) === "reveal" ? (
-          <button
-            className="primary wide"
-            disabled={busy || !zkEligible || liveNowTs >= (p?.revealEnd ?? 0)}
-            onClick={() => handleReveal(r)}
-          >
-            {provingStep || l("Reveal & buy", "揭晓并购买")}
-          </button>
+          <>
+            {p?.zkEnabled &&
+              (r.witness && witnessFor(r) ? (
+                <p>
+                  {l(
+                    "Using the ZK path saved with this order.",
+                    "本次揭晓使用认购时保存的 ZK 资格路径。",
+                  )}
+                </p>
+              ) : r.witness ? (
+                <p role="alert">
+                  {l(
+                    "Saved path does not match this launch.",
+                    "保存的资格路径与本次发行不匹配。",
+                  )}
+                </p>
+              ) : (
+                eligibilityInfo
+              ))}
+            {revealNote?.id === r.commitId && (
+              <div role="status">
+                <p>{revealNote.message}</p>
+                {revealNote.canSwitch && useRelayerReveal && (
+                  <button
+                    className="gray wide"
+                    disabled={busy}
+                    onClick={() => {
+                      setUseRelayerReveal(false);
+                      setRevealNote(undefined);
+                    }}
+                  >
+                    {l("Switch to wallet", "改用钱包揭晓")}
+                  </button>
+                )}
+              </div>
+            )}
+            <button
+              className="primary wide"
+              disabled={
+                busy ||
+                (!!p?.zkEnabled && !witnessFor(r)) ||
+                liveNowTs >= (p?.revealEnd ?? 0)
+              }
+              onClick={() => handleReveal(r)}
+            >
+              {workingId === r.commitId
+                ? provingStep || l("Checking on chain…", "正在核对链上状态…")
+                : useRelayerReveal
+                  ? l("Reveal & buy", "揭晓并购买")
+                  : l("Reveal with wallet", "用钱包签名揭晓")}
+            </button>
+          </>
         ) : stateOf(r) === "refund" ? (
           <button
             className="primary wide"
@@ -1505,9 +1661,13 @@ export function TokenTerminal({
                     <KV label="Merkle root">
                       {p?.zkEnabled ? <Copy value={p.zkMerkleRoot} /> : "—"}
                     </KV>
-                    <button onClick={handleExportViewingKey}>
-                      {l("Export disclosure record", "导出披露记录")}
-                    </button>
+                    {health && (
+                      <PublicRecord
+                        detail={detail}
+                        chainId={health.chainId}
+                        zh={zh}
+                      />
+                    )}
                     {health?.chainId === 31337 && phase === 0 && (
                       <button onClick={handleTestSniper}>
                         {l("Test early buy", "测试提前购买")}
@@ -1566,6 +1726,7 @@ export function TokenTerminal({
                         <input
                           type="checkbox"
                           checked={useRelayerReveal}
+                          disabled={busy}
                           onChange={(e) =>
                             setUseRelayerReveal(e.target.checked)
                           }
@@ -1574,8 +1735,12 @@ export function TokenTerminal({
                       </label>
                       <p>
                         {l(
-                          "Your budget and recipient become public.",
-                          "揭晓后预算与接收地址公开。",
+                          useRelayerReveal
+                            ? "Your budget and recipient go to the relayer and become public on reveal."
+                            : "Your wallet pays gas. The budget and recipient become public.",
+                          useRelayerReveal
+                            ? "中继会收到预算和接收地址，揭晓后两者公开。"
+                            : "钱包需支付 Gas。预算与接收地址在揭晓后公开。",
                         )}
                       </p>
                     </>
@@ -1589,9 +1754,7 @@ export function TokenTerminal({
                       )}
                     </p>
                   )}
-                  {phase === 1 && pendingReceipts.length > 0 && !zkEligible && (
-                    <p className="notice">{t.zkPassStatusMissing}</p>
-                  )}
+
                   {orderRows(pendingReceipts)}
                 </>
               ) : (
@@ -1777,8 +1940,8 @@ export function TokenTerminal({
           {modal === "privacy" ? (
             <p>
               {l(
-                "Sender and deposit are public. Reveal links budget and recipient to the order. One-time keys are stored in this browser, unencrypted.",
-                "付款人与押金公开，揭晓会关联金额、接收人和订单。一次性密钥未加密保存在当前浏览器。",
+                "The payer and deposit are public. Revealing publishes the budget and recipient. Proof inputs and one-time keys are stored in plaintext in this browser. Use Portfolio to create an encrypted backup.",
+                "付款人与押金公开，揭晓会关联金额、接收人和订单。证明资料与一次性密钥以明文保存在当前浏览器。请在资产页创建加密备份。",
               )}
             </p>
           ) : modal === "clock" ? (

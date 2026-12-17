@@ -19,7 +19,40 @@ export interface VaultData {
   positions: StealthPosition[];
   identity: ZkIdentityPass;
 }
-type Commit = (secret: bigint) => Promise<string>;
+type Commit = (...values: bigint[]) => Promise<string>;
+export interface OrderWitness {
+  secretDec: string;
+  rootDec: string;
+  pathElements: string[];
+  pathIndices: number[];
+}
+export const fieldModulus =
+  21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+export async function validateWitness(
+  w: OrderWitness,
+  hash: Commit,
+  expectedRoot?: string,
+) {
+  check(decimal(w.secretDec) && BigInt(w.secretDec) < 1n << 248n);
+  check(decimal(w.rootDec) && BigInt(w.rootDec) < fieldModulus);
+  if (expectedRoot !== undefined)
+    check(BigInt(expectedRoot) === BigInt(w.rootDec));
+  check(Array.isArray(w.pathElements) && w.pathElements.length === 12);
+  check(Array.isArray(w.pathIndices) && w.pathIndices.length === 12);
+  let node = BigInt(await hash(BigInt(w.secretDec)));
+  for (let i = 0; i < 12; i++) {
+    const element = w.pathElements[i],
+      side = w.pathIndices[i];
+    check(
+      decimal(element) &&
+        BigInt(element) < fieldModulus &&
+        (side === 0 || side === 1),
+    );
+    const sibling = BigInt(element);
+    node = BigInt(await (side ? hash(sibling, node) : hash(node, sibling)));
+  }
+  check(node.toString() === w.rootDec);
+}
 const format = "0xFour-vault-v1";
 const encoder = new TextEncoder();
 const random = (size: number) => crypto.getRandomValues(new Uint8Array(size));
@@ -154,6 +187,7 @@ export async function validateVault(
   }
   for (const r of orders) {
     destination(r);
+    if (r.witness !== undefined) await validateWitness(r.witness, commit);
     check(
       same(r.committer, scope.wallet) &&
         ethers.isHexString(r.commitId, 32) &&
@@ -216,7 +250,12 @@ export function restoreVault(
       ),
     );
     if (found < 0) receipts.unshift(r);
-    else if (receipts[found].commitId === r.commitHash) receipts[found] = r;
+    else {
+      const local = receipts[found];
+      const merged = local.commitId === r.commitHash ? r : local;
+      const witness = local.witness ?? r.witness;
+      receipts[found] = witness ? { ...merged, witness } : merged;
+    }
   }
   for (const p of data.positions) {
     const found = accounts.find((x) => x.id === p.id);

@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { getBrowserPoseidon, shortAddr, type ZkIdentityPass } from "@/lib/api";
+import { poseidonDecimal, shortAddr, type ZkIdentityPass } from "@/lib/api";
 import {
   maxBackupBytes,
   encryptVault,
@@ -11,10 +11,6 @@ import {
 } from "@/lib/vaultBackup";
 import { Dialog, Icon, KV } from "./UI";
 
-async function commitment(secret: bigint) {
-  const poseidon = await getBrowserPoseidon();
-  return poseidon.F.toObject(poseidon([secret])).toString();
-}
 interface Props {
   current: VaultData;
   l: (a: string, b: string) => string;
@@ -82,7 +78,7 @@ function BackupDialog({
     setBusy(true);
     try {
       if (save) {
-        await validateVault(current, current.scope, commitment);
+        await validateVault(current, current.scope, poseidonDecimal);
         const text = await encryptVault(current, password);
         const link = document.createElement("a");
         link.href = URL.createObjectURL(
@@ -98,7 +94,7 @@ function BackupDialog({
           await file!.text(),
           password,
           current.scope,
-          commitment,
+          poseidonDecimal,
         );
         setPassword("");
         setFile(undefined);
@@ -169,8 +165,8 @@ function BackupDialog({
         <p>
           {save
             ? l(
-                "Includes your browser identity and keys for this wallet. Keep the file and password separate. A lost password cannot be reset.",
-                "包含浏览器身份与该钱包的一次性密钥。文件和密码请分开保管，密码丢失无法重置。",
+                "Includes your browser identity, order secrets and one-time keys. Keep the file and password separate. A lost password cannot be reset.",
+                "包含浏览器身份、订单证明密钥和一次性密钥。文件和密码请分开保管，密码丢失无法重置。",
               )
             : review
               ? l(
@@ -192,6 +188,11 @@ function BackupDialog({
               <KV label={l("One-time accounts", "一次性账户")}>
                 {preview.positions.length}
               </KV>
+              {preview.orders.some((r) => !!r.witness) && (
+                <KV label={l("Saved ZK paths", "已保存的 ZK 资格路径")}>
+                  {preview.orders.filter((r) => !!r.witness).length}
+                </KV>
+              )}
               <KV label={l("Identity commitment", "身份承诺值")}>
                 {shortAddr(preview.identity.commitmentDec)}
               </KV>
@@ -252,8 +253,8 @@ function BackupDialog({
           <>
             <p>
               {l(
-                "This identity differs. Your current browser identity is shared across wallets. Replacing it can break pending proofs. Back it up first.",
-                "身份承诺值不同。当前浏览器身份由各钱包共用，更换后可能无法生成待揭晓订单的证明，请先备份。",
+                "Saved ZK paths work without replacing this browser’s identity. Older orders may still need the original identity. Back up before switching.",
+                "身份不同。已保存 ZK 路径的订单可直接揭晓，无需更换身份。旧订单可能仍需原身份。更换前请先备份。",
               )}
             </p>
             <label className="vault-replace">

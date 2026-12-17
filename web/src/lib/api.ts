@@ -1,4 +1,9 @@
-import { vaultKeys } from "./vaultBackup";
+import {
+  vaultKeys,
+  validateWitness,
+  fieldModulus,
+  type OrderWitness,
+} from "./vaultBackup";
 import { ethers } from "ethers";
 
 export const API_BASE =
@@ -232,6 +237,8 @@ export interface TokenDetailResponse {
 
 // P0-5 Fix: Multi-receipt storage keyed by commitId (never overwrites!)
 export interface LocalReceipt {
+  // Private, kept with the receipt. Never spread a receipt into an API call.
+  witness?: OrderWitness;
   tokenAddress: string;
   tokenSymbol: string;
   commitId: string;
@@ -432,26 +439,49 @@ export async function computeLocalMerklePath(
   };
 }
 
+export async function poseidonDecimal(...values: bigint[]) {
+  const poseidon = await getBrowserPoseidon();
+  return poseidon.F.toObject(poseidon(values)).toString();
+}
+
+// Verify the supplied public snapshot against the project's on-chain root
+// before asking for a deposit. Keep the branch only, not the whole list.
+export async function prepareWitness(
+  pass: ZkIdentityPass,
+  leaves: string[],
+  root: string,
+): Promise<OrderWitness> {
+  if (
+    !Array.isArray(leaves) ||
+    !leaves.length ||
+    leaves.length > 4096 ||
+    leaves.some(
+      (x) =>
+        typeof x !== "string" ||
+        !/^\d{1,77}$/.test(x) ||
+        BigInt(x) <= 0n ||
+        BigInt(x) >= fieldModulus,
+    )
+  )
+    throw Error("Invalid allowlist");
+  const index = leaves.indexOf(pass.commitmentDec);
+  if (index < 0) throw Error("Not eligible");
+  const path = await computeLocalMerklePath(leaves, index);
+  const witness = { ...path, secretDec: pass.secretDec };
+  await validateWitness(witness, poseidonDecimal, root);
+  return witness;
+}
+
 export async function generateBrowserGroth16Proof(params: {
-  pass: ZkIdentityPass;
-  leaves: string[];
+  witness: OrderWitness;
+  root: string;
   tokenAddress: string;
   stealthRecipient: string;
 }) {
-  const leafIndex = params.leaves.findIndex(
-    (l) => l === params.pass.commitmentDec,
-  );
-  if (leafIndex === -1) {
-    throw new Error(
-      "Your active ZK Identity Pass is not included in this token's Merkle allowlist.",
-    );
-  }
-  const { rootDec, pathElements, pathIndices } = await computeLocalMerklePath(
-    params.leaves,
-    leafIndex,
-  );
+  await validateWitness(params.witness, poseidonDecimal, params.root);
+  const { rootDec, pathElements, pathIndices, secretDec } = params.witness;
   const poseidon = await getBrowserPoseidon();
-  const secret = BigInt(params.pass.secretDec);
+  const secret = BigInt(secretDec);
   const nullifier = poseidon.F.toObject(
     poseidon([secret, BigInt(params.tokenAddress)]),
   );
@@ -463,7 +493,7 @@ export async function generateBrowserGroth16Proof(params: {
       tokenAddress: BigInt(params.tokenAddress).toString(),
       nullifierHash: nullifier.toString(),
       recipientBinding: BigInt(params.stealthRecipient).toString(),
-      identitySecret: params.pass.secretDec,
+      identitySecret: secretDec,
       pathElements,
       pathIndices,
     },
@@ -544,8 +574,11 @@ export function generateStealthDestination() {
   };
 }
 
-export async function apiGet<T>(path: string): Promise<T> {
-  const r = await fetch(`${API_BASE}${path}`, { cache: "no-store" });
+export async function apiGet<T>(
+  path: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  const r = await fetch(`${API_BASE}${path}`, { cache: "no-store", signal });
   if (!r.ok) {
     const err = await r.json().catch(() => ({ error: r.statusText }));
     throw new Error(err.error || `HTTP ${r.status}`);
@@ -553,9 +586,14 @@ export async function apiGet<T>(path: string): Promise<T> {
   return r.json();
 }
 
-export async function apiPost<T>(path: string, body: unknown): Promise<T> {
+export async function apiPost<T>(
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
   const r = await fetch(`${API_BASE}${path}`, {
     method: "POST",
+    signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });

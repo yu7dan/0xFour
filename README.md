@@ -29,7 +29,13 @@ Setup checks out pinned upstream sources, installs locked dependencies, generate
 
 ## Back up a sealed order
 
-Open **Portfolio → Encrypted backup**. Save the encrypted JSON and keep the password separately. On a fresh browser, reconnect the same wallet to the same deployment, choose **Restore from file**, decrypt and review. A different browser identity is preserved unless you explicitly select replacement. Back it up before replacing it. Losing the password prevents backup recovery. Restarting the demo creates a different deployment.
+Open **Portfolio → Encrypted backup**. Save the encrypted JSON and keep the password separately. On a fresh browser, reconnect the same wallet to the same deployment, choose **Restore from file**, decrypt and review. A different browser identity is preserved unless you explicitly select replacement. New ZK receipts include their original secret and Merkle path so they can generate a fresh proof even when the browser identity changes. Older receipts may need the original identity and list. Back it up before replacing it. Losing the password prevents backup recovery. Restarting the demo creates a different deployment.
+
+## Verify a reveal
+
+Open the project’s **Privacy** tab and choose an on-chain order. Its public JSON contains the deposit and any matching reveal or expiry refund. It cannot restore a wallet. The encrypted backup is separate.
+
+If a relay reply is lost, the app checks the router before showing success or offering wallet submission. Check transaction activity before retrying. A late transaction can still cost gas. Direct submission requires a wallet and gas. See the [tested recovery flow](docs/本地体验.md#zk-白名单恢复与中继中断).
 
 ## Verify
 

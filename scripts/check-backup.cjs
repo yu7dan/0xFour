@@ -60,7 +60,7 @@ const account = {
 let data, file, commit;
 before(async () => {
   const p = await buildPoseidon();
-  commit = async (secret) => p.F.toObject(p([secret])).toString();
+  commit = async (...values) => p.F.toObject(p(values)).toString();
   const secret = BigInt(ethers.hexlify(ethers.randomBytes(31)));
   data = {
     scope,
@@ -162,4 +162,92 @@ test("partial writes roll back on storage quota failure", () => {
   };
   assert.throws(() => restoreVault(store, data, undefined, true), /Quota/);
   assert.deepEqual([...store], [[vaultKeys.orders, "[]"]]);
+});
+
+const { validateWitness } = require("../web/src/lib/vaultBackup.ts");
+const {
+  createMerkleTree,
+  WASM_PATH,
+  ZKEY_PATH,
+} = require("../circuits/zk-helper.js");
+async function makeWitness() {
+  const secretDec = BigInt(ethers.hexlify(ethers.randomBytes(31))).toString();
+  const tree = await createMerkleTree([
+    await commit(1n),
+    await commit(BigInt(secretDec)),
+    await commit(3n),
+  ]);
+  return { ...tree.getProof(1), rootDec: tree.root.toString(), secretDec };
+}
+test("reject malformed ZK paths and wrong launch root", async () => {
+  const w = await makeWitness();
+  for (const patch of [
+    { secretDec: "0" },
+    { pathElements: [] },
+    { pathIndices: [2, ...w.pathIndices.slice(1)] },
+    { pathElements: ["1", ...w.pathElements.slice(1)] },
+  ]) {
+    await assert.rejects(
+      validateVault(
+        { ...data, orders: [{ ...order, witness: { ...w, ...patch } }] },
+        scope,
+        commit,
+      ),
+    );
+  }
+  await assert.rejects(validateWitness(w, commit, "0x00"));
+});
+test("merge a saved order path without replacing another browser identity and regenerate a Groth16 proof", async () => {
+  const witness = await makeWitness();
+  const text = await encryptVault(
+    { ...data, orders: [{ ...order, witness }] },
+    password,
+  );
+  assert(!text.includes(witness.secretDec));
+  const backup = await decryptVault(text, password, scope, commit);
+  const local = {
+    ...data.identity,
+    secretDec: "5",
+    commitmentDec: await commit(5n),
+  };
+  const store = new Store([
+    [vaultKeys.identity, JSON.stringify(local)],
+    [vaultKeys.orders, JSON.stringify([order])],
+  ]);
+  assert.deepEqual(
+    restoreVault(store, backup, local.commitmentDec, false),
+    local,
+  );
+  const [restored] = JSON.parse(store.getItem(vaultKeys.orders));
+  assert.deepEqual(restored.witness, witness);
+  const { secretDec, rootDec, pathElements, pathIndices } = restored.witness;
+  const tokenAddress = BigInt(restored.tokenAddress).toString();
+  const recipientBinding = BigInt(restored.stealthAddress).toString();
+  const nullifierHash = await commit(BigInt(secretDec), BigInt(tokenAddress));
+  const { groth16 } = require("../web/node_modules/snarkjs");
+  const vk = require("../circuits/build/verification_key.json");
+  try {
+    const { proof, publicSignals } = await groth16.fullProve(
+      {
+        identitySecret: secretDec,
+        merkleRoot: rootDec,
+        pathElements,
+        pathIndices,
+        tokenAddress,
+        recipientBinding,
+        nullifierHash,
+      },
+      WASM_PATH,
+      ZKEY_PATH,
+    );
+    assert.deepEqual(publicSignals, [
+      rootDec,
+      tokenAddress,
+      nullifierHash,
+      recipientBinding,
+    ]);
+    assert.equal(await groth16.verify(vk, publicSignals, proof), true);
+  } finally {
+    await globalThis.curve_bn128?.terminate();
+  }
 });

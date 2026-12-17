@@ -865,6 +865,96 @@ describe("0xFour Privacy Launchpad — Modules, Groth16 ZK, Router & Security At
       expect(await data.totalSealedSold()).to.equal(expectedDirect + expectedStealth);
       expect(await data.revealCount()).to.equal(2n);
     });
+
+    it("allows original paying wallet to self-reveal a ZK order when relayer does not deliver, and blocks duplicate reveals without extra charges or mints", async function () {
+      const aliceSecret = 998877665544332211009988776655n;
+      const bobSecret = 556677889900112233445566778899n;
+      const leaves = [await zk.computeLeaf(aliceSecret), await zk.computeLeaf(bobSecret)];
+      const tree = await zk.createMerkleTree(leaves);
+
+      const { token, tokenAddr, data } = await deployLaunch({
+        zkMerkleRoot: tree.rootHex,
+        commitDuration: 600,
+        revealDuration: 300,
+      });
+
+      const routerAddr = await router.getAddress();
+      const coreAddr = await mockCore.getAddress();
+      const bucket = ethers.parseEther("0.50");
+      const actualSpend = ethers.parseEther("0.30");
+      const salt = ethers.keccak256(ethers.toUtf8Bytes("zk-fallback-direct-reveal"));
+      const commitHash = await router.computeCommitHash(tokenAddr, stealthA.address, actualSpend, 1n, salt);
+
+      const routerEthBeforeCommit = await ethers.provider.getBalance(routerAddr);
+      const commitRec = await (
+        await router.connect(aliceFresh).commitOrder(tokenAddr, commitHash, { value: bucket })
+      ).wait();
+      const commitId = commitRec.logs.find((l) => l.fragment?.name === "SealedCommitted").args.commitId;
+
+      // Advance into Reveal Window; relayer never submits -> order stays Pending with escrowed BNB intact
+      await time.increase(601);
+      expect((await router.commitments(commitId)).status).to.equal(1n); // CommitStatus.Pending
+      expect((await ethers.provider.getBalance(routerAddr)) - routerEthBeforeCommit).to.equal(bucket);
+      expect(await router.stealthBalances(tokenAddr, stealthA.address)).to.equal(0n);
+
+      const aliceZk = await zk.generateEligibilityProof({
+        identitySecret: aliceSecret,
+        leaves,
+        leafIndex: 0,
+        tokenAddress: tokenAddr,
+        stealthRecipient: stealthA.address,
+      });
+      const zkArg = {
+        nullifierHash: aliceZk.nullifierHash,
+        pA: aliceZk.pA,
+        pB: aliceZk.pB,
+        pC: aliceZk.pC,
+      };
+
+      // Original paying wallet (aliceFresh) falls back to direct revealAndBuy
+      const aliceEthBefore = await ethers.provider.getBalance(aliceFresh.address);
+      const coreEthBefore = await ethers.provider.getBalance(coreAddr);
+      const revealTx = await router
+        .connect(aliceFresh)
+        .revealAndBuy(commitId, stealthA.address, actualSpend, 1n, salt, zkArg, "0x02fa11bacc", "0x55");
+      const revealRec = await revealTx.wait();
+      const gasPaid = revealRec.gasUsed * revealRec.gasPrice;
+
+      const expectedTokens = (actualSpend * E18) / FAIR_PRICE; // 20,000,000 tokens
+      const expectedRefund = bucket - actualSpend; // 0.20 BNB
+
+      // Exact state, token, and BNB accounting after direct fallback reveal
+      expect((await router.commitments(commitId)).status).to.equal(2n); // CommitStatus.Revealed
+      expect(await data.usedCommitments(commitId)).to.equal(true);
+      expect(await data.purchasedByNullifier(aliceZk.nullifierHash)).to.equal(expectedTokens);
+      expect(await data.totalSealedSold()).to.equal(expectedTokens);
+      expect(await data.revealCount()).to.equal(1n);
+      expect(await router.stealthBalances(tokenAddr, stealthA.address)).to.equal(expectedTokens);
+      expect(await token.balanceOf(aliceFresh.address)).to.equal(0n);
+      expect(await token.balanceOf(stealthA.address)).to.equal(0n);
+      expect((await ethers.provider.getBalance(aliceFresh.address)) + gasPaid - aliceEthBefore).to.equal(expectedRefund);
+      expect((await ethers.provider.getBalance(coreAddr)) - coreEthBefore).to.equal(actualSpend);
+      expect(await ethers.provider.getBalance(routerAddr)).to.equal(routerEthBeforeCommit);
+
+      // Duplicate reveals (both from original wallet and late relayer) revert without changing balances or state
+      const coreEthAfter = await ethers.provider.getBalance(coreAddr);
+      await expect(
+        router
+          .connect(aliceFresh)
+          .revealAndBuy(commitId, stealthA.address, actualSpend, 1n, salt, zkArg, "0x02fa11bacc", "0x55"),
+      ).to.be.revertedWith("0x4Router: not pending");
+      await expect(
+        router
+          .connect(deployer)
+          .revealAndBuy(commitId, stealthA.address, actualSpend, 1n, salt, zkArg, "0x02fa11bacc", "0x55"),
+      ).to.be.revertedWith("0x4Router: not pending");
+
+      expect(await ethers.provider.getBalance(routerAddr)).to.equal(routerEthBeforeCommit);
+      expect(await ethers.provider.getBalance(coreAddr)).to.equal(coreEthAfter);
+      expect(await router.stealthBalances(tokenAddr, stealthA.address)).to.equal(expectedTokens);
+      expect(await data.purchasedByNullifier(aliceZk.nullifierHash)).to.equal(expectedTokens);
+      expect(await data.revealCount()).to.equal(1n);
+    });
   });
 
   describe("5. ZeroXFourMigrateModule — Tail-Dust Graduation & Zero-Liquidity Guards", function () {

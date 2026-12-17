@@ -92,6 +92,12 @@ Implements `IOpenFourCustomDataModule` (`afterHook` & `onMigrate` restricted to 
 
 ---
 
+### 3.5 Order recovery and disclosure
+
+Before accepting a new allowlisted deposit the browser reconstructs the depth-12 branch and compares its root with the launch configuration supplied by the local indexer. The local receipt saves the private inputs including the identity secret. The encrypted backup carries the same data. Treat each backup as sensitive even after a reveal. Replacing the active identity does not erase the earlier secret from saved orders. Recovered paths are checked on import and checked against the project root before proving. An older receipt without a saved branch still requires the original identity and the public snapshot. Generating the proof requires the demo proving files.
+
+The browser sends the proof and reveal parameters to the relayer or submits directly. Only a matching router commitment with status Revealed counts as success. The client checks token, committer, commitment hash and deposit size. A missing reply never triggers automatic resubmission. A manual retry can race a late transaction and incur gas. The public download is built separately from one project's indexed deposit and matching reveal or refund events. It omits local receipt data.
+
 ## 4. Execution costs and verification
 
 OpenFour fees apply. The trade module can charge an additional configured buy or sell fee up to 10% per side. Unrevealed commitments can be refunded after expiry, subject to the router timeout penalty (2% by default). A signed relayed sale can pay a relayer up to 2% of gross BNB proceeds. The minimum output check is applied **before** deducting that fee. A raw token withdrawal bypasses the sale.
