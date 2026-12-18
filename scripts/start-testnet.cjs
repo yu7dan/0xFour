@@ -10,6 +10,7 @@ require("node:module").createRequire(path.join(backend, "package.json"))(
   "tsx/cjs",
 );
 const { configuration, testnetKeys } = require("../backend/src/runtime.ts");
+const { statePaths, checkVolume } = require("../backend/src/state.ts");
 const common = {
   PATH: process.env.PATH,
   HOME: process.env.HOME,
@@ -34,7 +35,8 @@ function serve(cwd, args, env) {
   child.on("exit", () => stop(1));
 }
 async function main() {
-  const file = path.join(root, "deployments/bsc-testnet.json");
+  const volume = process.env.ZEROXFOUR_STATE_DIR;
+  const { manifest: file } = statePaths(root, "testnet", volume);
   if (!fs.existsSync(file))
     throw Error("Missing verified deployments/bsc-testnet.json");
   const m = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -46,10 +48,11 @@ async function main() {
     PUBLIC_BASE_URL: origin,
     ZEROXFOUR_PROFILE: "testnet",
   });
+  if (volume) checkVolume(volume, config.api);
   const keys = testnetKeys(process.env, m.signerAddress);
   execFileSync(process.execPath, ["scripts/check-deployment.cjs", "testnet"], {
     cwd: root,
-    env: common,
+    env: { ...common, ZEROXFOUR_STATE_DIR: volume },
     stdio: "inherit",
   });
   const publicEnv = {
@@ -73,6 +76,7 @@ async function main() {
     PUBLIC_BASE_URL: config.api,
     ZEROXFOUR_PROFILE: "testnet",
     ZEROXFOUR_WEB_ORIGIN: origin,
+    ZEROXFOUR_STATE_DIR: volume,
     ZEROXFOUR_TESTNET_SIGNER_KEY: keys.core,
     ZEROXFOUR_TESTNET_RELAYER_KEY: keys.relay,
   });

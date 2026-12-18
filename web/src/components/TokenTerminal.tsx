@@ -1,5 +1,5 @@
 "use client";
-import { verifyExit } from "@/lib/orderCheck";
+import { verifyExit, submitWalletExit } from "@/lib/orderCheck";
 import { sealedTerms } from "@/lib/terms";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { explorerLink } from "@/lib/network";
@@ -130,12 +130,17 @@ export function TokenTerminal({
   const terms = sealedTerms(actualSpend, minTokens, STANDARD_BUCKETS, tk);
   const { bucket } = terms;
   const [minExit, setExit] = useState("");
+  const [useRelayerExit, setUseRelayerExit] = useState(true);
+  const [exitPending, setExitPending] = useState("");
+  const relayPaused =
+    !!health?.relayStatus && !["ready", "busy"].includes(health.relayStatus);
   const [exitReview, setExitReview] = useState<{
     id: string;
     amount: bigint;
     raw: boolean;
     recipient: string;
     minimum: bigint;
+    viaRelay: boolean;
   }>();
 
   const [exitReceipt, setExitReceipt] = useState<{
@@ -181,6 +186,8 @@ export function TokenTerminal({
   const balanceRequest = React.useRef(0);
   useEffect(() => {
     setExitReview(undefined);
+    setExitPending("");
+    setUseRelayerExit(true);
     setPayoutAddr(walletAddr);
     setExit("");
     setExitReceipt(null);
@@ -856,6 +863,7 @@ export function TokenTerminal({
       setExitReview({
         id: pos.id,
         amount: stealthBals[pos.id],
+        viaRelay: useRelayerExit,
         raw,
         recipient,
         minimum,
@@ -870,17 +878,18 @@ export function TokenTerminal({
       );
     }
   }
-  async function handleGaslessStealthExit() {
+  async function handleStealthExit() {
     if (!health || !vault || !exitReview || busy) return;
     const pos = tokenStealthPositions.find((p) => p.id === exitReview.id);
     if (!pos) return;
     const {
       amount: bal,
       raw: withdrawRawTokens,
+      viaRelay,
       recipient: targetPayout,
       minimum,
     } = exitReview;
-    if (bal <= 0n) return;
+    if (bal <= 0n || (viaRelay && relayPaused)) return;
     setBusy(true);
     setExitReview(undefined);
     const provider = new ethers.JsonRpcProvider(health.rpcUrl, health.chainId, {
@@ -918,7 +927,7 @@ export function TokenTerminal({
         amount: bal.toString(),
         minBnbOut: minimum.toString(),
         payoutRecipient: targetPayout,
-        relayerFeeBps: withdrawRawTokens ? 0 : 50,
+        relayerFeeBps: withdrawRawTokens || !viaRelay ? 0 : 50,
         nonce: nonce.toString(),
         deadline: deadline.toString(),
         withdrawRawTokens,
@@ -933,17 +942,36 @@ export function TokenTerminal({
       });
 
       vault.assertOpen();
-      signed = true;
-      const res = await apiPost<{ txHash: string }>("/api/relay/stealth-exit", {
-        order,
-        signature,
-      });
-      const settled = await verifyExit(health, res.txHash, order, signature);
+      let txHash: string;
+      if (viaRelay) {
+        signed = true;
+        ({ txHash } = await apiPost<{ txHash: string }>(
+          "/api/relay/stealth-exit",
+          { order, signature },
+          AbortSignal.timeout(30000),
+        ));
+      } else {
+        const signer = await getSigner();
+        txHash = await submitWalletExit(
+          health,
+          signer,
+          walletAddr,
+          order,
+          signature,
+          () => vault.assertOpen(),
+          (hash) => {
+            signed = true;
+            setExitPending(hash);
+          },
+        );
+      }
+      const settled = await verifyExit(health, txHash, order, signature);
+      setExitPending("");
       setExitReceipt({
         owner: walletAddr,
         token: tk.address,
         recipient: targetPayout,
-        txHash: res.txHash,
+        txHash,
         ...settled,
         raw: withdrawRawTokens,
       });
@@ -954,13 +982,15 @@ export function TokenTerminal({
       notify(
         withdrawRawTokens
           ? `${t.toastStealthWithdrew} (${shortAddr(targetPayout)})`
-          : `${t.toastStealthSold} (+${Number(settled.net).toFixed(5)} BNB → ${shortAddr(targetPayout)})`,
+          : `${l("Sale confirmed", "卖出已确认")} (+${Number(settled.net).toFixed(5)} BNB → ${shortAddr(targetPayout)})`,
         "ok",
       );
       await onRefresh();
       await loadBalances();
     } catch (err: any) {
-      if (signed) {
+      if (!signed && walletRejected(err)) {
+        notify(l("Wallet submission cancelled.", "已取消钱包提交。"), "err");
+      } else if (signed) {
         notify(
           l(
             "Exit unverified. Check activity before signing again.",
@@ -1501,6 +1531,7 @@ export function TokenTerminal({
               className="primary wide"
               disabled={
                 busy ||
+                (relayPaused && useRelayerReveal) ||
                 (!!p?.zkEnabled && !witnessFor(r)) ||
                 liveNowTs >= (p?.revealEnd ?? 0)
               }
@@ -1928,6 +1959,14 @@ export function TokenTerminal({
                         />
                         {l("Use relayer", "通过中继揭晓")}
                       </label>
+                      {relayPaused && useRelayerReveal && (
+                        <p role="status" className="notice">
+                          {l(
+                            "Relayer unavailable. Check activity, then turn off the relayer to reveal with your wallet.",
+                            "中继暂不可用。请先核对交易记录，再关闭中继，使用钱包揭晓。",
+                          )}
+                        </p>
+                      )}
                       <p>
                         {l(
                           useRelayerReveal
@@ -2021,10 +2060,44 @@ export function TokenTerminal({
                         </KV>
                       </div>
                     )}
+                  {exitPending && (
+                    <KV label={l("Check transaction", "请核对交易")}>
+                      {chainRecord(exitPending)}
+                    </KV>
+                  )}
                   {railTab !== "stealth" ? (
                     form
                   ) : (
                     <div className="section exit-fields">
+                      <fieldset className="exit-mode">
+                        <legend>{l("Submit with", "提交方式")}</legend>
+                        <div>
+                          {[true, false].map((relay) => (
+                            <button
+                              type="button"
+                              key={String(relay)}
+                              className={
+                                relay === useRelayerExit ? "selected" : "gray"
+                              }
+                              disabled={busy}
+                              aria-pressed={relay === useRelayerExit}
+                              onClick={() => setUseRelayerExit(relay)}
+                            >
+                              {relay
+                                ? l("Relayer", "中继")
+                                : l("My wallet", "我的钱包")}
+                            </button>
+                          ))}
+                        </div>
+                      </fieldset>
+                      {useRelayerExit && relayPaused && (
+                        <p role="status" className="notice">
+                          {l(
+                            "Relayer unavailable. Check activity before switching to your wallet.",
+                            "中继暂不可用，请先核对交易记录再切换到钱包。",
+                          )}
+                        </p>
+                      )}
                       <label>
                         {l("Recipient", "收款地址")}
                         <input
@@ -2044,8 +2117,12 @@ export function TokenTerminal({
                       </label>
                       <p>
                         {l(
-                          "Full balance · Selling fee 0.5%. Check the recipient before signing.",
-                          "全额操作 · 卖出中继费 0.5%。签名前请核对地址。",
+                          useRelayerExit
+                            ? "Full balance · 0.5% relay fee on sales. Withdrawals carry no relay fee."
+                            : "Your wallet pays gas. The submitting wallet is publicly linked to the one-time account.",
+                          useRelayerExit
+                            ? "全额操作 · 卖出收取 0.5% 中继费，提取代币不收中继费。"
+                            : "钱包支付网络费，提交钱包与一次性账户将在链上公开关联。",
                         )}
                       </p>
                       {tokenStealthPositions
@@ -2057,13 +2134,17 @@ export function TokenTerminal({
                             </KV>
                             <button
                               className="gray"
-                              disabled={busy || !(+minExit > 0)}
+                              disabled={
+                                busy ||
+                                (useRelayerExit && relayPaused) ||
+                                !(+minExit > 0)
+                              }
                               onClick={() => reviewExit(pos, false)}
                             >
                               {l("Sell all", "全部卖出")}
                             </button>
                             <button
-                              disabled={busy}
+                              disabled={busy || (useRelayerExit && relayPaused)}
                               onClick={() => reviewExit(pos, true)}
                             >
                               {l("Withdraw tokens", "提取代币")}
@@ -2135,16 +2216,40 @@ export function TokenTerminal({
           </KV>
           <p>{l("Receiving wallet", "收款钱包")}</p>
           <strong className="payout-address">{exitReview.recipient}</strong>
+          <KV label={l("Submitted by", "提交方")}>
+            {exitReview.viaRelay ? l("Relayer", "中继") : shortAddr(walletAddr)}
+          </KV>
+          {!exitReview.viaRelay && (
+            <p className="notice">
+              {l(
+                "Your wallet pays network gas and becomes publicly linked to this one-time account.",
+                "钱包另付网络费，提交地址将与一次性账户公开关联。",
+              )}
+            </p>
+          )}
+          {exitReview.viaRelay && relayPaused && (
+            <p role="alert">
+              {l(
+                "Relayer unavailable. Close to change the submission method.",
+                "中继暂不可用。请关闭窗口切换提交方式。",
+              )}
+            </p>
+          )}
           {!exitReview.raw && (
             <>
               <KV label={l("Minimum before fee", "扣费前最低金额")}>
                 <Bnb>{ethers.formatEther(exitReview.minimum)}</Bnb>
               </KV>
-              <KV label={l("Relay fee", "中继费")}>0.5%</KV>
+              <KV label={l("Relay fee", "中继费")}>
+                {exitReview.viaRelay ? "0.5%" : "0%"}
+              </KV>
               <KV label={l("Minimum after fee", "最低到账")}>
                 <Bnb>
                   {ethers.formatEther(
-                    exitReview.minimum - (exitReview.minimum * 50n) / 10000n,
+                    exitReview.minimum -
+                      (exitReview.viaRelay
+                        ? (exitReview.minimum * 50n) / 10000n
+                        : 0n),
                   )}
                 </Bnb>
               </KV>
@@ -2158,8 +2263,12 @@ export function TokenTerminal({
           </p>
           <button
             className="wide primary"
-            disabled={busy || stealthBals[exitReview.id] !== exitReview.amount}
-            onClick={handleGaslessStealthExit}
+            disabled={
+              busy ||
+              (exitReview.viaRelay && relayPaused) ||
+              stealthBals[exitReview.id] !== exitReview.amount
+            }
+            onClick={handleStealthExit}
           >
             {exitReview.raw
               ? l("Sign & withdraw", "签名提取")

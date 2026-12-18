@@ -1,4 +1,4 @@
-import { verifyRecord } from "@/lib/orderCheck";
+import { verifyOrderEvidence } from "@/lib/orderCheck";
 import { useState } from "react";
 import {
   shortAddr,
@@ -20,13 +20,18 @@ export function PublicRecord({
   const [id, select] = useState("");
   const l = (en: string, cn: string) => (zh ? cn : en);
   const record = publicRecord(detail, id, health.chainId);
-  const [check, setCheck] = useState<{ key: string; block: number }>();
+  const [check, setCheck] = useState<{
+    key: string;
+    block: number;
+    membership?: boolean;
+  }>();
   const key = JSON.stringify(record);
   async function verify() {
     if (!record) return;
     setCheck({ key, block: 0 });
     try {
-      setCheck({ key, block: await verifyRecord(health, record) });
+      const result = await verifyOrderEvidence(health, record);
+      setCheck({ key, block: result.block, membership: !!result.inputs });
     } catch {
       setCheck({ key, block: -1 });
     }
@@ -164,6 +169,15 @@ export function PublicRecord({
                     "合约状态与回执一致，核验区块 ",
                   )}
                   #{check.block}
+                  {check.membership && (
+                    <>
+                      <br />
+                      {l(
+                        "Groth16 membership and recipient verified",
+                        "已核验 Groth16 白名单资格与接收地址",
+                      )}
+                    </>
+                  )}
                 </span>
               )}
             </p>

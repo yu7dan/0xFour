@@ -11,6 +11,7 @@ const {
   checkedEvent,
   canRefund,
   checkRecord,
+  revealInputs,
 } = require("../web/src/lib/orderCheck.ts");
 const addr = (n) => e.getAddress(e.toBeHex(n, 20));
 const token = addr(1),
@@ -212,4 +213,61 @@ test("verified one-time exits match the destination, raw balance, minimum output
     }).net,
     "0.05",
   );
+});
+
+test("reveal proof inputs bind the original order, recipient and commitment preimage", () => {
+  const iface = new e.Interface([
+    "function revealAndBuy(bytes32,address,uint256,uint256,bytes32,(bytes32,uint256[2],uint256[2][2],uint256[2]),bytes,bytes1)",
+  ]);
+  const salt = e.id("test-only");
+  const o = {
+    ...order,
+    root: e.toBeHex(41, 32),
+    hash: e.keccak256(
+      e.AbiCoder.defaultAbiCoder().encode(
+        ["address", "address", "uint256", "uint256", "bytes32"],
+        [token, recipient, amount, 5n, salt],
+      ),
+    ),
+  };
+  const encode = (spend = amount, min = 5n, nonce = salt) =>
+    iface.encodeFunctionData("revealAndBuy", [
+      id,
+      recipient,
+      spend,
+      min,
+      nonce,
+      [
+        e.toBeHex(42, 32),
+        [1, 2],
+        [
+          [3, 4],
+          [5, 6],
+        ],
+        [7, 8],
+      ],
+      "0x",
+      "0x00",
+    ]);
+  const data = encode();
+  assert.deepEqual(revealInputs(o, recipient, data), {
+    a: ["1", "2"],
+    b: [
+      ["3", "4"],
+      ["5", "6"],
+    ],
+    c: ["7", "8"],
+    signals: ["41", "1", "42", "3"],
+  });
+  for (const modified of [
+    encode(amount + 1n),
+    encode(amount, 6n),
+    encode(amount, 5n, e.ZeroHash),
+    "0x",
+  ]) {
+    assert.throws(() => revealInputs(o, recipient, modified));
+  }
+  assert.throws(() => revealInputs(o, committer, data));
+  assert.throws(() => revealInputs({ ...o, token: router }, recipient, data));
+  assert.throws(() => revealInputs({ ...o, id: e.ZeroHash }, recipient, data));
 });

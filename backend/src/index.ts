@@ -1,5 +1,7 @@
 import { configuration, testnetKeys, budget, imageExt } from "./runtime";
 import { snapshot } from "./history";
+import { statePaths, atomicWrite, checkVolume } from "./state";
+import { RelayJournal, RelayPending } from "./relayJournal";
 import { RelayQueue, QueueFull } from "./relay";
 import { assertChain, inspectDeployment, validateManifest, verifyProofFiles } from "./deployment";
 import { bodyLimit } from "hono/body-limit";
@@ -17,12 +19,12 @@ import { buildPoseidon } from "circomlibjs";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = path.resolve(ROOT, "..");
 const runtime = configuration(process.env);
-const MANIFEST_PATH = path.join(REPO_ROOT, "deployments", runtime.manifest);
-const DATA_DIR = path.join(ROOT, "data", runtime.testnet ? "testnet" : "");
+const {manifest: MANIFEST_PATH,data: DATA_DIR,proof: ZK_BUILD_DIR}=statePaths(REPO_ROOT,runtime.profile,process.env.ZEROXFOUR_STATE_DIR);
+if(runtime.testnet && process.env.ZEROXFOUR_STATE_DIR) checkVolume(process.env.ZEROXFOUR_STATE_DIR,runtime.api);
 const UPLOADS_DIR = path.join(DATA_DIR, "uploads");
 const META_DIR = path.join(DATA_DIR, "metadata");
 const ALLOWLIST_DIR = path.join(DATA_DIR, "allowlists");
-const ZK_BUILD_DIR = path.join(REPO_ROOT, "circuits", "build");
+
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(META_DIR, { recursive: true });
@@ -45,16 +47,17 @@ const {core: CORE_SIGNER_PK, relay: RELAYER_PK} = runtime.testnet
   : {core: signerKey("CORE_SIGNER_PRIVATE_KEY",0), relay: signerKey("RELAYER_PRIVATE_KEY",9)};
 
 if (new ethers.Wallet(CORE_SIGNER_PK).address !== ethers.getAddress(deployment.signerAddress)) throw Error("Core signer mismatch");
+const relaySigner = new ethers.Wallet(RELAYER_PK,rpc);
+// A restarted local fork can reuse the same router and signer addresses.
+const journalScope = runtime.testnet ? "bsc-testnet" : ethers.id(String(deployment.deployedAt));
+const relayJournal = new RelayJournal(path.join(DATA_DIR,"relay",journalScope),rpc,relaySigner,chainId,deployment.addresses.router);
 const relayQueue = new RelayQueue<ethers.TransactionReceipt>();
 async function relay(router: ethers.Contract, method: "revealAndBuy" | "stealthExit", args: unknown[]) {
   const key = ethers.keccak256(router.interface.encodeFunctionData(method, args));
   return relayQueue.run(key, async () => {
     await assertChain(rpc, chainId);
     await router[method].staticCall(...args);
-    const tx = await router[method](...args);
-    const receipt = await tx.wait();
-    if (!receipt || receipt.status !== 1) throw Error("Unconfirmed relay");
-    return receipt;
+    return relayJournal.send(router.interface.encodeFunctionData(method, args));
   });
 }
 
@@ -183,6 +186,7 @@ app.get("/api/health", async (c) => {
       deployedAt: m.deployedAt,
       presetId: m.presetId,
       relayerAddress: relayer.address,
+      relayStatus: await relayJournal.status(),
       pcsRouter: BSC_TESTNET_V2_ROUTER,
       addresses: m.addresses,
       blockNumber: block.number,
@@ -255,7 +259,7 @@ app.post("/api/upload", async (c) => {
     if (!ext) return c.json({error:"Expected PNG, JPEG or WebP"},400);
     const id = crypto.randomBytes(10).toString("hex");
     const filename = `${id}${ext}`;
-    fs.writeFileSync(path.join(UPLOADS_DIR, filename), buf);
+    atomicWrite(path.join(UPLOADS_DIR, filename), buf);
     return c.json({ url: `${PUBLIC_BASE}/uploads/${filename}`, filename });
   } catch (err: any) {
     return c.json({ error: err.message }, 500);
@@ -288,7 +292,7 @@ app.post("/api/metadata", async (c) => {
     }
   }
   const filename = `${id}.json`;
-  fs.writeFileSync(path.join(META_DIR, filename), JSON.stringify(payload, null, 2));
+  atomicWrite(path.join(META_DIR, filename), JSON.stringify(payload, null, 2));
   return c.json({ tokenUri: `${PUBLIC_BASE}/api/metadata/${filename}`, metadata: payload });
 });
 
@@ -352,7 +356,7 @@ app.post("/api/allowlist", async (c) => {
       leafCount: normalizedLeaves.length,
       leaves: normalizedLeaves.map((l) => l.toString()),
     };
-    fs.writeFileSync(path.join(ALLOWLIST_DIR, `${tree.rootHex.toLowerCase()}.json`), JSON.stringify(record, null, 2));
+    atomicWrite(path.join(ALLOWLIST_DIR, `${tree.rootHex.toLowerCase()}.json`), JSON.stringify(record, null, 2));
     return c.json(record);
   } catch (err: any) {
     return c.json({ error: err.message }, 500);
@@ -577,6 +581,7 @@ app.post("/api/relay/reveal", async (c) => {
     ]);
     return c.json({ ok: true, txHash: rec.hash, relayer: relayer.address });
   } catch (err: any) {
+    if (err instanceof RelayPending) return c.json({ error: "Relay awaiting on-chain confirmation. Check activity before retrying." }, 503);
     if (err instanceof QueueFull) return c.json({ error: "Relay busy. Retry later." }, 429);
     return c.json({ error: "Relay failed. Check the order on-chain before retrying." }, 400);
   }
@@ -623,6 +628,7 @@ app.post("/api/relay/stealth-exit", async (c) => {
       withdrewRawTokens: Boolean(orderTuple.withdrawRawTokens),
     });
   } catch (err: any) {
+    if (err instanceof RelayPending) return c.json({ error: "Relay awaiting on-chain confirmation. Check activity before retrying." }, 503);
     if (err instanceof QueueFull) return c.json({ error: "Relay busy. Retry later." }, 429);
     return c.json({ error: "Relay failed. Check the order on-chain before retrying." }, 400);
   }

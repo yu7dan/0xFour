@@ -91,3 +91,42 @@ node scripts/start-testnet.cjs
 - 在干净浏览器中核对测试网提示、链编号和合约。使用两个独立测试钱包，验证用户主动添加网络、拒签、换账户及重连。参见 [BNB Chain 钱包配置](https://docs.bnbchain.org/bnb-smart-chain/developers/wallet-configuration/)。
 - 创建带图片、社交链接和时间窗口的项目，检查公开链接能被其他设备读取。验证公开与白名单认购、揭晓、退款、毕业及持仓退出，并用浏览器交易链接逐项核对。
 - 用同一份证明材料和持久卷恢复服务，复测备份导入、延迟确认和中继故障。完成密钥隔离、交易恢复、服务监控、合约和密码学材料审查后再考虑开放注册。
+
+## 受邀访问与只读监控
+
+在独立的网关进程中只提供域名 `ZEROXFOUR_WEB_ORIGIN` 和 bcrypt 哈希 `ZEROXFOUR_ACCESS_HASH`。用 `caddy hash-password` 交互生成哈希，保留其中的美元符号。不要将密码作为参数或把签名密钥交给网关。将域名解析到主机，使用受限网络，保留证书数据目录，禁止外网访问上游端口。部署前核实 DNS 和证书签发条件。
+
+```sh
+caddy validate --config ops/Caddyfile
+caddy run --config ops/Caddyfile
+```
+
+凭证用户名为 `reviewer`。这套共用口令只用于小范围受邀验收。每轮结束更换口令。图片和证明文件也受保护。上游不会收到 Basic 凭证或 Cookie。网关限制请求体为 3 MiB。未登录访问首页和健康接口都应收到 401。网关管理端口已关闭，更换配置后重启该进程。
+
+```sh
+node --test scripts/check-gateway.cjs
+node --test scripts/check-monitor.cjs scripts/check-state.cjs scripts/check-recovery.cjs
+node scripts/monitor-beta.cjs --json
+```
+
+第一条使用 Caddy 2 和 OpenSSL 在回环地址临时启动 TLS 与模拟上游，可通过 `CADDY_BIN` 指定可执行文件。第二条离线测试故障处理。第三条用于运行中的测试网服务，可由主机监控定期调用。检查器无需签名密钥，默认读取 4100 端口和清单 RPC。核对链、地址、中继独立性与余额，默认门槛为 0.1 tBNB，区块时间不超过 120 秒，区块高度偏差不超过 20。可通过 `--min-balance-wei`、`--max-block-age-sec`、`--max-block-lag` 调整。非零退出时检查错误项目。短暂的 busy 状态可以稍后复测。
+
+### 中继恢复
+
+- 收到 503 或提交超时后，先核对链上记录。服务在广播前持久化交易哈希与 nonce，不保存签名原文。等待确认超过 18 秒不会自动重发。
+- `paused` 时对照持久卷中 `backend/data/testnet/relay/bsc-testnet` 记录、区块浏览器和独立 RPC，核查交易、区块哈希、发送方、目标合约及 nonce。回执确认且 nonce 已消耗后，下一次提交可自动清理旧记录。
+- 缺少回执时保持暂停。不要删除日志或盲目重发。长期无法核实则停服保留原卷，人工核对未决订单，必要时切换独立的测试中继账户。旧交易仍可能被打包。余额耗尽显示 `unfunded`，RPC 异常可能显示 `unknown`。仍可在核对后使用钱包直接提交。
+
+## 离线备份与恢复
+
+使用同一 HTTPS 域名，先关闭服务并确认没有其他写入者。文件系统须支持硬链接与原子重命名。首次备份默认读取仓库下已验证的部署。若服务从恢复卷运行，备份进程也要设置相同的 `ZEROXFOUR_STATE_DIR`。以下为示例，父目录需存在，两个目标目录必须是尚未使用的绝对路径，并位于仓库之外。
+
+```sh
+node scripts/beta-state.cjs backup /srv/snapshots/beta-001
+node scripts/beta-state.cjs check /srv/snapshots/beta-001
+node scripts/beta-state.cjs restore /srv/snapshots/beta-001 /srv/volumes/restore-001
+export ZEROXFOUR_STATE_DIR=/srv/volumes/restore-001
+node scripts/check-deployment.cjs testnet
+```
+
+备份包含正式清单、匹配的 WASM 与 zkey、上传图片、元数据、白名单和中继日志。部署中断材料、签名密钥和用户浏览器保险库另行保管。快照未加密，放入受控加密存储，并将输出的 SHA-256 单独保存比对。校验只用于检查数据一致性，不能认证备份来源。恢复时保留旧卷，核查快照之后的交易和文件变化，尤其是未决中继交易。只在确认后从新卷启动单个实例。启动器和监控需使用同一个卷。禁止并行运行新旧实例。

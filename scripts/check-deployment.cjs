@@ -5,6 +5,7 @@ const fromBackend = require("node:module").createRequire(
   require.resolve("../backend/package.json"),
 );
 fromBackend("tsx/cjs");
+const { statePaths } = require("../backend/src/state.ts");
 const { JsonRpcProvider } = fromBackend("ethers");
 const {
   ConfigError,
@@ -20,13 +21,16 @@ async function main() {
       "Usage: node scripts/check-deployment.cjs [local|testnet]",
     );
   const file = profile === "local" ? "local-fork.json" : "bsc-testnet.json";
-  const manifest = path.resolve(__dirname, "../deployments", file);
+  const { manifest, proof } = statePaths(
+    path.resolve(__dirname, ".."),
+    profile,
+    process.env.ZEROXFOUR_STATE_DIR,
+  );
   if (!fs.existsSync(manifest))
     throw new ConfigError("Missing deployments/" + file);
   const m = JSON.parse(fs.readFileSync(manifest, "utf8"));
   validateManifest(m, profile);
-  if (profile === "testnet")
-    verifyProofFiles(path.resolve(__dirname, "../circuits/build"), m.proof);
+  if (profile === "testnet") verifyProofFiles(proof, m.proof);
   const provider = new JsonRpcProvider(m.rpcUrl, undefined, {
     cacheTimeout: -1,
   });

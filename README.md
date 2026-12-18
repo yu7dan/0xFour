@@ -6,6 +6,8 @@ A sealed-order token launchpad built on [Four.meme OpenFour](https://github.com/
 
 [Explore the walkthrough by chapter](https://yu7dan.github.io/0xFour/) · [Download the 2 min 25 sec video](https://yu7dan.github.io/0xFour/0xFour.mp4) · English and Chinese captions. The walkthrough uses screenshots captured on local forks. The public site cannot sign or submit transactions.
 
+[Verify a reveal in your browser](https://yu7dan.github.io/0xFour/proof/). Try the captured OBSD membership proof, then change the recipient. The verifier checks a local fork sample under the included demo key. No RPC or wallet is needed. Run `node scripts/check-public-proof.cjs` after setup to repeat the check offline.
+
 ![0xFour markets on the local fork](docs/markets.png)
 
 ## Try the lifecycle
@@ -55,7 +57,7 @@ If you lose the local receipt, open **Portfolio → Find an order** and enter th
 
 Open the project’s **Privacy** tab and choose an on-chain order. Choose **Verify on-chain** to compare the record with the configured RPC. Its public JSON contains the deposit and any matching reveal or expiry refund. It cannot restore a wallet. The encrypted backup is separate.
 
-If a relay reply is lost, the app checks the router before showing success or offering wallet submission. Check transaction activity before retrying. A late transaction can still cost gas. Direct submission requires a wallet and gas. See the [tested recovery flow](docs/本地体验.md#zk-白名单恢复与中继中断).
+If a relay reply is lost, the app checks the router before showing success or offering wallet submission. Check transaction activity before retrying. A late transaction can still cost gas. You can also submit a one-time withdrawal or sale with **My wallet**. Direct submission costs gas and links the submitting wallet to the one-time account in public. It sets the relay fee to zero. See the [tested recovery flow](docs/本地体验.md#zk-白名单恢复与中继中断).
 
 ## Verify
 
@@ -68,6 +70,9 @@ node scripts/check-product.cjs
 node scripts/check-records.cjs   # read-only, requires the running local demo
 node scripts/check-backup.cjs
 node scripts/check-wallet.cjs
+node scripts/check-public-proof.cjs
+node --test scripts/check-testnet.cjs scripts/check-monitor.cjs scripts/check-state.cjs scripts/check-recovery.cjs
+node --test scripts/check-gateway.cjs   # optional, requires Caddy 2 and OpenSSL
 npm --prefix web run typecheck
 npm --prefix backend run typecheck
 (cd openfour-docs/developer/startup && ../node_modules/.bin/hardhat test --network hardhat test/zeroxfour.test.js)

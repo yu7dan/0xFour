@@ -121,7 +121,7 @@ export async function lookupOrder(
     const config = await new ethers.Contract(
       customData,
       [
-        "function getPrivacyConfig() view returns(uint64 commitEnd,uint64 revealEnd,bytes32,uint256,address authorizedRouter,address)",
+        "function getPrivacyConfig() view returns(uint64 commitEnd,uint64 revealEnd,bytes32 root,uint256,address authorizedRouter,address verifier)",
       ],
       rpc,
     ).getPrivacyConfig(at);
@@ -134,6 +134,8 @@ export async function lookupOrder(
     const amount = BigInt(status.bucketAmount);
     const penalty = (amount * BigInt(fee)) / 10000n;
     return {
+      root: String(config.root),
+      verifier: String(config.verifier),
       wrapper: h.addresses.wrappedNative,
       token: String(ev.token),
       symbol: String(symbol),
@@ -208,7 +210,37 @@ export function checkRecord(
     );
   } else expect(order.status === 1);
 }
-export async function verifyRecord(h: HealthInfo, record: PublicOrder) {
+// The four public inputs must come from this launch and this reveal. No
+// membership secret, Merkle path or commitment preimage is exported.
+const revealInterface = new ethers.Interface([
+  "function revealAndBuy(bytes32 commitId,address stealthRecipient,uint256 actualSpend,uint256 minTokensOut,bytes32 salt, (bytes32 nullifierHash,uint256[2] pA,uint256[2][2] pB,uint256[2] pC) zk, bytes ephemeralPubKey, bytes1 viewTag)",
+]);
+export function revealInputs(
+  order: CheckedOrder,
+  recipient: string,
+  data: string,
+) {
+  const args = revealInterface.decodeFunctionData("revealAndBuy", data);
+  expect(args.commitId === order.id && eq(args.stealthRecipient, recipient));
+  const commitment = ethers.keccak256(
+    ethers.AbiCoder.defaultAbiCoder().encode(
+      ["address", "address", "uint256", "uint256", "bytes32"],
+      [order.token, recipient, args.actualSpend, args.minTokensOut, args.salt],
+    ),
+  );
+  expect(commitment === order.hash);
+  const zk = args.zk;
+  const pair = (p: readonly bigint[]) => [String(p[0]), String(p[1])];
+  return {
+    a: pair(zk.pA),
+    b: [pair(zk.pB[0]), pair(zk.pB[1])],
+    c: pair(zk.pC),
+    signals: [order.root, order.token, zk.nullifierHash, recipient].map((x) =>
+      BigInt(x).toString(),
+    ),
+  };
+}
+export async function verifyOrderEvidence(h: HealthInfo, record: PublicOrder) {
   expect(record.chainId === h.chainId && eq(record.router, h.addresses.router));
   const order = await lookupOrder(h, record.commit.txHash, record.commit.id);
   const hash = record.reveal?.txHash ?? record.expiryRefund?.txHash;
@@ -217,10 +249,36 @@ export async function verifyRecord(h: HealthInfo, record: PublicOrder) {
     const result = hash ? await receipt(rpc, hash) : null;
     expect(!result || result.blockNumber <= order.checkedBlock);
     checkRecord(record, order, result?.logs || []);
-    return order.checkedBlock;
+    const block = order.checkedBlock;
+    if (!result || !record.reveal || order.root === ethers.ZeroHash)
+      return { block };
+    expect(eq(order.verifier, h.addresses.zkVerifier));
+    const tx = await rpc.getTransaction(result.hash);
+    expect(
+      tx?.to &&
+        eq(tx.to, h.addresses.router) &&
+        tx.blockHash === result.blockHash,
+    );
+    const inputs = revealInputs(order, record.reveal.recipient, tx.data);
+    const verifier = new ethers.Contract(
+      order.verifier,
+      [
+        "function verifyProof(uint256[2],uint256[2][2],uint256[2],uint256[4]) view returns(bool)",
+      ],
+      rpc,
+    );
+    expect(
+      await verifier.verifyProof(inputs.a, inputs.b, inputs.c, inputs.signals, {
+        blockTag: block,
+      }),
+    );
+    return { block, inputs };
   } finally {
     rpc.destroy();
   }
+}
+export async function verifyRecord(h: HealthInfo, record: PublicOrder) {
+  return (await verifyOrderEvidence(h, record)).block;
 }
 export function canRefund(order: CheckedOrder, who: string) {
   return (
@@ -315,6 +373,32 @@ export function checkExit(
     fee: ethers.formatEther(ev.relayerFee),
   };
 }
+const exitAbi = [
+  "function stealthExit((address token,address stealthOwner,uint256 amount,uint256 minBnbOut,address payoutRecipient,uint16 relayerFeeBps,uint256 nonce,uint256 deadline,bool withdrawRawTokens) order,bytes signature)",
+];
+export async function submitWalletExit(
+  h: HealthInfo,
+  signer: ethers.Signer,
+  account: string,
+  order: ExitOrder,
+  signature: string,
+  beforeSend: () => void,
+  sent: (hash: string) => void,
+) {
+  expect([31337, 97].includes(h.chainId) && order.relayerFeeBps === 0);
+  expect(
+    eq(await signer.getAddress(), account) &&
+      (await signer.provider?.getNetwork())?.chainId === BigInt(h.chainId),
+  );
+  const contract = new ethers.Contract(h.addresses.router, exitAbi, signer);
+  await contract.stealthExit.staticCall(order, signature);
+  beforeSend();
+  const tx = await contract.stealthExit(order, signature);
+  sent(tx.hash);
+  const result = await tx.wait(1, 60000);
+  expect(result?.status === 1);
+  return tx.hash as string;
+}
 export async function verifyExit(
   h: HealthInfo,
   hash: string,
@@ -325,9 +409,7 @@ export async function verifyExit(
   try {
     const r = await receipt(rpc, hash);
     const tx = await rpc.getTransaction(hash);
-    const iface = new ethers.Interface([
-      "function stealthExit((address token,address stealthOwner,uint256 amount,uint256 minBnbOut,address payoutRecipient,uint16 relayerFeeBps,uint256 nonce,uint256 deadline,bool withdrawRawTokens) order,bytes signature)",
-    ]);
+    const iface = new ethers.Interface(exitAbi);
     expect(
       tx?.to &&
         eq(tx.to, h.addresses.router) &&

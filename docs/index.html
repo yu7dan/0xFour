@@ -251,6 +251,7 @@
           grid-template-columns: repeat(2, 1fr);
         }
       }
+      @media (max-width: 380px) { .repo {display:none} }
       @media (max-width: 640px) {
         html[lang=zh-CN] h1 {font-size:min(8.6vw,34px);}
         nav {
@@ -303,7 +304,8 @@
     <header>
       <nav>
         <a class="logo" href="./"><img src="cat.png" alt="" />0xFour</a
-        ><a href="https://github.com/yu7dan/0xFour">GitHub ↗</a
+        ><a href="./proof/" data-zh="验证实验">Verify proof</a
+        ><a class="repo" href="https://github.com/yu7dan/0xFour">GitHub ↗</a
         ><button id="lang">中文</button>
       </nav>
     </header>

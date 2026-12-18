@@ -78,6 +78,7 @@ export interface HealthInfo {
   deployBlock: number;
   presetId: string;
   relayerAddress: string;
+  relayStatus?: "ready" | "busy" | "paused" | "unfunded" | "unknown";
   pcsRouter: string;
   blockNumber: number;
   blockTimestamp: number;

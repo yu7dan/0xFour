@@ -1831,3 +1831,7 @@ dialog::backdrop {
 .exit-fields > div {display:grid;grid-template-columns:auto auto;gap:8px;margin-top:12px;}
 .exit-fields > div > .kv {grid-column:1 / -1;}
 .exit-fields > div > button {padding-inline:6px;}
+.exit-mode {padding:0;border:0;margin:0 0 16px;min-width:0}
+.exit-mode legend {font-weight:600;padding:0 0 8px}
+.exit-mode > div {display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.exit-mode button {font-size:13px}
