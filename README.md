@@ -2,7 +2,7 @@
 
 A sealed-order token launchpad built on [Four.meme OpenFour](https://github.com/four-meme-community/openfour-docs) for the BNB Chain privacy track. [中文体验指南](docs/本地体验.md) · [Architecture and privacy limits](docs/ARCHITECTURE.md)
 
-**Local demo only.** The app uses an isolated Hardhat fork of BSC testnet. Use the local test wallet. Never deposit real funds or import a personal key. The contracts have not been independently audited.
+**Local demo by default.** The app uses an isolated Hardhat fork of BSC testnet. Use the local test wallet. Never deposit real funds or import a personal key. The contracts have not been independently audited.
 
 ![0xFour markets on the local fork](docs/markets.png)
 
@@ -26,6 +26,10 @@ node scripts/setup.mjs
 ```
 
 Setup checks out pinned upstream sources, installs locked dependencies, generates **demo-only** proving material and compiles the contracts. The launcher builds the app, forks block 148973271, deploys on chain 31337 and seeds sample markets. Open [127.0.0.1:3000](http://127.0.0.1:3000). Ports 3000, 4000 and 8545 must be free. Keep the services on loopback. Ctrl+C stops the demo. Relaunching creates a new chain with fresh state.
+
+## Testnet readiness
+
+Run `node scripts/check-testnet.cjs` for offline guard checks and `node scripts/testnet.cjs --check` for read-only BSC testnet preflight. The repository ships no live deployment. The separate beta runner needs dedicated test accounts, a verified deployment, matching proof assets and a restricted HTTPS host. See the [testnet runbook](docs/TESTNET.md).
 
 ## Open the browser vault
 

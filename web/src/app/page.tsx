@@ -16,7 +16,8 @@ import {
   shortAddr,
 } from "@/lib/api";
 import { DeviceLock, useDeviceLock } from "@/components/DeviceLock";
-import { checkedAccount } from "@/lib/wallet";
+import { verifyMarket } from "@/lib/network";
+import { checkedAccount, addTestnet } from "@/lib/wallet";
 import { Market } from "@/components/Market";
 import {
   Icon,
@@ -172,6 +173,12 @@ export default function ZeroXFourApp() {
         apiGet<HealthInfo>("/api/health"),
         apiGet<{ tokens: TokenItem[]; blockTimestamp: number }>("/api/tokens"),
       ]);
+      verifyMarket(
+        h,
+        process.env.NEXT_PUBLIC_ZEROXFOUR_PROFILE ?? "local",
+        process.env.NEXT_PUBLIC_ZEROXFOUR_CORE,
+        process.env.NEXT_PUBLIC_ZEROXFOUR_ROUTER,
+      );
       setHealth(h);
       setTokens(r.tokens);
       setOffline(false);
@@ -564,7 +571,9 @@ export default function ZeroXFourApp() {
               ? l("Offline", "离线")
               : health?.chainId === 31337
                 ? l("Local fork", "本地分叉")
-                : "BNB Chain"}
+                : health?.chainId === 97
+                  ? "BSC Testnet · tBNB"
+                  : "BNB Chain"}
           </span>
         </div>
       </div>
@@ -581,6 +590,34 @@ export default function ZeroXFourApp() {
             <button className="mini gray" onClick={() => showPrompt(true)}>
               {l("Protect records", "加密保护")}
             </button>
+          </div>
+        )}
+        {health?.chainId === 97 && (
+          <div className="notice between">
+            <span className="inline">
+              <Icon name="info" />
+              {l(
+                "BSC Testnet · Use test funds only. All BNB amounts are tBNB.",
+                "BSC 测试网 · 页面中的 BNB 均为测试币 tBNB，请勿转入真实资产。",
+              )}
+            </span>
+            {wrongNetwork && (
+              <button
+                className="gray mini"
+                onClick={async () => {
+                  const provider = eth.current;
+                  if (!provider) return;
+                  try {
+                    await addTestnet(provider, walletAddr, zh);
+                    if (provider === eth.current) setNetwork(97);
+                  } catch (e) {
+                    notify(friendlyError(e, zh), "err");
+                  }
+                }}
+              >
+                {l("Add BSC Testnet", "添加 BSC 测试网")}
+              </button>
+            )}
           </div>
         )}
         {wrongNetwork && (

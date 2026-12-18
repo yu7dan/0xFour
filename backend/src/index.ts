@@ -1,6 +1,7 @@
+import { configuration, testnetKeys, budget, imageExt } from "./runtime";
 import { snapshot } from "./history";
 import { RelayQueue, QueueFull } from "./relay";
-import { assertChain, inspectDeployment, validateManifest } from "./deployment";
+import { assertChain, inspectDeployment, validateManifest, verifyProofFiles } from "./deployment";
 import { bodyLimit } from "hono/body-limit";
 import {createRequire} from "node:module";
 import {fileURLToPath} from "node:url";
@@ -15,8 +16,9 @@ import { buildPoseidon } from "circomlibjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = path.resolve(ROOT, "..");
-const MANIFEST_PATH = path.join(REPO_ROOT, "deployments", "local-fork.json");
-const DATA_DIR = path.join(ROOT, "data");
+const runtime = configuration(process.env);
+const MANIFEST_PATH = path.join(REPO_ROOT, "deployments", runtime.manifest);
+const DATA_DIR = path.join(ROOT, "data", runtime.testnet ? "testnet" : "");
 const UPLOADS_DIR = path.join(DATA_DIR, "uploads");
 const META_DIR = path.join(DATA_DIR, "metadata");
 const ALLOWLIST_DIR = path.join(DATA_DIR, "allowlists");
@@ -26,29 +28,28 @@ fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(META_DIR, { recursive: true });
 fs.mkdirSync(ALLOWLIST_DIR, { recursive: true });
 
-const PORT = Number(process.env.PORT || 4000);
-const PUBLIC_BASE = process.env.PUBLIC_BASE_URL || `http://127.0.0.1:${PORT}`;
-// Pin one verified local deployment for the process lifetime.
-if (process.env.HOST && process.env.HOST !== "127.0.0.1") throw Error("Loopback host required");
+const {port: PORT, api: PUBLIC_BASE, chainId} = runtime;
 const deployment = JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8"));
-deployment.addresses = validateManifest(deployment, "local");
-const rpc = new ethers.JsonRpcProvider(deployment.rpcUrl, 31337, { cacheTimeout: -1 });
-await inspectDeployment(deployment, "local", rpc);
+deployment.addresses = validateManifest(deployment, runtime.profile);
+const rpc = new ethers.JsonRpcProvider(deployment.rpcUrl, chainId, { cacheTimeout: -1 });
+const proof = runtime.testnet ? verifyProofFiles(ZK_BUILD_DIR,deployment.proof) : null;
+await inspectDeployment(deployment, runtime.profile, rpc);
 function signerKey(env: string, index: number) {
   if (process.env[env]) return process.env[env]!;
   const toolkit = createRequire(path.join(REPO_ROOT,"openfour-docs/developer/package.json"));
   const {HARDHAT_NETWORK_MNEMONIC} = toolkit("hardhat/internal/core/config/default-config");
   return ethers.HDNodeWallet.fromPhrase(HARDHAT_NETWORK_MNEMONIC, undefined, "m/44'/60'/0'/0/"+index).privateKey;
 }
-const CORE_SIGNER_PK = signerKey("CORE_SIGNER_PRIVATE_KEY",0);
-const RELAYER_PK = signerKey("RELAYER_PRIVATE_KEY",9);
+const {core: CORE_SIGNER_PK, relay: RELAYER_PK} = runtime.testnet
+  ? testnetKeys(process.env, deployment.signerAddress)
+  : {core: signerKey("CORE_SIGNER_PRIVATE_KEY",0), relay: signerKey("RELAYER_PRIVATE_KEY",9)};
 
-if (new ethers.Wallet(CORE_SIGNER_PK).address !== ethers.getAddress(deployment.signerAddress)) throw Error("Local signer mismatch");
+if (new ethers.Wallet(CORE_SIGNER_PK).address !== ethers.getAddress(deployment.signerAddress)) throw Error("Core signer mismatch");
 const relayQueue = new RelayQueue<ethers.TransactionReceipt>();
 async function relay(router: ethers.Contract, method: "revealAndBuy" | "stealthExit", args: unknown[]) {
   const key = ethers.keccak256(router.interface.encodeFunctionData(method, args));
   return relayQueue.run(key, async () => {
-    await assertChain(rpc, 31337);
+    await assertChain(rpc, chainId);
     await router[method].staticCall(...args);
     const tx = await router[method](...args);
     const receipt = await tx.wait();
@@ -146,14 +147,29 @@ async function buildPoseidonMerkle(leaves: bigint[]) {
 }
 
 const app = new Hono();
-app.use("*", cors({origin: ["http://127.0.0.1:3000", "http://localhost:3000"]}));
+app.use("*", cors({origin: runtime.origins}));
+const writes = budget(90);
+const relayWrites = budget(20);
+const proofs = budget(10);
+app.use("*", async (c,next) => {
+  c.header("X-Content-Type-Options","nosniff");
+  if (runtime.testnet && c.req.method === "POST") {
+    if (!runtime.origins.includes(c.req.header("origin") || "")) return c.json({error:"Unexpected web origin"},403);
+    if (!writes() || (c.req.path.startsWith("/api/relay/") && !relayWrites()) ||
+        (c.req.path === "/api/allowlist" && !proofs())) return c.json({error:"Busy. Retry in one minute."},429);
+  }
+  await next();
+});
+app.use("/api/*",bodyLimit({maxSize:3*1024*1024}));
+app.use("/api/create-sign",bodyLimit({maxSize:16384}));
+app.use("/api/metadata",bodyLimit({maxSize:16384}));
 
 // 1. Health & live deployment config
 app.get("/api/health", async (c) => {
   try {
     const m = deployment;
     const provider = rpc;
-    await assertChain(provider, 31337);
+    await assertChain(provider, chainId);
     const block = await provider.getBlock("latest");
     if (!block) throw Error("Missing latest block");
     const relayer = new ethers.Wallet(RELAYER_PK);
@@ -179,28 +195,32 @@ app.get("/api/health", async (c) => {
 // 2. Serve uploaded logos, metadata JSON, and ZK artifacts (for real browser snarkjs proving)
 app.get("/uploads/:filename", (c) => {
   const filename = path.basename(c.req.param("filename"));
+  if (!/^[a-zA-Z0-9_-]+\.(png|jpe?g|webp)$/i.test(filename)) return c.notFound();
   const filePath = path.join(UPLOADS_DIR, filename);
   if (!fs.existsSync(filePath)) return c.notFound();
   const ext = path.extname(filename).toLowerCase();
   const ct =
-    ext === ".png" ? "image/png" : ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : ext === ".webp" ? "image/webp" : "image/svg+xml";
+    ext === ".png" ? "image/png" : ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : "image/webp";
   return new Response(fs.readFileSync(filePath), { headers: { "Content-Type": ct, "Cache-Control": "public, max-age=86400" } });
 });
 
 app.get("/api/metadata/:filename", (c) => {
   const filename = path.basename(c.req.param("filename"));
+  if (!/^[a-zA-Z0-9_-]+\.json$/.test(filename)) return c.notFound();
   const filePath = path.join(META_DIR, filename);
   if (!fs.existsSync(filePath)) return c.notFound();
   return new Response(fs.readFileSync(filePath), { headers: { "Content-Type": "application/json" } });
 });
 
 app.get("/zk/eligibility.wasm", () => {
+  if (proof) return new Response(new Uint8Array(proof.wasm),{headers:{"Content-Type":"application/wasm","Cache-Control":"no-store"}});
   const p = path.join(ZK_BUILD_DIR, "eligibility_js", "eligibility.wasm");
   if (!fs.existsSync(p)) return new Response("Not found", { status: 404 });
   return new Response(fs.readFileSync(p), { headers: { "Content-Type": "application/wasm", "Cache-Control": "public, max-age=86400" } });
 });
 
 app.get("/zk/eligibility_final.zkey", () => {
+  if (proof) return new Response(new Uint8Array(proof.zkey),{headers:{"Content-Type":"application/octet-stream","Cache-Control":"no-store"}});
   const p = path.join(ZK_BUILD_DIR, "eligibility_final.zkey");
   if (!fs.existsSync(p)) return new Response("Not found", { status: 404 });
   return new Response(fs.readFileSync(p), { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "public, max-age=86400" } });
@@ -211,7 +231,6 @@ app.post("/api/upload", async (c) => {
   try {
     const ct = c.req.header("content-type") || "";
     let buf: Buffer;
-    let ext = ".png";
 
     if (ct.includes("multipart/form-data")) {
       const form = await c.req.parseBody();
@@ -222,18 +241,17 @@ app.post("/api/upload", async (c) => {
       const arr = await file.arrayBuffer();
       if (arr.byteLength > 2 * 1024 * 1024) return c.json({ error: "File exceeds 2MB limit" }, 400);
       buf = Buffer.from(arr);
-      const mime = file.type || "";
-      ext = mime.includes("jpeg") ? ".jpg" : mime.includes("webp") ? ".webp" : mime.includes("svg") ? ".svg" : ".png";
     } else {
       const body = await c.req.json();
       const dataUrl: string = body.dataUrl || "";
-      const m = dataUrl.match(/^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,(.+)$/);
+      const m = dataUrl.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/);
       if (!m) return c.json({ error: "Invalid image dataUrl" }, 400);
       buf = Buffer.from(m[2], "base64");
       if (buf.byteLength > 2 * 1024 * 1024) return c.json({ error: "File exceeds 2MB limit" }, 400);
-      ext = m[1] === "jpeg" ? ".jpg" : m[1] === "svg+xml" ? ".svg" : `.${m[1]}`;
     }
 
+    const ext = imageExt(buf);
+    if (!ext) return c.json({error:"Expected PNG, JPEG or WebP"},400);
     const id = crypto.randomBytes(10).toString("hex");
     const filename = `${id}${ext}`;
     fs.writeFileSync(path.join(UPLOADS_DIR, filename), buf);
@@ -258,6 +276,16 @@ app.post("/api/metadata", async (c) => {
     telegram: String(body.telegram || "").trim(),
     createdAt: new Date().toISOString(),
   };
+  if (runtime.testnet) {
+    for (const media of [payload.image,payload.cover]) {
+      if (media && (!media.startsWith(PUBLIC_BASE+"/uploads/") ||
+          !/^[a-f0-9]{20}\.(png|jpg|webp)$/.test(media.slice((PUBLIC_BASE+"/uploads/").length)) ||
+          !fs.existsSync(path.join(UPLOADS_DIR,path.basename(media))))) return c.json({error:"Expected an uploaded image"},400);
+    }
+    for (const link of [payload.website,payload.telegram,payload.twitter]) {
+      if (link && !/^https:\/\/[^\s/]+/i.test(link)) return c.json({error:"Use HTTPS project links"},400);
+    }
+  }
   const filename = `${id}.json`;
   fs.writeFileSync(path.join(META_DIR, filename), JSON.stringify(payload, null, 2));
   return c.json({ tokenUri: `${PUBLIC_BASE}/api/metadata/${filename}`, metadata: payload });
@@ -358,6 +386,12 @@ app.post("/api/create-sign", async (c) => {
     const symbol = String(body.symbol || "").trim().toUpperCase();
     if (!name || !symbol) return c.json({ error: "Token name and symbol are required" }, 400);
 
+    if (runtime.testnet) {
+      const metadata = await fetchMetadataSafe(String(body.tokenUri||""));
+      if (!metadata || metadata.name !== name || metadata.symbol !== symbol)
+        return c.json({error:"Metadata must match this project"},400);
+    }
+
     // P1-1: Fair-launch preset blocks block-0 buys during Sealed Commit; enforce 0% creator pre-buy clearly
     const presaleQuote = ethers.parseUnits(String(body.presaleQuote || "0"), 18);
     if (presaleQuote > 0n) {
@@ -454,7 +488,7 @@ app.post("/api/create-sign", async (c) => {
     const latestBlock = await provider.getBlock("latest");
     if (!latestBlock) throw Error("Missing latest block");
     const now = BigInt(latestBlock.timestamp);
-    const requestId = BigInt(Date.now());
+    const requestId = BigInt(ethers.hexlify(crypto.randomBytes(16)));
     const presetId = BigInt(m.presetId);
     const createFee = 0n;
 
@@ -494,7 +528,7 @@ app.post("/api/create-sign", async (c) => {
       ["createOpenFourToken", BigInt(m.chainId), caller, ethers.keccak256(createArgs)],
     );
     const digest = ethers.keccak256(payload);
-    await assertChain(provider, 31337);
+    await assertChain(provider, chainId);
     const signature = await signer.signMessage(ethers.getBytes(digest));
 
     return c.json({
@@ -1127,7 +1161,7 @@ app.get("/api/tokens/:address", async (c) => {
 });
 
 // 9. Local Fork Time-Travel Helper (Strictly disabled outside chainId 31337)
-app.post("/api/dev/advance-time", async (c) => {
+if (!runtime.testnet) app.post("/api/dev/advance-time", async (c) => {
   try {
     const m = deployment;
     if (Number(m.chainId) !== 31337) return c.json({ error: "Only available on local fork (chainId 31337)" }, 403);

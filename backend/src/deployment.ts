@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createHash } from "node:crypto";
 import { ethers } from "ethers";
 
 const modules = [
@@ -87,6 +90,25 @@ export async function assertChain(
   );
 }
 
+export function proofFiles(dir: string) {
+  const wasm = fs.readFileSync(
+    path.join(dir, "eligibility_js/eligibility.wasm"),
+  );
+  const zkey = fs.readFileSync(path.join(dir, "eligibility_final.zkey"));
+  const sha256 = (buf: Buffer) =>
+    createHash("sha256").update(buf).digest("hex");
+  return { wasm, zkey, hashes: { wasm: sha256(wasm), zkey: sha256(zkey) } };
+}
+
+export function verifyProofFiles(dir: string, proof: any) {
+  const loaded = proofFiles(dir);
+  requireCheck(
+    proof?.wasm === loaded.hashes.wasm && proof?.zkey === loaded.hashes.zkey,
+    "Proof files differ from deployment",
+  );
+  return loaded;
+}
+
 export async function inspectDeployment(
   m: any,
   profile: Profile,
@@ -107,7 +129,11 @@ export async function inspectDeployment(
   );
   const router = new ethers.Contract(
     a.router,
-    ["function fourCore() view returns (address)"],
+    [
+      "function fourCore() view returns (address)",
+      "function treasury() view returns (address)",
+      "function allowedBuckets(uint256) view returns (bool)",
+    ],
     provider,
   );
   const validator = new ethers.Contract(
@@ -132,6 +158,25 @@ export async function inspectDeployment(
   await Promise.all(
     Object.entries(a).map(([field, target]) => checkCode(field, target)),
   );
+  if (profile === "testnet") {
+    const code = await provider.getCode(a.zkVerifier, blockTag);
+    requireCheck(
+      m.proof?.verifier === ethers.keccak256(code),
+      "Unexpected proof verifier code",
+    );
+  }
+  if (profile === "testnet" || m.treasury) {
+    requireCheck(
+      (await router.treasury(opts)) === address(m.treasury, "treasury"),
+      "Treasury mismatch",
+    );
+    const tiers = await Promise.all(
+      ["0.01", "0.05", "0.1", "0.5", "1", "2"].map((v) =>
+        router.allowedBuckets(ethers.parseEther(v), opts),
+      ),
+    );
+    requireCheck(tiers.every(Boolean), "Expected deposit tier unavailable");
+  }
   const [
     owner,
     signer,

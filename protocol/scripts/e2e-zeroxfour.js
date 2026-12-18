@@ -3,13 +3,13 @@ const path = require("node:path");
 const hre = require("hardhat");
 const {
   ERC20_ABI,
-  FEE_ROUTER_ABI,
   VAULT_ABI,
   connectFork,
   parseCreatedToken,
   signCreate,
 } = require("./lib/demo");
 const { encodeCreateArgs, fetchPresetSchemas } = require("./lib/schema");
+const { registerZeroXFour } = require("./lib/register-zeroxfour");
 const zk = require(path.resolve(__dirname, "../../../../circuits/zk-helper.js"));
 
 const E18 = 10n ** 18n;
@@ -26,154 +26,18 @@ async function main() {
     throw Error("Local Hardhat fork required");
   }
   const ctx = await connectFork(hre);
-  const { fork, signer, registry, tools, addresses, overrides } = ctx;
+  const { signer, tools, addresses, overrides } = ctx;
   const core = await ethers.getContractAt("IOpenFourCore", addresses.core, signer);
   const provider = ethers.provider;
 
   const signers = await ethers.getSigners();
   const [, aliceFresh, bobFresh, sniperBot, stealthA, stealthB, treasury] = signers;
 
-  console.log("=== [1/6] Deploying 0xFour Verifier, Router & Custom OpenFour Modules ===");
-  const verifier = await ethers.deployContract("EligibilityGroth16Verifier", [], signer);
-  await verifier.waitForDeployment();
-  const verifierAddr = await verifier.getAddress();
-
-  const router = await ethers.deployContract("ZeroXFourRouter", [addresses.core, treasury.address], signer);
-  await router.waitForDeployment();
-  const routerAddr = await router.getAddress();
-
-  const curveImpl = await ethers.deployContract("ZeroXFourHybridCurveModule", [], signer);
-  await curveImpl.waitForDeployment();
-  const tradeImpl = await ethers.deployContract("ZeroXFourTradeModule", [], signer);
-  await tradeImpl.waitForDeployment();
-  const migrateImpl = await ethers.deployContract("ZeroXFourMigrateModule", [], signer);
-  await migrateImpl.waitForDeployment();
-  const dataImpl = await ethers.deployContract("ZeroXFourCustomDataModule", [], signer);
-  await dataImpl.waitForDeployment();
-
-  const validator = await ethers.deployContract(
-    "ZeroXFourPresetValidator",
-    [
-      {
-        expectedPresetId: 0n,
-        requiredRouter: routerAddr,
-        requiredVerifier: verifierAddr,
-        minRaiseAmount: ethers.parseEther("0.1"),
-      },
-    ],
-    signer,
-  );
-  await validator.waitForDeployment();
-
-  // Upsert our 3 custom modules on the developer-owned Fork Registry
-  const curveKey = ethers.keccak256(ethers.toUtf8Bytes("module.curve.zeroxfour_hybrid"));
-  const tradeKey = ethers.keccak256(ethers.toUtf8Bytes("module.trade.zeroxfour_privacy"));
-  const migrateKey = ethers.keccak256(ethers.toUtf8Bytes("module.migrate.zeroxfour_pcs_v2"));
-  const dataKey = ethers.keccak256(ethers.toUtf8Bytes("module.data.zeroxfour_privacy"));
-
-  const upserts = [
-    [curveKey, await curveImpl.getAddress(), 2, "ZeroXFourHybridCurveModule"],
-    [tradeKey, await tradeImpl.getAddress(), 3, "ZeroXFourTradeModule"],
-    [migrateKey, await migrateImpl.getAddress(), 4, "ZeroXFourMigrateModule"],
-    [dataKey, await dataImpl.getAddress(), 5, "ZeroXFourCustomDataModule"],
-  ];
-  for (const [key, impl, kind, name] of upserts) {
-    const tx = await registry.upsertModule(
-      key,
-      impl,
-      kind,
-      {
-        moduleId: key,
-        version: "1.0.0",
-        name,
-        description: `0xFour ${name}`,
-        author: signer.address,
-        feeShareBps: 0,
-      },
-      true,
-      overrides,
-    );
-    await tx.wait();
-  }
-
-  // Reuse official TOKEN_STANDARD, VAULT_BASIC, MIGRATE_BONDING and tokenImplId from bondingV1
-  const bondingPreset = await registry.getPreset(fork.presets.bondingV1);
-  const presetId = 900040001n;
-
-  const upsertPresetTx = await registry.upsertPreset(
-    {
-      id: presetId,
-      name: "0xFour Privacy FairLaunch",
-      description: "Sealed Commit-Reveal + Groth16 ZK Allowlist + ERC-5564 Stealth + Hybrid Fair-to-Bonding Curve",
-      version: "1.0.0",
-      active: true,
-      createEnabled: true,
-      validator: await validator.getAddress(),
-      tokenModuleId: bondingPreset.tokenModuleId,
-      vaultModuleId: bondingPreset.vaultModuleId,
-      curveModuleId: curveKey,
-      tradeModuleId: tradeKey,
-      migrateModuleId: migrateKey,
-      tokenImplId: bondingPreset.tokenImplId,
-      customDataId: dataKey,
-      author: signer.address,
-    },
-    overrides,
-  );
-  await upsertPresetTx.wait();
-
-  // Copy FeeRouter preset config from bondingV1
-  const feeRouter = await ethers.getContractAt(FEE_ROUTER_ABI, addresses.feeRouter, signer);
-  const feeCfg = await feeRouter.presetFeeConfig(fork.presets.bondingV1);
-  if (feeCfg.active) {
-    await (
-      await feeRouter.setPresetFeeConfig(
-        presetId,
-        {
-          protocolFeeBps: feeCfg.protocolFeeBps,
-          developerFeePoolBps: feeCfg.developerFeePoolBps,
-          maxProtocolDevFeeBps: feeCfg.maxProtocolDevFeeBps,
-          maxTaxBps: feeCfg.maxTaxBps,
-          maxTaxTiers: feeCfg.maxTaxTiers,
-          active: true,
-          partnerProtocolShareBps: feeCfg.partnerProtocolShareBps,
-        },
-        overrides,
-      )
-    ).wait();
-  }
-
-  console.log("Registered 0xFour Preset ID:", presetId.toString());
-
-  // Save deployment manifest for Backend & Frontend (Single Source of Truth)
-  const deployBlock = await provider.getBlockNumber();
+  console.log("=== [1/6] Registering 0xFour on the local developer fork ===");
+  const {manifest,router,routerAddr,verifierAddr,presetId} = await registerZeroXFour(hre,ctx,treasury.address);
   const manifestPath = path.resolve(__dirname, "../../../../deployments/local-fork.json");
   fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
-  const manifest = {
-    network: "local-bsc-fork",
-    chainId: ctx.chainId,
-    rpcUrl: "http://127.0.0.1:8545",
-    deployBlock,
-    presetId: presetId.toString(),
-    addresses: {
-      registry: addresses.registry,
-      core: addresses.core,
-      tools: addresses.tools,
-      feeRouter: addresses.feeRouter,
-      wrappedNative: await core.wrappedNative(),
-      router: routerAddr,
-      zkVerifier: verifierAddr,
-      validator: await validator.getAddress(),
-      curveImpl: await curveImpl.getAddress(),
-      tradeImpl: await tradeImpl.getAddress(),
-      migrateImpl: await migrateImpl.getAddress(),
-      customDataImpl: await dataImpl.getAddress(),
-    },
-    signerAddress: signer.address,
-    deployedAt: new Date().toISOString(),
-  };
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
-  console.log("Wrote deployment manifest ->", manifestPath, "| deployBlock:", deployBlock);
 
   // Write real seeded metadata JSON files so backend /api/metadata/:file serves rich token profiles
   const metaDir = path.resolve(__dirname, "../../../../backend/data/metadata");

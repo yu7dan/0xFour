@@ -10,6 +10,7 @@ const {
   ConfigError,
   validateManifest,
   inspectDeployment,
+  verifyProofFiles,
 } = require("../backend/src/deployment.ts");
 
 async function main() {
@@ -24,6 +25,8 @@ async function main() {
     throw new ConfigError("Missing deployments/" + file);
   const m = JSON.parse(fs.readFileSync(manifest, "utf8"));
   validateManifest(m, profile);
+  if (profile === "testnet")
+    verifyProofFiles(path.resolve(__dirname, "../circuits/build"), m.proof);
   const provider = new JsonRpcProvider(m.rpcUrl, undefined, {
     cacheTimeout: -1,
   });

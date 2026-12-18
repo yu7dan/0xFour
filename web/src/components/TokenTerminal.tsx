@@ -1,5 +1,6 @@
 "use client";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { explorerLink } from "@/lib/network";
 import { ethers } from "ethers";
 import { DICT, Lang } from "@/lib/i18n";
 import {
@@ -1379,6 +1380,27 @@ export function TokenTerminal({
         )}
       </div>
     ));
+  function chainRecord(value: string) {
+    const href = explorerLink(health?.chainId, value);
+    if (!href) return <Copy value={value} />;
+    const title = l("View on BscScan", "在 BscScan 查看");
+    return (
+      <span className="inline">
+        <Copy value={value} />
+        <a
+          className="ico gray"
+          href={href}
+          title={title}
+          aria-label={title}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Icon name="external-link" size={14} />
+        </a>
+      </span>
+    );
+  }
   const tabs = [
     l("Activity", "动态"),
     l("Allocation", "发行分配"),
@@ -1446,7 +1468,7 @@ export function TokenTerminal({
                     <Icon name="bnb" size={13} />
                     BNB Chain
                   </span>
-                  <Copy value={tk.address} />
+                  {chainRecord(tk.address)}
                   {(
                     [
                       ["globe", tk.metadata?.website],
@@ -1662,9 +1684,7 @@ export function TokenTerminal({
                         </td>
                         <td>{x.amountPrimary}</td>
                         <td>{x.amountSecondary}</td>
-                        <td>
-                          <Copy value={x.txHash} />
-                        </td>
+                        <td>{chainRecord(x.txHash)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1685,7 +1705,7 @@ export function TokenTerminal({
                 ) : tab === 2 ? (
                   <>
                     <KV label="Router">
-                      <Copy value={p?.authorizedRouter || ""} />
+                      {chainRecord(p?.authorizedRouter || "")}
                     </KV>
                     <KV label="Merkle root">
                       {p?.zkEnabled ? <Copy value={p.zkMerkleRoot} /> : "—"}
@@ -1706,7 +1726,7 @@ export function TokenTerminal({
                 ) : (
                   <>
                     <KV label={l("Pair", "交易对")}>
-                      <Copy value={tk.pcsPair || ""} />
+                      {chainRecord(tk.pcsPair || "")}
                     </KV>
                     <KV label={l("Pool reserves", "池内储备")}>
                       {tk.poolTokens && tk.poolQuote ? (
@@ -1719,7 +1739,7 @@ export function TokenTerminal({
                       )}
                     </KV>
                     <KV label={l("Migration tx", "迁移交易")}>
-                      <Copy value={tk.migrationTxHash || ""} />
+                      {chainRecord(tk.migrationTxHash || "")}
                     </KV>
                     <KV label={l("Raised", "募集")}>
                       <Bnb>{fmtCompactNum(tk.totalRaised, 6)}</Bnb>
@@ -1852,10 +1872,10 @@ export function TokenTerminal({
                           </KV>
                         )}
                         <KV label={l("Recipient", "收款地址")}>
-                          <Copy value={exitReceipt.recipient} />
+                          {chainRecord(exitReceipt.recipient)}
                         </KV>
                         <KV label={l("Transaction", "交易哈希")}>
-                          <Copy value={exitReceipt.txHash} />
+                          {chainRecord(exitReceipt.txHash)}
                         </KV>
                       </div>
                     )}
@@ -1920,12 +1940,8 @@ export function TokenTerminal({
           </div>
           <section className="panel">
             <h3>{l("Token info", "代币信息")}</h3>
-            <KV label={l("Contract", "合约")}>
-              <Copy value={tk.address} />
-            </KV>
-            <KV label={l("Creator", "创建人")}>
-              <Copy value={tk.creator} />
-            </KV>
+            <KV label={l("Contract", "合约")}>{chainRecord(tk.address)}</KV>
+            <KV label={l("Creator", "创建人")}>{chainRecord(tk.creator)}</KV>
             <KV label={l("Supply", "总量")}>{fmtCompactNum(tk.maxSupply)}</KV>
             {!sealed && <p>{tk.metadata?.description}</p>}
             <button className="mini violet" onClick={() => setModal("privacy")}>
