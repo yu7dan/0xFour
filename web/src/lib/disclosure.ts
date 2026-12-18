@@ -30,12 +30,14 @@ export function publicRecord(
           recipient: r.stealthRecipient,
           spentBnb: r.quoteSpent,
           tokens: r.tokensBought,
+          refundAsset: r.refundAsset ?? "BNB",
           refundBnb: r.quoteRefunded,
         }
       : null,
     expiryRefund: f
       ? {
           txHash: f.txHash,
+          refundAsset: f.refundAsset ?? "BNB",
           refundBnb: f.refundedAmount,
           feeBnb: f.penaltyAmount,
         }

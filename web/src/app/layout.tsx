@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
 export const metadata: Metadata = {
-  title: "0xFour · Markets",
   description: "Sealed launches and open trading on BNB Chain.",
   icons: {
     icon: [

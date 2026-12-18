@@ -755,6 +755,57 @@ describe("0xFour Privacy Launchpad — Modules, Groth16 ZK, Router & Security At
       ).to.be.revertedWithCustomError(trade, "ParticipantCapExceeded");
     });
 
+    describe("contract wallet refunds", function () {
+      let snapshot, wrapped, payer, feeWallet, tokenAddr, id, salt;
+      const spend = ethers.parseEther("0.2");
+      const deposit = ethers.parseEther("0.5");
+      beforeEach(async function () {
+        snapshot = await ethers.provider.send("evm_snapshot", []);
+        wrapped = await ethers.deployContract("TestRefundWrapper");
+        payer = await ethers.deployContract("TestContractWallet");
+        feeWallet = await ethers.deployContract("TestContractWallet");
+        await mockCore.setWrappedNative(wrapped.target);
+        await router.setTimeoutPenalty(200, feeWallet.target);
+        ({ tokenAddr } = await deployLaunch({ zkMerkleRoot: ethers.ZeroHash, commitDuration: 600, revealDuration: 300 }));
+        salt = ethers.id("contract-wallet");
+        const hash = await router.computeCommitHash(tokenAddr, stealthA.address, spend, 1n, salt);
+        id = await payer.commit.staticCall(router.target, tokenAddr, hash, { value: deposit });
+        await payer.commit(router.target, tokenAddr, hash, { value: deposit });
+      });
+      afterEach(async function () { await ethers.provider.send("evm_revert", [snapshot]); });
+
+      it("delivers reveal change in the Core wrapper to the payer", async function () {
+        await time.increase(601);
+        const tx = await router.revealAndBuy(id, stealthA.address, spend, 1n, salt, ZERO_ZK, "0x02aa", "0x01");
+        const change = (await tx.wait()).logs.find(l => l.fragment?.name === "SealedRevealed").args.quoteRefunded;
+        expect(change).to.be.gte(deposit - spend);
+        await expect(tx).to.emit(router, "RefundWrapped").withArgs(tokenAddr, id, payer.target, wrapped.target, change, false);
+        expect(await wrapped.balanceOf(payer.target)).to.equal(change);
+        expect(await wrapped.balanceOf(stealthA.address)).to.equal(0n);
+      });
+
+      it("delivers the exact expired refund and fee separately when both recipients reject native transfers", async function () {
+        await time.increase(901);
+        const tx = await router.connect(bobFresh).refundExpiredCommitment(id);
+        const fee = deposit / 50n;
+        await expect(tx).to.emit(router, "RefundWrapped").withArgs(tokenAddr, id, feeWallet.target, wrapped.target, fee, true);
+        await expect(tx).to.emit(router, "RefundWrapped").withArgs(tokenAddr, id, payer.target, wrapped.target, deposit - fee, false);
+        expect(await wrapped.balanceOf(payer.target)).to.equal(deposit - fee);
+        expect(await wrapped.balanceOf(feeWallet.target)).to.equal(fee);
+        expect(await wrapped.balanceOf(router.target)).to.equal(0n);
+        await expect(router.refundExpiredCommitment(id)).to.be.revertedWith("0x4Router: not pending");
+      });
+
+      it("keeps escrow pending if the wrapper fails to mint the full refund", async function () {
+        await time.increase(901);
+        await wrapped.disableMint();
+        const before = await ethers.provider.getBalance(router.target);
+        await expect(router.refundExpiredCommitment(id)).to.be.revertedWith("0x4Router: wrap mismatch");
+        expect((await router.commitments(id)).status).to.equal(1n);
+        expect(await ethers.provider.getBalance(router.target)).to.equal(before);
+      });
+    });
+
     it("guards expired commitment refund boundaries (premature revert, 98%/2% settlement, double-refund & revealed-commit rejection)", async function () {
       const { tokenAddr } = await deployLaunch({
         zkMerkleRoot: ethers.ZeroHash,

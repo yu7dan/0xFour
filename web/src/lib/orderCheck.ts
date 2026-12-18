@@ -1,0 +1,342 @@
+import { ethers } from "ethers";
+import type { HealthInfo } from "./api";
+import type { publicRecord } from "./disclosure";
+
+type PublicOrder = NonNullable<ReturnType<typeof publicRecord>>;
+const abi = [
+  "event StealthExited(address indexed token,address indexed stealthOwner,address indexed payoutRecipient,uint256 tokenAmount,uint256 bnbOut,uint256 relayerFee,bool withdrewRawTokens)",
+  "event RefundWrapped(address indexed token,bytes32 indexed commitId,address indexed recipient,address wrappedNative,uint256 amount,bool isPenalty)",
+  "event SealedCommitted(address indexed token,bytes32 indexed commitId,bytes32 commitHash,uint256 bucketAmount)",
+  "event SealedRevealed(address indexed token,bytes32 indexed commitId,address indexed stealthRecipient,uint256 quoteSpent,uint256 tokensBought,uint256 quoteRefunded)",
+  "event ExpiredCommitmentRefunded(address indexed token,bytes32 indexed commitId,address indexed committer,uint256 refundedAmount,uint256 penaltyAmount)",
+  "function commitments(bytes32) view returns(address committer,address token,bytes32 commitHash,uint256 bucketAmount,uint64 committedAt,uint8 status)",
+  "function timeoutPenaltyBps() view returns(uint16)",
+  "function refundExpiredCommitment(bytes32)",
+];
+const events = new ethers.Interface(abi);
+const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+function expect(ok: unknown): asserts ok {
+  if (!ok) throw Error("Order mismatch");
+}
+type Log = Pick<ethers.Log, "address" | "data" | "topics">;
+export function checkedEvent(
+  logs: readonly Log[],
+  router: string,
+  name: string,
+  id?: string,
+) {
+  const fragment = events.getEvent(name)!;
+  const matches = logs.filter(
+    (l) =>
+      eq(l.address, router) &&
+      l.topics[0] === fragment.topicHash &&
+      (!id || l.topics[2] === id),
+  );
+  expect(matches.length === 1);
+  return events.decodeEventLog(fragment, matches[0].data, matches[0].topics);
+}
+function refundAsset(
+  logs: readonly Log[],
+  router: string,
+  order: CheckedOrder,
+  amount: bigint,
+) {
+  const fragment = events.getEvent("RefundWrapped")!;
+  const matches = logs
+    .filter(
+      (l) =>
+        eq(l.address, router) &&
+        l.topics[0] === fragment.topicHash &&
+        l.topics[2] === order.id,
+    )
+    .map((l) => events.decodeEventLog(fragment, l.data, l.topics))
+    .filter((ev) => !ev.isPenalty);
+  if (!matches.length) return "BNB";
+  const ev = matches[0];
+  expect(
+    matches.length === 1 &&
+      eq(ev.token, order.token) &&
+      eq(ev.recipient, order.committer) &&
+      eq(ev.wrappedNative, order.wrapper) &&
+      ev.amount === amount &&
+      amount > 0n,
+  );
+  return "WBNB";
+}
+function reader(h: HealthInfo) {
+  if (![31337, 97].includes(h.chainId)) throw Error("Wrong network");
+  return new ethers.JsonRpcProvider(h.rpcUrl, h.chainId, { cacheTimeout: -1 });
+}
+async function receipt(rpc: ethers.JsonRpcProvider, hash: string) {
+  expect(ethers.isHexString(hash, 32));
+  const r = await rpc.getTransactionReceipt(hash);
+  expect(r?.status === 1 && eq(r.hash, hash));
+  expect((await rpc.getBlock(r.blockNumber))?.hash === r.blockHash);
+  return r;
+}
+
+// Only query the configured chain. No wallet address, secret, proof or backup
+// is posted to the application server, and a wallet isn't needed to inspect.
+export async function lookupOrder(
+  h: HealthInfo,
+  hash: string,
+  commitId?: string,
+) {
+  const rpc = reader(h);
+  try {
+    const router = h.addresses.router;
+    const [r, tip, network] = await Promise.all([
+      receipt(rpc, hash),
+      rpc.getBlock("latest"),
+      rpc.getNetwork(),
+    ]);
+    expect(
+      tip?.hash &&
+        network.chainId === BigInt(h.chainId) &&
+        r.blockNumber >= h.deployBlock,
+    );
+    const ev = checkedEvent(r.logs, router, "SealedCommitted", commitId);
+    const at = { blockTag: tip.number };
+    const market = new ethers.Contract(router, abi, rpc);
+    const token = new ethers.Contract(
+      ev.token,
+      [
+        "function customData() view returns(address)",
+        "function symbol() view returns(string)",
+      ],
+      rpc,
+    );
+    const [status, fee, customData, symbol] = await Promise.all([
+      market.commitments(ev.commitId, at),
+      market.timeoutPenaltyBps(at),
+      token.customData(at),
+      token.symbol(at),
+    ]);
+    expect(
+      eq(status.token, ev.token) &&
+        status.commitHash === ev.commitHash &&
+        status.bucketAmount === ev.bucketAmount &&
+        [1n, 2n, 3n].includes(status.status),
+    );
+    const config = await new ethers.Contract(
+      customData,
+      [
+        "function getPrivacyConfig() view returns(uint64 commitEnd,uint64 revealEnd,bytes32,uint256,address authorizedRouter,address)",
+      ],
+      rpc,
+    ).getPrivacyConfig(at);
+    expect(
+      eq(config.authorizedRouter, router) &&
+        config.commitEnd < config.revealEnd &&
+        fee <= 1000n,
+    );
+    expect((await rpc.getBlock(tip.number))?.hash === tip.hash);
+    const amount = BigInt(status.bucketAmount);
+    const penalty = (amount * BigInt(fee)) / 10000n;
+    return {
+      wrapper: h.addresses.wrappedNative,
+      token: String(ev.token),
+      symbol: String(symbol),
+      id: String(ev.commitId),
+      hash: String(ev.commitHash),
+      depositHash: r.hash,
+      block: r.blockNumber,
+      checkedBlock: tip.number,
+      committer: String(status.committer),
+      amount,
+      fee: Number(fee),
+      penalty,
+      net: amount - penalty,
+      commitEnd: Number(config.commitEnd),
+      revealEnd: Number(config.revealEnd),
+      now: tip.timestamp,
+      status: Number(status.status),
+    };
+  } finally {
+    rpc.destroy();
+  }
+}
+export type CheckedOrder = Awaited<ReturnType<typeof lookupOrder>>;
+export function checkRecord(
+  record: PublicOrder,
+  order: CheckedOrder,
+  logs: readonly Log[],
+) {
+  expect(
+    eq(record.token, order.token) &&
+      record.commit.id === order.id &&
+      record.commit.hash === order.hash &&
+      order.depositHash === record.commit.txHash &&
+      record.commit.blockNumber === order.block &&
+      ethers.parseEther(record.commit.depositBnb) === order.amount,
+  );
+  const r = record.reveal,
+    f = record.expiryRefund;
+  if (r) {
+    expect(!f && order.status === 2);
+    const ev = checkedEvent(logs, record.router, "SealedRevealed", order.id);
+    expect(
+      r.refundAsset ===
+        refundAsset(logs, record.router, order, ev.quoteRefunded),
+    );
+    expect(
+      eq(ev.token, order.token) &&
+        eq(ev.stealthRecipient, r.recipient) &&
+        ev.quoteSpent === ethers.parseEther(r.spentBnb) &&
+        ev.tokensBought === ethers.parseEther(r.tokens) &&
+        ev.quoteRefunded === ethers.parseEther(r.refundBnb) &&
+        ev.quoteSpent + ev.quoteRefunded === order.amount,
+    );
+  } else if (f) {
+    expect(order.status === 3);
+    const ev = checkedEvent(
+      logs,
+      record.router,
+      "ExpiredCommitmentRefunded",
+      order.id,
+    );
+    expect(
+      f.refundAsset ===
+        refundAsset(logs, record.router, order, ev.refundedAmount),
+    );
+    expect(
+      eq(ev.token, order.token) &&
+        eq(ev.committer, order.committer) &&
+        ev.refundedAmount === ethers.parseEther(f.refundBnb) &&
+        ev.penaltyAmount === ethers.parseEther(f.feeBnb) &&
+        ev.refundedAmount + ev.penaltyAmount === order.amount,
+    );
+  } else expect(order.status === 1);
+}
+export async function verifyRecord(h: HealthInfo, record: PublicOrder) {
+  expect(record.chainId === h.chainId && eq(record.router, h.addresses.router));
+  const order = await lookupOrder(h, record.commit.txHash, record.commit.id);
+  const hash = record.reveal?.txHash ?? record.expiryRefund?.txHash;
+  const rpc = reader(h);
+  try {
+    const result = hash ? await receipt(rpc, hash) : null;
+    expect(!result || result.blockNumber <= order.checkedBlock);
+    checkRecord(record, order, result?.logs || []);
+    return order.checkedBlock;
+  } finally {
+    rpc.destroy();
+  }
+}
+export function canRefund(order: CheckedOrder, who: string) {
+  return (
+    order.status === 1 &&
+    order.now >= order.revealEnd &&
+    eq(order.committer, who)
+  );
+}
+export async function submitRefund(
+  h: HealthInfo,
+  order: CheckedOrder,
+  signer: ethers.Signer,
+  onSent: (hash: string) => void,
+) {
+  const latest = await lookupOrder(h, order.depositHash, order.id);
+  expect(
+    latest.fee === order.fee &&
+      latest.amount === order.amount &&
+      latest.hash === order.hash &&
+      canRefund(latest, await signer.getAddress()),
+  );
+  expect((await signer.provider?.getNetwork())?.chainId === BigInt(h.chainId));
+  const router = new ethers.Contract(h.addresses.router, abi, signer);
+  await router.refundExpiredCommitment.staticCall(latest.id);
+  const tx = await router.refundExpiredCommitment(latest.id);
+  onSent(tx.hash);
+  const mined = await tx.wait();
+  expect(mined?.status === 1);
+  const ev = checkedEvent(
+    mined.logs,
+    h.addresses.router,
+    "ExpiredCommitmentRefunded",
+    order.id,
+  );
+  expect(
+    eq(ev.committer, latest.committer) &&
+      eq(ev.token, latest.token) &&
+      ev.penaltyAmount + ev.refundedAmount === latest.amount,
+  );
+  return (
+    ethers.formatEther(ev.refundedAmount) +
+    " " +
+    refundAsset(mined.logs, h.addresses.router, latest, ev.refundedAmount)
+  );
+}
+
+export async function refundFailed(h: HealthInfo, hash: string) {
+  const rpc = reader(h);
+  try {
+    return (await rpc.getTransactionReceipt(hash))?.status === 0;
+  } finally {
+    rpc.destroy();
+  }
+}
+
+type ExitOrder = {
+  token: string;
+  stealthOwner: string;
+  payoutRecipient: string;
+  amount: string;
+  minBnbOut: string;
+  relayerFeeBps: number;
+  withdrawRawTokens: boolean;
+  nonce: string;
+  deadline: string;
+};
+export function checkExit(
+  order: ExitOrder,
+  logs: readonly Log[],
+  router: string,
+) {
+  const ev = checkedEvent(logs, router, "StealthExited");
+  expect(
+    eq(ev.token, order.token) &&
+      eq(ev.stealthOwner, order.stealthOwner) &&
+      eq(ev.payoutRecipient, order.payoutRecipient) &&
+      ev.tokenAmount === BigInt(order.amount) &&
+      ev.withdrewRawTokens === order.withdrawRawTokens,
+  );
+  const gross = ev.bnbOut + ev.relayerFee;
+  if (order.withdrawRawTokens) expect(gross === 0n);
+  else
+    expect(
+      gross > 0n &&
+        gross >= BigInt(order.minBnbOut) &&
+        ev.relayerFee === (gross * BigInt(order.relayerFeeBps)) / 10000n,
+    );
+  return {
+    net: ethers.formatEther(
+      order.withdrawRawTokens ? ev.tokenAmount : ev.bnbOut,
+    ),
+    fee: ethers.formatEther(ev.relayerFee),
+  };
+}
+export async function verifyExit(
+  h: HealthInfo,
+  hash: string,
+  order: ExitOrder,
+  signature: string,
+) {
+  const rpc = reader(h);
+  try {
+    const r = await receipt(rpc, hash);
+    const tx = await rpc.getTransaction(hash);
+    const iface = new ethers.Interface([
+      "function stealthExit((address token,address stealthOwner,uint256 amount,uint256 minBnbOut,address payoutRecipient,uint16 relayerFeeBps,uint256 nonce,uint256 deadline,bool withdrawRawTokens) order,bytes signature)",
+    ]);
+    expect(
+      tx?.to &&
+        eq(tx.to, h.addresses.router) &&
+        tx.chainId === BigInt(h.chainId) &&
+        tx.blockHash === r.blockHash &&
+        tx.data === iface.encodeFunctionData("stealthExit", [order, signature]),
+    );
+    return checkExit(order, r.logs, h.addresses.router);
+  } finally {
+    rpc.destroy();
+  }
+}

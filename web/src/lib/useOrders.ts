@@ -35,7 +35,7 @@ export function useOrders(
     wallet,
   ].join("/");
   useEffect(() => {
-    if (!vault || !rpc || !routerAddress || !wallet || !receipts.length) {
+    if (!vault || !rpc || !routerAddress || !wallet) {
       setBook(empty);
       return;
     }
@@ -45,10 +45,7 @@ export function useOrders(
     });
     const router = new ethers.Contract(
       routerAddress,
-      [
-        ...ZEROXFOUR_ROUTER_ABI,
-        "function timeoutPenaltyBps() view returns (uint16)",
-      ],
+      ZEROXFOUR_ROUTER_ABI,
       provider,
     );
     async function read() {

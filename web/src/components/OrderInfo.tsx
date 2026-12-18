@@ -1,3 +1,4 @@
+import { revealCalendar } from "@/lib/terms";
 import { ethers } from "ethers";
 import { fmtCountdown, LocalReceipt, TokenItem } from "@/lib/api";
 import { OrderStatus, refundBreakdown, scheduleTime } from "@/lib/lifecycle";
@@ -68,6 +69,33 @@ export function OrderInfo({
           {waiting ? time(privacy.commitEnd) + " – " : ""}
           {time(privacy.revealEnd)}
         </small>
+        {waiting && now < privacy.commitEnd && (
+          <button
+            className="remind"
+            type="button"
+            onClick={() => {
+              const wall = Math.floor(Date.now() / 1000);
+              if (privacy.revealEnd - wallOffset <= wall) return;
+              const data = revealCalendar(
+                privacy.commitEnd,
+                privacy.revealEnd,
+                wallOffset,
+                wall,
+                crypto.randomUUID(),
+                zh,
+              );
+              const link = document.createElement("a");
+              link.href = URL.createObjectURL(
+                new Blob([data], { type: "text/calendar;charset=utf-8" }),
+              );
+              link.download = "0xfour-reveal.ics";
+              link.click();
+              setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+            }}
+          >
+            {zh ? "保存揭晓提醒 · 仅含时间" : "Save reminder · times only"}
+          </button>
+        )}
       </div>
     );
   }
@@ -99,6 +127,11 @@ export function OrderInfo({
       <KV label={zh ? "退回原钱包" : "Back to deposit wallet"}>
         <Bnb>{ethers.formatEther(refund)}</Bnb>
       </KV>
+      <p>
+        {zh
+          ? "若钱包拒收 BNB，将改退 WBNB。"
+          : "Wallets that reject BNB receive WBNB instead."}
+      </p>
     </>
   );
 }

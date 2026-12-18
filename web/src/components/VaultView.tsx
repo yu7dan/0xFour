@@ -17,7 +17,7 @@ import {
   shortAddr,
 } from "@/lib/api";
 
-import { Coin, Bnb, Copy, KV, Icon, Badge } from "./UI";
+import { Coin, Bnb, Copy, KV, Icon } from "./UI";
 import { ERC20_ABI } from "@/lib/api";
 import { getOrderTasks, StatusMap, orderStatus } from "@/lib/lifecycle";
 import { OrderInfo, orderLabel } from "./OrderInfo";
@@ -28,6 +28,7 @@ interface Props {
   liveNowTs: number;
   wallOffset: number;
   showOrders: boolean;
+  showCreated: () => void;
   onOrders: (open: boolean) => void;
   vault: DeviceVault;
   lock: () => void;
@@ -52,6 +53,7 @@ export function VaultView({
   liveNowTs,
   wallOffset,
   showOrders,
+  showCreated,
   onOrders,
   vault,
   lock,
@@ -75,6 +77,7 @@ export function VaultView({
   const [tab, setTab] = useState(0);
   const section = showOrders ? 1 : tab;
   function setSection(value: number) {
+    if (value === 2) return showCreated();
     if (value !== 1) setTab(value);
     if ((value === 1) !== showOrders) onOrders(value === 1);
   }
@@ -202,11 +205,7 @@ export function VaultView({
         )),
   );
 
-  const list = tokens.filter((a) =>
-    section === 2
-      ? a.creator.toLowerCase() === walletAddr.toLowerCase()
-      : balances[a.address] > 0n,
-  );
+  const list = tokens.filter((a) => balances[a.address] > 0n);
   const positions = stealthPositions.filter((p) => balances[p.id] > 0n);
   return (
     <div className="create">
@@ -232,7 +231,7 @@ export function VaultView({
               </button>
             ))}
           </div>
-          {section === 0 || section === 2 ? (
+          {section === 0 ? (
             <>
               {list.map((a) => (
                 <div key={a.address} className="between section">
@@ -241,11 +240,7 @@ export function VaultView({
                     className="gray"
                     onClick={() => onSelectToken(a.address)}
                   >
-                    {section === 2 ? (
-                      <Badge token={a} zh={zh} />
-                    ) : (
-                      fmtCompactNum(ethers.formatEther(balances[a.address]), 6)
-                    )}{" "}
+                    {fmtCompactNum(ethers.formatEther(balances[a.address]), 6)}{" "}
                     ↗
                   </button>
                 </div>
@@ -266,7 +261,7 @@ export function VaultView({
                     </button>
                   </div>
                 ))}
-              {!list.length && (!positions.length || section === 2) && (
+              {!list.length && !positions.length && (
                 <p>{l("No tokens here yet", "暂无代币")}</p>
               )}
             </>

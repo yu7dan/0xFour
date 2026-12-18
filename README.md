@@ -4,6 +4,8 @@ A sealed-order token launchpad built on [Four.meme OpenFour](https://github.com/
 
 **Local demo by default.** The app uses an isolated Hardhat fork of BSC testnet. Use the local test wallet. Never deposit real funds or import a personal key. The contracts have not been independently audited.
 
+[Watch the 2 min 25 sec walkthrough](https://github.com/yu7dan/0xFour/raw/refs/heads/main/docs/0xFour.mp4) · English and Chinese captions. All screenshots show test balances on local forks.
+
 ![0xFour markets on the local fork](docs/markets.png)
 
 ## Try the lifecycle
@@ -41,9 +43,17 @@ Refresh, disconnect, account switching and 15 minutes of inactivity lock the vau
 
 Open **Portfolio → Encrypted backup**. Save the encrypted JSON and keep the password separately. On a fresh browser, reconnect the same wallet to the same deployment, create or unlock the local vault, choose **Restore from file**, decrypt and review. A different browser identity is preserved unless you explicitly select replacement. New ZK receipts include their original secret and Merkle path so they can generate a fresh proof even when the browser identity changes. Older receipts may need the original identity and list. Back it up before replacing it. Losing the password prevents backup recovery. Restarting the demo creates a different deployment.
 
+## Follow a launch or recover a deposit
+
+Use **Portfolio → My launches** with the creator wallet to view each project's deadlines, orders and migration details. The default local windows are 10 minutes for orders and 5 minutes to reveal. On testnet the defaults are 24 hours and 2 hours. Custom windows accept whole seconds, minutes, hours or days up to 365 days each.
+
+During ordering, enter a budget and set a minimum quantity. The browser estimates an upper bound locally before fees. Fills execute in reveal order. Save the encrypted backup and optionally download a calendar reminder. Changing the fork clock can invalidate the reminder.
+
+If you lose the local receipt, open **Portfolio → Find an order** and enter the deposit transaction hash. An expired pending deposit can be returned to the original wallet without opening the vault. This cannot recover a reveal secret or a lost signing key. The timeout fee can change before execution. Wallets that reject native change or refunds receive WBNB in the new router. See the [internal review](docs/PROTOCOL_REVIEW.md).
+
 ## Verify a reveal
 
-Open the project’s **Privacy** tab and choose an on-chain order. Its public JSON contains the deposit and any matching reveal or expiry refund. It cannot restore a wallet. The encrypted backup is separate.
+Open the project’s **Privacy** tab and choose an on-chain order. Choose **Verify on-chain** to compare the record with the configured RPC. Its public JSON contains the deposit and any matching reveal or expiry refund. It cannot restore a wallet. The encrypted backup is separate.
 
 If a relay reply is lost, the app checks the router before showing success or offering wallet submission. Check transaction activity before retrying. A late transaction can still cost gas. Direct submission requires a wallet and gas. See the [tested recovery flow](docs/本地体验.md#zk-白名单恢复与中继中断).
 
@@ -54,6 +64,8 @@ node scripts/check-local.cjs --fresh   # immediately after launch, omit --fresh 
 node scripts/check-deployment.cjs local
 node scripts/check-backend.cjs
 node scripts/check-orders.cjs
+node scripts/check-product.cjs
+node scripts/check-records.cjs   # read-only, requires the running local demo
 node scripts/check-backup.cjs
 node scripts/check-wallet.cjs
 npm --prefix web run typecheck

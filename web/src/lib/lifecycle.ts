@@ -1,20 +1,31 @@
 import type { LocalReceipt, TokenItem } from "./api";
 
 export type Route =
-  "markets" | "token" | "launch" | "vault" | "orders" | "invalid";
+  | "markets"
+  | "token"
+  | "launch"
+  | "vault"
+  | "orders"
+  | "lookup"
+  | "creator"
+  | "invalid";
 export function parseRoute(hash: string): { view: Route; address: string } {
   const token = /^#\/token\/(0x[\da-f]{40})$/i.exec(hash);
   if (token) return { view: "token", address: token[1].toLowerCase() };
   const view =
-    hash === "#/portfolio/orders"
-      ? "orders"
-      : hash === "#/portfolio"
-        ? "vault"
-        : hash === "#/create"
-          ? "launch"
-          : !hash || hash === "#" || hash === "#/markets"
-            ? "markets"
-            : "invalid";
+    hash === "#/portfolio/lookup"
+      ? "lookup"
+      : hash === "#/portfolio/launches"
+        ? "creator"
+        : hash === "#/portfolio/orders"
+          ? "orders"
+          : hash === "#/portfolio"
+            ? "vault"
+            : hash === "#/create"
+              ? "launch"
+              : !hash || hash === "#" || hash === "#/markets"
+                ? "markets"
+                : "invalid";
   return { view, address: "" };
 }
 export function projectLink(address: string) {

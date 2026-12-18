@@ -97,6 +97,7 @@ const CUSTOM_DATA_ABI = [
 
 const ROUTER_ABI = [
   "event SealedCommitted(address indexed token, bytes32 indexed commitId, bytes32 commitHash, uint256 bucketAmount)",
+  "event RefundWrapped(address indexed token,bytes32 indexed commitId,address indexed recipient,address wrappedNative,uint256 amount,bool isPenalty)",
   "event SealedRevealed(address indexed token, bytes32 indexed commitId, address indexed stealthRecipient, uint256 quoteSpent, uint256 tokensBought, uint256 quoteRefunded)",
   "event ExpiredCommitmentRefunded(address indexed token, bytes32 indexed commitId, address indexed committer, uint256 refundedAmount, uint256 penaltyAmount)",
   "event StealthAnnouncement(address indexed token, address indexed stealthRecipient, bytes ephemeralPubKey, bytes1 indexed viewTag, uint256 tokenAmount)",
@@ -417,8 +418,12 @@ app.post("/api/create-sign", async (c) => {
     const maxPerParticipant = body.maxPerParticipant
       ? ethers.parseUnits(String(body.maxPerParticipant), 18)
       : sealedSupplyCap;
-    const commitDuration = BigInt(body.commitDuration || 300);
-    const revealDuration = BigInt(body.revealDuration || 300);
+    const windows = [body.commitDuration ?? 300, body.revealDuration ?? 300];
+    if (!windows.every(v => (typeof v === "number" || typeof v === "string") &&
+      /^\d+$/.test(String(v)) && Number(v) >= 1 && Number(v) <= 31536000)) {
+      return c.json({ error: "Each window must be an integer from 1 to 31536000 seconds" }, 400);
+    }
+    const [commitDuration, revealDuration] = windows.map(v => BigInt(v));
     const buyFeeBps = Number(body.buyFeeBps || 0);
     const sellFeeBps = Number(body.sellFeeBps || 0);
     const feeRecipient =
@@ -465,8 +470,8 @@ app.post("/api/create-sign", async (c) => {
     if (buyFeeBps < 0 || buyFeeBps > 1000 || sellFeeBps < 0 || sellFeeBps > 1000) {
       return c.json({ error: "buyFeeBps and sellFeeBps must be <= 1000 (10%)" }, 400);
     }
-    if (commitDuration <= 0n || revealDuration <= 0n) {
-      return c.json({ error: "commitDuration and revealDuration must be > 0 seconds" }, 400);
+    if (quoteAsset !== ethers.getAddress(m.addresses.wrappedNative)) {
+      return c.json({ error: "Sealed orders require the native BNB market" }, 400);
     }
     if (maxPerParticipant < minPurchase || maxPerParticipant > sealedSupplyCap) {
       return c.json({ error: "maxPerParticipant must be between minPurchase and sealedSupplyCap" }, 400);
@@ -786,12 +791,16 @@ async function hydrateToken(
   const curve = new ethers.Contract(args.curveModule, CURVE_ABI, provider);
   const router = new ethers.Contract(m.addresses.router, ROUTER_ABI, provider);
 
-  const [vaultPhase, remainingForSale, totalRaised, curveParams, endPrice] = await Promise.all([
+  const trade = new ethers.Contract(args.tradeModule, [
+    "function config() view returns (uint256 maxBuyAmount,uint256 maxSellAmount,uint16 buyFeeBps,uint16 sellFeeBps,address feeRecipient)",
+  ], provider);
+  const [vaultPhase, remainingForSale, totalRaised, curveParams, endPrice, tradeParams] = await Promise.all([
     vault.phase(at),
     vault.remainingForSale(at),
     vault.totalRaised(at),
     curve.params(at),
     curve.endPrice(at),
+    trade.config(at),
   ]);
 
   const lastPrice = await curve.getLastPrice(tokenAddr, remainingForSale, totalRaised, at);
@@ -918,6 +927,10 @@ async function hydrateToken(
     initialPrice: ethers.formatUnits(args.initialPrice, 18),
     lastPrice: ethers.formatUnits(lastPrice, 18),
     endPrice: endPrice ? ethers.formatUnits(endPrice, 18) : "0",
+    minPurchase: ethers.formatEther(curveParams.minPurchase),
+    maxBuyAmount: ethers.formatEther(tradeParams.maxBuyAmount),
+    buyFeeBps: Number(tradeParams.buyFeeBps),
+    sellFeeBps: Number(tradeParams.sellFeeBps),
     sealedSupplyCap: curveParams ? ethers.formatUnits(curveParams.sealedSupplyCap, 18) : "0",
     vaultPhase: Number(vaultPhase),
     vault: args.vault,
@@ -997,13 +1010,14 @@ app.get("/api/tokens/:address", async (c) => {
     const createLogs = created.filter((log: any) => log.args.token === tokenAddr);
     if (!createLogs.length) return c.json({ error: "Token not found on this OpenFourCore" }, 404);
 
-    const [tradeLogs, commitLogs, revealLogs, refundLogs, stealthLogs, exitLogs] = await Promise.all([
+    const [tradeLogs, commitLogs, revealLogs, refundLogs, stealthLogs, exitLogs, wrappedLogs] = await Promise.all([
       chain.logs(core, core.filters.TradeExecuted(tokenAddr), createLogs[0].blockNumber),
       chain.logs(router, router.filters.SealedCommitted(tokenAddr), createLogs[0].blockNumber),
       chain.logs(router, router.filters.SealedRevealed(tokenAddr), createLogs[0].blockNumber),
       chain.logs(router, router.filters.ExpiredCommitmentRefunded(tokenAddr), createLogs[0].blockNumber),
       chain.logs(router, router.filters.StealthAnnouncement(tokenAddr), createLogs[0].blockNumber),
       chain.logs(router, router.filters.StealthExited(tokenAddr), createLogs[0].blockNumber),
+      chain.logs(router, router.filters.RefundWrapped(tokenAddr), createLogs[0].blockNumber),
     ]);
 
     const {candles,swaps, ...tokenInfo} = await hydrateToken(provider, m, createLogs[0], chain, tradeLogs);
@@ -1025,12 +1039,17 @@ app.get("/api/tokens/:address", async (c) => {
       logIndex: l.index,
     }));
 
+    const wrappedChanges = new Set(wrappedLogs.filter((l: any) => !l.args.isPenalty &&
+      l.args.wrappedNative.toLowerCase() === m.addresses.wrappedNative.toLowerCase())
+      .map((l: any) => l.transactionHash + l.args.commitId));
+    const refundAsset = (l: any) => wrappedChanges.has(l.transactionHash + l.args.commitId) ? "WBNB" : "BNB";
     const reveals = revealLogs.map((l: any) => ({
       id: `${l.transactionHash}-${l.index}`,
       commitId: l.args.commitId,
       stealthRecipient: l.args.stealthRecipient,
       quoteSpent: ethers.formatEther(l.args.quoteSpent),
       tokensBought: ethers.formatUnits(l.args.tokensBought, 18),
+      refundAsset: refundAsset(l),
       quoteRefunded: ethers.formatEther(l.args.quoteRefunded),
       txHash: l.transactionHash,
       blockNumber: l.blockNumber,
@@ -1041,6 +1060,7 @@ app.get("/api/tokens/:address", async (c) => {
       id: `${l.transactionHash}-${l.index}`,
       commitId: l.args.commitId,
       committer: l.args.committer,
+      refundAsset: refundAsset(l),
       refundedAmount: ethers.formatEther(l.args.refundedAmount),
       penaltyAmount: ethers.formatEther(l.args.penaltyAmount),
       txHash: l.transactionHash,
@@ -1101,7 +1121,7 @@ app.get("/api/tokens/:address", async (c) => {
         id: x.id,
         kind: "refund" as const,
         actor: x.committer,
-        amountPrimary: `${Number(x.refundedAmount).toFixed(4)} BNB`,
+        amountPrimary: `${Number(x.refundedAmount).toFixed(4)} ${x.refundAsset}`,
         amountSecondary: `-${Number(x.penaltyAmount).toFixed(4)} fee`,
         txHash: x.txHash,
         blockNumber: x.blockNumber,

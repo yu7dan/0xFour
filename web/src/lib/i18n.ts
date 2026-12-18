@@ -22,7 +22,7 @@ export const DICT = {
 
     // Markets Discovery
     marketsTitle: "Privacy-First Fair Launches",
-    marketsSubtitle: "Zero-block sniping blocked natively on OpenFour · Uniform fair-floor entry · Gasless EIP-712 Stealth Exit",
+    marketsSubtitle: "Sealed orders on OpenFour · Sequential fills · Relayed exits",
     launchCta: "Launch Token",
     statRaised: "Total Raised",
     statLaunches: "Live Launches",
@@ -59,7 +59,7 @@ export const DICT = {
     tabVerify: "Verify Proof & Contracts",
     noActivity: "No on-chain activity yet.",
     curveTitle: "Hybrid Fair-to-Bonding Curve",
-    curveSubtitle: "Uniform fair floor prevents reveal gas wars, then smoothly rises to PancakeSwap V2 graduation",
+    curveSubtitle: "The price rises after the fixed tranche sells out.",
     sealedZoneLabel: "Sealed Uniform Floor",
     openZoneLabel: "OpenFour Bonding Curve",
 
@@ -77,12 +77,12 @@ export const DICT = {
     myCommitsTitle: "Your Saved Commitments",
     statusPending: "Pending Reveal",
     statusRevealed: "Revealed",
-    statusExpired: "Expired · 98% Refundable",
+    statusExpired: "Expired · Refund available",
     statusRefunded: "Refunded",
 
     // Trade Rail — Phase 1 Reveal
-    revealTitle: "Reveal & Uniform Fair Settlement",
-    revealHint: "Reveal your saved commitment at the uniform fair price. Unused BNB returns automatically.",
+    revealTitle: "Reveal and buy",
+    revealHint: "Orders fill in reveal order. Unused funds return to the payer.",
     relayerRevealLabel: "Gasless Relayer Broadcast",
     relayerRevealDesc: "Hides your gas wallet on-chain during Reveal",
     zkPassStatusOk: "Your local identity is on the allowlist. The deposit wallet is public.",
@@ -93,8 +93,8 @@ export const DICT = {
 
     // Expired Refund
     expiredTitle: "Expired Unrevealed Commitment",
-    expiredDesc: "Reveal window closed. Reclaim 98% of your escrowed BNB (2% anti-griefing fee to treasury).",
-    claimRefundBtn: "Claim 98% BNB Refund",
+    expiredDesc: "An expired deposit returns to the original wallet after the current late fee.",
+    claimRefundBtn: "Request refund",
 
     // Trade Rail — Phase 2 Open Curve & Phase 3 Graduated
     buyTab: "Buy",
@@ -107,7 +107,7 @@ export const DICT = {
     slippageLabel: "Slippage Tolerance",
     balanceLabel: "Balance",
     stealthBuyLabel: "Deliver to Stealth Vault",
-    stealthBuyDesc: "Unlinked one-time key · Sell gaslessly via EIP-712",
+    stealthBuyDesc: "One-time key · Sell via EIP-712",
     buyBtn: "Buy with Native BNB",
     sellBtn: "Sell for Native BNB",
     pcsSwapNotice: "Graduated to PancakeSwap V2. LP permanently burned to 0xdead.",
@@ -128,7 +128,7 @@ export const DICT = {
     verifyGuaranteesTitle: "On-Chain Privacy Guarantees",
     verifyGuarantee1: "Block-0 plaintext buys rejected at OpenFourCore TradeModule",
     verifyGuarantee2: "Standardized BNB buckets mask true bid size during Commit",
-    verifyGuarantee3: "Uniform fair price eliminates Reveal priority-gas wars",
+    verifyGuarantee3: "Only the initial tranche has a fixed price.",
     verifyGuarantee4: "EIP-712 Stealth Vault enables 0-BNB gasless exit on Curve & PCS V2",
     exportViewingKeyBtn: "Export Viewing Key JSON",
     contractsTitle: "Verified Contract Topology",
@@ -156,7 +156,7 @@ export const DICT = {
     secPrivacy: "3. Privacy Windows & Optional ZK Allowlist",
     commitDuration: "Sealed Commit Window (sec)",
     revealDuration: "ZK Reveal Window (sec)",
-    zkGateToggle: "Enable Groth16 ZK Anonymous Allowlist",
+    zkGateToggle: "Enable Groth16 membership proof",
     zkGateDesc: "A proof verifies eligibility without publishing your identity secret. The deposit address is public.",
     zkAllowlistLabel: "Poseidon Identity Commitments (one per line or comma-separated)",
     insertMyCommitmentBtn: "Insert My ZK Commitment",
@@ -176,7 +176,7 @@ export const DICT = {
     vaultTitle: "My Privacy Vault",
     vaultSubtitle: "Stored strictly in your browser. Your ZK Identity Secret & Stealth Keys never leave this device.",
     zkPassTitle: "Groth16 ZK Identity Pass",
-    zkPassDesc: "Share ONLY your public Poseidon Identity Commitment with allowlists. When proving, your browser generates a Groth16 proof locally without putting your Main Wallet on-chain.",
+    zkPassDesc: "Share only your public identity commitment. The browser proves membership locally. The deposit wallet remains public.",
     zkCommitmentLabel: "Public Poseidon Identity Commitment",
     deriveFromWalletBtn: "Derive from Connected Wallet (Off-Chain Sig)",
     generateFreshPassBtn: "Generate Fresh Random ZK Pass",
@@ -198,7 +198,7 @@ export const DICT = {
     toastDeployed: "Token deployed on OpenFourCore!",
     toastCommitted: "Sealed commitment escrowed! Local receipt saved.",
     toastRevealed: "Reveal settled! Tokens credited to Stealth Vault.",
-    toastRefunded: "Expired commitment refunded (98% native BNB).",
+    toastRefunded: "Refund confirmed. See the public record for the asset and amount.",
     toastBought: "Purchase settled on-chain!",
     toastSold: "Sell settled for native BNB!",
     toastStealthSold: "Gasless EIP-712 Stealth Exit settled! Native BNB delivered.",
@@ -231,7 +231,7 @@ export const DICT = {
 
     // Markets Discovery
     marketsTitle: "隐私优先公平发射平台",
-    marketsSubtitle: "基于 OpenFour 原生封锁 0 区块明文抢跑 · 统一公平底价结算 · EIP-712 零 Gas 隐身退出",
+    marketsSubtitle: "OpenFour 密封认购 · 按揭晓顺序成交 · 支持中继退出",
     launchCta: "发射代币",
     statRaised: "累计募集",
     statLaunches: "链上项目",
@@ -268,7 +268,7 @@ export const DICT = {
     tabVerify: "验证证明与合约",
     noActivity: "暂无链上记录。",
     curveTitle: "混合平价 → 联合曲线",
-    curveSubtitle: "盲拍阶段统一公平底价消除 Gas 抢跑战，随后平滑过渡至上升曲线并自动毕业至 PancakeSwap V2",
+    curveSubtitle: "固定额度用完后，价格沿曲线上升。",
     sealedZoneLabel: "盲拍统一底价区",
     openZoneLabel: "OpenFour 联合曲线",
 
@@ -286,12 +286,12 @@ export const DICT = {
     myCommitsTitle: "本地已保存的盲拍凭证",
     statusPending: "待揭示",
     statusRevealed: "已揭示成交",
-    statusExpired: "已过期 · 可退 98%",
+    statusExpired: "已过期 · 可退款",
     statusRefunded: "已退款",
 
     // Trade Rail — Phase 1 Reveal
-    revealTitle: "揭示与统一公平底价结算",
-    revealHint: "按统一底价揭示你的盲拍凭证，多余 BNB 原路退回。",
+    revealTitle: "揭晓并买入",
+    revealHint: "订单按揭晓顺序成交，多余资金退回付款人。",
     relayerRevealLabel: "中继器代付 Gas 广播",
     relayerRevealDesc: "揭示时不暴露你的 Gas 钱包地址",
     zkPassStatusOk: "本地身份在白名单内。用于支付押金的钱包地址公开可见。",
@@ -302,8 +302,8 @@ export const DICT = {
 
     // Expired Refund
     expiredTitle: "过期未揭示承诺",
-    expiredDesc: "揭示窗口已结束，可随时领回 98% 托管 BNB（2% 防恶意占坑费归协议金库）。",
-    claimRefundBtn: "领回 98% BNB 退款",
+    expiredDesc: "认购逾期后，押金按当前费率扣费并退回原钱包。",
+    claimRefundBtn: "申请退款",
 
     // Trade Rail — Phase 2 Open Curve & Phase 3 Graduated
     buyTab: "买入",
@@ -316,7 +316,7 @@ export const DICT = {
     slippageLabel: "滑点保护",
     balanceLabel: "可用余额",
     stealthBuyLabel: "存入隐身金库",
-    stealthBuyDesc: "一次性无关联地址 · 支持 EIP-712 零 Gas 卖出",
+    stealthBuyDesc: "一次性密钥 · 支持 EIP-712 中继卖出",
     buyBtn: "使用原生 BNB 买入",
     sellBtn: "卖出换取原生 BNB",
     pcsSwapNotice: "已自动毕业至 PancakeSwap V2，LP 已永久打入 0xdead 销毁。",
@@ -337,7 +337,7 @@ export const DICT = {
     verifyGuaranteesTitle: "链上可验证隐私保障",
     verifyGuarantee1: "OpenFourCore TradeModule 原生拦截第 0 区块明文抢跑",
     verifyGuarantee2: "标准化 BNB 存款档位掩盖盲拍真实出价规模",
-    verifyGuarantee3: "统一公平底价彻底消除揭示期 Gas 竞价战",
+    verifyGuarantee3: "仅初始额度按固定价格成交。",
     verifyGuarantee4: "EIP-712 隐身金库支持联合曲线与 PCS V2 零 Gas 退出",
     exportViewingKeyBtn: "导出 Viewing Key 审计凭证",
     contractsTitle: "已部署合约拓扑",
@@ -365,7 +365,7 @@ export const DICT = {
     secPrivacy: "3. 隐私时间窗口与可选 ZK 白名单",
     commitDuration: "盲拍承诺窗口（秒）",
     revealDuration: "ZK 揭示窗口（秒）",
-    zkGateToggle: "开启 Groth16 ZK 匿名白名单",
+    zkGateToggle: "启用 Groth16 白名单证明",
     zkGateDesc: "零知识证明可验证参与资格。身份密钥留在本地，支付押金的地址公开可见。",
     zkAllowlistLabel: "Poseidon 身份承诺列表（每行或逗号分隔）",
     insertMyCommitmentBtn: "插入我的 ZK 承诺",
@@ -385,7 +385,7 @@ export const DICT = {
     vaultTitle: "我的隐私金库",
     vaultSubtitle: "仅保存在本地浏览器，你的 ZK 身份密钥与隐身私钥永不上传服务器。",
     zkPassTitle: "Groth16 ZK 身份通行证",
-    zkPassDesc: "仅向白名单公开你的 Poseidon 身份承诺；揭示时在本地生成 Groth16 证明，主钱包无需发送任何链上交易。",
+    zkPassDesc: "仅分享公开身份承诺，在本地生成成员资格证明。付款钱包仍然公开。",
     zkCommitmentLabel: "公开 Poseidon 身份承诺",
     deriveFromWalletBtn: "从当前钱包离线签名派生",
     generateFreshPassBtn: "随机生成新 ZK 通行证",
@@ -407,7 +407,7 @@ export const DICT = {
     toastDeployed: "代币已成功部署到 OpenFourCore！",
     toastCommitted: "盲拍承诺已上链托管！本地凭证已保存。",
     toastRevealed: "揭示成交！代币已入账隐身金库。",
-    toastRefunded: "已领回 98% 原生 BNB 退款。",
+    toastRefunded: "退款已确认，可在公开记录查看币种和金额。",
     toastBought: "买入交易已链上确认！",
     toastSold: "卖出已成交，原生 BNB 已到账！",
     toastStealthSold: "EIP-712 零 Gas 隐身卖出成功！原生 BNB 已到账。",

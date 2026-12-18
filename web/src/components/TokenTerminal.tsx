@@ -1,4 +1,6 @@
 "use client";
+import { verifyExit } from "@/lib/orderCheck";
+import { sealedTerms } from "@/lib/terms";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { explorerLink } from "@/lib/network";
 import { ethers } from "ethers";
@@ -124,10 +126,18 @@ export function TokenTerminal({
   // Commit state
 
   const [actualSpend, setActualSpend] = useState<string>("");
-  const bucket =
-    STANDARD_BUCKETS.find((v) => Number(v) >= Number(actualSpend)) || "";
-  const [minTokens, setMin] = useState("1");
+  const [minTokens, setMin] = useState("");
+  const terms = sealedTerms(actualSpend, minTokens, STANDARD_BUCKETS, tk);
+  const { bucket } = terms;
   const [minExit, setExit] = useState("");
+  const [exitReview, setExitReview] = useState<{
+    id: string;
+    amount: bigint;
+    raw: boolean;
+    recipient: string;
+    minimum: bigint;
+  }>();
+
   const [exitReceipt, setExitReceipt] = useState<{
     owner: string;
     token: string;
@@ -170,6 +180,7 @@ export function TokenTerminal({
 
   const balanceRequest = React.useRef(0);
   useEffect(() => {
+    setExitReview(undefined);
     setPayoutAddr(walletAddr);
     setExit("");
     setExitReceipt(null);
@@ -382,7 +393,7 @@ export function TokenTerminal({
   );
 
   async function handleCommit() {
-    if (!health || !vault) return;
+    if (!health || !vault || !canOrder) return;
     setBusy(true);
     try {
       const signer = await getSigner();
@@ -394,6 +405,20 @@ export function TokenTerminal({
       );
       const bucketWei = ethers.parseEther(bucket);
       const spendWei = ethers.parseEther(actualSpend);
+      const [fee, tierAllowed] = await Promise.all([
+        router.timeoutPenaltyBps(),
+        router.allowedBuckets(bucketWei),
+      ]);
+      if (fee !== penaltyBps || !tierAllowed) {
+        await onRefresh();
+        return notify(
+          l(
+            "The late fee or deposit tiers changed. Review the order again.",
+            "逾期费率或押金档位已变动，请重新核对订单。",
+          ),
+          "err",
+        );
+      }
       if (spendWei <= 0n || spendWei > bucketWei) {
         throw new Error(
           lang === "zh"
@@ -475,6 +500,8 @@ export function TokenTerminal({
       const commitId = parsed?.args?.commitId;
       if (!commitId) throw Error("Missing receipt event");
       await vault.saveReceipt({ ...draft, commitId });
+      setActualSpend("");
+      setMin("");
 
       await onRefresh();
       await loadBalances();
@@ -811,24 +838,74 @@ export function TokenTerminal({
     }
   }
 
-  async function handleGaslessStealthExit(
-    pos: StealthPosition,
-    withdrawRawTokens: boolean,
-  ) {
-    if (!health) return;
-    const bal = stealthBals[pos.id] || 0n;
+  function reviewExit(pos: StealthPosition, raw: boolean) {
+    if (!health || !vault || busy) return;
+    try {
+      const recipient = ethers.getAddress(payoutAddr.trim());
+      if (
+        [
+          ethers.ZeroAddress,
+          tk.address,
+          health.addresses.router,
+          pos.stealthAddress,
+        ].some((a) => a.toLowerCase() === recipient.toLowerCase())
+      )
+        throw Error("Invalid recipient");
+      const minimum = raw ? 0n : ethers.parseEther(minExit);
+      if (!raw && minimum <= 0n) throw Error("Invalid minimum");
+      setExitReview({
+        id: pos.id,
+        amount: stealthBals[pos.id],
+        raw,
+        recipient,
+        minimum,
+      });
+    } catch {
+      notify(
+        l(
+          "Check the receiving wallet and minimum amount.",
+          "请检查收款钱包和最低接收量。",
+        ),
+        "err",
+      );
+    }
+  }
+  async function handleGaslessStealthExit() {
+    if (!health || !vault || !exitReview || busy) return;
+    const pos = tokenStealthPositions.find((p) => p.id === exitReview.id);
+    if (!pos) return;
+    const {
+      amount: bal,
+      raw: withdrawRawTokens,
+      recipient: targetPayout,
+      minimum,
+    } = exitReview;
     if (bal <= 0n) return;
     setBusy(true);
+    setExitReview(undefined);
+    const provider = new ethers.JsonRpcProvider(health.rpcUrl, health.chainId, {
+      cacheTimeout: -1,
+    });
+    let signed = false;
     try {
-      const targetPayout = ethers.getAddress(payoutAddr.trim());
-      const provider = new ethers.JsonRpcProvider(health.rpcUrl, undefined, {
-        cacheTimeout: -1,
-      });
       const router = new ethers.Contract(
         health.addresses.router,
         ZEROXFOUR_ROUTER_ABI,
         provider,
       );
+      if (
+        (await router.stealthBalances(pos.tokenAddress, pos.stealthAddress)) !==
+        bal
+      ) {
+        await loadBalances();
+        return notify(
+          l(
+            "Balance changed. Review your position again.",
+            "余额变动，请重新核对持仓。",
+          ),
+          "err",
+        );
+      }
       const nonce = BigInt(await router.stealthNonces(pos.stealthAddress));
       const latest = await provider.getBlock("latest");
       const deadline = BigInt(
@@ -839,9 +916,7 @@ export function TokenTerminal({
         token: pos.tokenAddress,
         stealthOwner: pos.stealthAddress,
         amount: bal.toString(),
-        minBnbOut: withdrawRawTokens
-          ? "0"
-          : ethers.parseEther(minExit).toString(),
+        minBnbOut: minimum.toString(),
         payoutRecipient: targetPayout,
         relayerFeeBps: withdrawRawTokens ? 0 : 50,
         nonce: nonce.toString(),
@@ -858,19 +933,18 @@ export function TokenTerminal({
       });
 
       vault.assertOpen();
-      const res = await apiPost<{
-        ok: boolean;
-        bnbOut: string;
-        relayerFee: string;
-        txHash: string;
-      }>("/api/relay/stealth-exit", { order, signature });
+      signed = true;
+      const res = await apiPost<{ txHash: string }>("/api/relay/stealth-exit", {
+        order,
+        signature,
+      });
+      const settled = await verifyExit(health, res.txHash, order, signature);
       setExitReceipt({
         owner: walletAddr,
         token: tk.address,
         recipient: targetPayout,
         txHash: res.txHash,
-        net: withdrawRawTokens ? ethers.formatEther(bal) : res.bnbOut,
-        fee: res.relayerFee,
+        ...settled,
         raw: withdrawRawTokens,
       });
       setExit("");
@@ -880,14 +954,24 @@ export function TokenTerminal({
       notify(
         withdrawRawTokens
           ? `${t.toastStealthWithdrew} (${shortAddr(targetPayout)})`
-          : `${t.toastStealthSold} (+${Number(res.bnbOut).toFixed(5)} BNB → ${shortAddr(targetPayout)})`,
+          : `${t.toastStealthSold} (+${Number(settled.net).toFixed(5)} BNB → ${shortAddr(targetPayout)})`,
         "ok",
       );
       await onRefresh();
       await loadBalances();
     } catch (err: any) {
-      notify(friendlyError(err, lang === "zh"), "err");
+      if (signed) {
+        notify(
+          l(
+            "Exit unverified. Check activity before signing again.",
+            "暂未核实退出结果，请先检查交易记录，避免重复签名。",
+          ),
+          "err",
+        );
+        await Promise.allSettled([onRefresh(), loadBalances()]);
+      } else notify(friendlyError(err, lang === "zh"), "err");
     } finally {
+      provider.destroy();
       setBusy(false);
     }
   }
@@ -1036,10 +1120,10 @@ export function TokenTerminal({
     (sealed || (phase === 2 && !selling && stealthOn));
   const canOrder =
     valid &&
-    !!bucket &&
+    phase === 0 &&
+    penaltyBps !== undefined &&
+    terms.valid &&
     zkEligible &&
-    Number(minTokens) > 0 &&
-    (!p || Number(minTokens) <= +p.maxPerParticipant) &&
     Math.max(liveNowTs, blockTs) < (p?.commitEnd ?? 0);
   const show = () =>
     document.getElementById("action")?.scrollIntoView({ behavior: "smooth" });
@@ -1061,6 +1145,12 @@ export function TokenTerminal({
       </KV>
       <KV label={l("Budget", "预算")}>
         <Bnb>{actualSpend}</Bnb>
+      </KV>
+      <KV label={l("Creator buy fee", "项目买入费")}>
+        {tk.buyFeeBps === undefined ? "—" : tk.buyFeeBps / 100 + "%"}
+      </KV>
+      <KV label={l("Current late fee", "当前逾期费率")}>
+        {penaltyBps === undefined ? "—" : Number(penaltyBps) / 100 + "%"}
       </KV>
       <KV label={l("Minimum tokens", "最少获得")}>
         {minTokens} {tk.symbol}
@@ -1207,15 +1297,69 @@ export function TokenTerminal({
               <input
                 type="number"
                 min="0"
+                placeholder={l("Enter a limit", "输入最低接收数量")}
                 value={minTokens}
                 onChange={(e) => setMin(e.target.value)}
               />
             </label>
           </div>
           {valid && bucket ? (
-            <KV label={l("Unused at full spend", "足额成交剩余")}>
-              <Bnb>{+(+bucket - +a).toFixed(8)}</Bnb>
-            </KV>
+            <div className="sealed-terms">
+              <KV label={l("Upper bound before fees", "费前理论上限")}>
+                {fmtCompactNum(ethers.formatEther(terms.ceiling), 6)}{" "}
+                {tk.symbol}
+              </KV>
+              {!terms.tooSmall && (
+                <div className="quick">
+                  {[90, 95, 99].map((n) => (
+                    <button
+                      key={n}
+                      onClick={() =>
+                        setMin(
+                          ethers.formatEther(
+                            (terms.ceiling * BigInt(n)) / 100n,
+                          ),
+                        )
+                      }
+                    >
+                      {n}%
+                    </button>
+                  ))}
+                </div>
+              )}
+              <KV label={l("Unused at full spend", "足额成交剩余")}>
+                <Bnb>{terms.change}</Bnb>
+              </KV>
+              {terms.tooSmall ? (
+                <p className="error">
+                  {l(
+                    "Budget below the project minimum",
+                    "预算低于项目最低购买要求",
+                  )}{" "}
+                  · {tk.minPurchase} {tk.symbol}
+                </p>
+              ) : terms.tooHigh ? (
+                <p className="error">
+                  {l(
+                    "Minimum exceeds the upper bound.",
+                    "最低接收量超过理论上限。",
+                  )}
+                </p>
+              ) : terms.low ? (
+                <p className="notice">
+                  {l(
+                    "This limit accepts less than half of the upper bound.",
+                    "该设置允许以低于理论上限一半的数量成交。",
+                  )}
+                </p>
+              ) : null}
+              <p>
+                {l(
+                  "Calculated locally at the starting price. Earlier fills, fees and your cumulative cap can reduce output. An unmet minimum prevents reveal.",
+                  "按起始价在本机估算。先成交的订单、费用和累计限额会影响数量。未达到最低接收量时无法揭晓。",
+                )}
+              </p>
+            </div>
           ) : valid ? (
             <p className="error">
               {l("Maximum deposit 2 BNB", "押金档位最高 2 BNB")}
@@ -1279,7 +1423,9 @@ export function TokenTerminal({
             : needsVault
               ? l("Open vault", "打开保险库")
               : sealed
-                ? l("Review order", "核对认购")
+                ? penaltyBps === undefined
+                  ? l("Checking late fee…", "正在核对逾期费率…")
+                  : l("Review order", "核对认购")
                 : l("Review swap", "核对交易")}
       </button>
       <div className="hint">
@@ -1711,11 +1857,7 @@ export function TokenTerminal({
                       {p?.zkEnabled ? <Copy value={p.zkMerkleRoot} /> : "—"}
                     </KV>
                     {health && (
-                      <PublicRecord
-                        detail={detail}
-                        chainId={health.chainId}
-                        zh={zh}
-                      />
+                      <PublicRecord detail={detail} health={health} zh={zh} />
                     )}
                     {health?.chainId === 31337 && phase === 0 && (
                       <button onClick={handleTestSniper}>
@@ -1882,7 +2024,7 @@ export function TokenTerminal({
                   {railTab !== "stealth" ? (
                     form
                   ) : (
-                    <div className="section">
+                    <div className="section exit-fields">
                       <label>
                         {l("Recipient", "收款地址")}
                         <input
@@ -1916,17 +2058,13 @@ export function TokenTerminal({
                             <button
                               className="gray"
                               disabled={busy || !(+minExit > 0)}
-                              onClick={() =>
-                                handleGaslessStealthExit(pos, false)
-                              }
+                              onClick={() => reviewExit(pos, false)}
                             >
                               {l("Sell all", "全部卖出")}
                             </button>
                             <button
                               disabled={busy}
-                              onClick={() =>
-                                handleGaslessStealthExit(pos, true)
-                              }
+                              onClick={() => reviewExit(pos, true)}
                             >
                               {l("Withdraw tokens", "提取代币")}
                             </button>
@@ -1983,6 +2121,52 @@ export function TokenTerminal({
           </div>,
           mobile,
         )}
+      {exitReview && vault && (
+        <Dialog
+          title={
+            exitReview.raw
+              ? l("Review withdrawal", "核对提取")
+              : l("Review full sale", "核对全部卖出")
+          }
+          close={() => setExitReview(undefined)}
+        >
+          <KV label={l("Amount", "数量")}>
+            {ethers.formatEther(exitReview.amount)} {tk.symbol}
+          </KV>
+          <p>{l("Receiving wallet", "收款钱包")}</p>
+          <strong className="payout-address">{exitReview.recipient}</strong>
+          {!exitReview.raw && (
+            <>
+              <KV label={l("Minimum before fee", "扣费前最低金额")}>
+                <Bnb>{ethers.formatEther(exitReview.minimum)}</Bnb>
+              </KV>
+              <KV label={l("Relay fee", "中继费")}>0.5%</KV>
+              <KV label={l("Minimum after fee", "最低到账")}>
+                <Bnb>
+                  {ethers.formatEther(
+                    exitReview.minimum - (exitReview.minimum * 50n) / 10000n,
+                  )}
+                </Bnb>
+              </KV>
+            </>
+          )}
+          <p>
+            {l(
+              "This signs with the one-time key in your vault. The recipient will be public. The signature expires after 15 minutes.",
+              "本次操作使用保险库内的一次性密钥签名，收款地址会公开。签名在 15 分钟后失效。",
+            )}
+          </p>
+          <button
+            className="wide primary"
+            disabled={busy || stealthBals[exitReview.id] !== exitReview.amount}
+            onClick={handleGaslessStealthExit}
+          >
+            {exitReview.raw
+              ? l("Sign & withdraw", "签名提取")
+              : l("Sign & sell", "签名卖出")}
+          </button>
+        </Dialog>
+      )}
       {modal && (
         <Dialog
           title={
@@ -1997,8 +2181,8 @@ export function TokenTerminal({
           {modal === "privacy" ? (
             <p>
               {l(
-                "The payer and deposit are public. Revealing publishes the budget and recipient. Proof inputs and one-time keys are stored in your encrypted vault. Use Portfolio to create an encrypted backup.",
-                "付款人与押金公开，揭晓会关联金额、接收人和订单。证明资料与一次性密钥保存在本地加密保险库中。请在资产页创建加密备份。",
+                "The payer and deposit are public. Revealing publishes the budget and recipient. Split ZK orders on a project share a public identifier. Proof inputs and one-time keys are stored in your encrypted vault. Use Portfolio to create an encrypted backup.",
+                "付款人与押金公开，揭晓会关联金额、接收人和订单。同一项目的多笔 ZK 订单可通过公开标识关联。证明资料与一次性密钥保存在本地加密保险库中。请在资产页创建加密备份。",
               )}
             </p>
           ) : modal === "clock" ? (
@@ -2025,8 +2209,8 @@ export function TokenTerminal({
               {sealed && (
                 <p className="notice">
                   {l(
-                    "Keep this browser's receipt until you reveal. Orders fill in reveal order. After the fixed tranche, the curve price rises.",
-                    "请保留本浏览器的凭证直到揭晓。订单按揭晓顺序成交，固定额度用完后价格沿曲线上升。",
+                    "Keep this browser's receipt until you reveal. Orders fill in reveal order. After the fixed tranche, the curve price rises. Unfilled orders incur the timeout fee at expiry. Wallets rejecting BNB receive WBNB.",
+                    "请保留本浏览器的凭证直到揭晓。订单按揭晓顺序成交，固定额度用完后价格沿曲线上升。未成交订单逾期退款会扣费。拒收 BNB 的钱包改收 WBNB。",
                   )}
                 </p>
               )}

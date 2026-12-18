@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IOpenFourCurveModule} from "../interfaces/IOpenFourCurveModule.sol";
@@ -15,6 +16,9 @@ import {OpenFourTypes} from "../libraries/OpenFourTypes.sol";
 /// @dev Strictly for unit tests. Real OpenFourCore bytecode is exercised in the BSC Testnet Fork E2E suite.
 contract MockZeroXFourCore {
     using SafeERC20 for IERC20;
+
+    address public wrappedNative;
+    function setWrappedNative(address wrapper) external { wrappedNative = wrapper; }
 
     mapping(address => uint256) public remainingForSale;
     mapping(address => uint256) public totalRaised;
@@ -172,5 +176,24 @@ contract MockZeroXFourCore {
                 timestamp: block.timestamp
             })
         );
+    }
+}
+
+contract TestRefundWrapper is ERC20("Test wrapped native", "TWBNB") {
+    bool public mintEnabled = true;
+    function disableMint() external { mintEnabled = false; }
+    function deposit() external payable {
+        if (mintEnabled) _mint(msg.sender, msg.value);
+    }
+}
+
+interface ITestCommitRouter {
+    function commitOrder(address token, bytes32 commitHash) external payable returns (bytes32);
+}
+
+// Deliberately has no payable receive or fallback.
+contract TestContractWallet {
+    function commit(ITestCommitRouter router, address token, bytes32 hash) external payable returns (bytes32) {
+        return router.commitOrder{value: msg.value}(token, hash);
     }
 }

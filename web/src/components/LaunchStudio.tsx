@@ -1,4 +1,5 @@
 "use client";
+import { durationSeconds } from "@/lib/terms";
 import React, { useMemo, useRef, useState } from "react";
 import { ethers } from "ethers";
 import { DICT, Lang } from "@/lib/i18n";
@@ -61,9 +62,58 @@ export function LaunchStudio({
   const [fairPrice, setFairPrice] = useState("0.000001");
   const [sealedPct, setSealedPct] = useState("40");
   const [maxPerUserPct, setMaxPerUserPct] = useState("50");
-  const [commitSec, setCommitSec] = useState("600");
-  const [revealSec, setRevealSec] = useState("300");
-
+  type WindowInput = { value: string; unit: number };
+  const [windows, setWindows] = useState<[WindowInput, WindowInput] | null>(
+    null,
+  );
+  const presets = [
+    [
+      { value: "10", unit: 60 },
+      { value: "5", unit: 60 },
+    ],
+    [
+      { value: "1", unit: 3600 },
+      { value: "15", unit: 60 },
+    ],
+    [
+      { value: "24", unit: 3600 },
+      { value: "2", unit: 3600 },
+    ],
+    [
+      { value: "3", unit: 86400 },
+      { value: "12", unit: 3600 },
+    ],
+  ] as [WindowInput, WindowInput][];
+  const active = windows ?? presets[health?.chainId === 31337 ? 0 : 2];
+  const units: Record<number, string> = {
+    1: l("sec", "秒"),
+    60: l("min", "分钟"),
+    3600: l("hr", "小时"),
+    86400: l("d", "天"),
+  };
+  const describe = (w: WindowInput[]) =>
+    w.map((v) => v.value + " " + units[v.unit]).join(" / ");
+  const [commitSec, revealSec] = active.map((v) =>
+    String(durationSeconds(v.value, v.unit)),
+  );
+  const timeline = describe(active);
+  const validWindows = +commitSec > 0 && +revealSec > 0;
+  function changeWindow(i: number, change: Partial<WindowInput>) {
+    const next: [WindowInput, WindowInput] = [active[0], active[1]];
+    next[i] = { ...active[i], ...change };
+    setWindows(next);
+  }
+  const estimate = (seconds: number) =>
+    new Date(Date.now() + seconds * 1000).toLocaleString(
+      zh ? "zh-CN" : "en-GB",
+      {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      },
+    );
   const [zkEnabled, setZkEnabled] = useState(false);
   const [allowRaw, setAllowRaw] = useState("");
   const [merkleRoot, setMerkleRoot] = useState<string>(ethers.ZeroHash);
@@ -79,10 +129,7 @@ export function LaunchStudio({
     const mp = Math.min(100, Math.max(5, parseFloat(maxPerUserPct) || 50));
 
     const sealedSupply = Math.floor((sa * sp) / 100);
-    const maxPerParticipant = Math.max(
-      100,
-      Math.floor((sealedSupply * mp) / 100),
-    );
+    const maxPerParticipant = Math.floor((sealedSupply * mp) / 100);
     const lpTokens = Math.max(0, ms - sa);
     const lpPct = ms > 0 ? (lpTokens / ms) * 100 : 0;
 
@@ -104,6 +151,11 @@ export function LaunchStudio({
         lang === "zh"
           ? "公售量必须小于总供应量（需预留 PCS V2 LP）"
           : "Sale supply must be strictly less than Max Supply (for PCS V2 LP reserve).";
+    else if (maxPerParticipant < 100)
+      error =
+        lang === "zh"
+          ? "个人上限不能低于最低购买量 100 枚。"
+          : "The participant cap must cover the 100-token minimum.";
     else if (ra < 0.1)
       error =
         lang === "zh"
@@ -112,7 +164,7 @@ export function LaunchStudio({
     else if (fp <= 0 || sealedQuote >= ra || endPrice <= fp) {
       error =
         lang === "zh"
-          ? `盲拍底价须严格低于均价 (${fmtPrice(avgPrice)} BNB) 以形成上升曲线`
+          ? `固定价格须严格低于均价 (${fmtPrice(avgPrice)} BNB) 以形成上升曲线`
           : `Fair price must be strictly below average price (${fmtPrice(avgPrice)} BNB) for a rising bonding curve.`;
     }
 
@@ -506,21 +558,85 @@ export function LaunchStudio({
             l("Sealed launch", "密封认购"),
             l("Deposit tiers · Settle on reveal", "标准押金 · 揭晓时成交"),
             <>
+              <div className="launch-presets">
+                {presets.map((preset, i) => (
+                  <button
+                    type="button"
+                    key={i}
+                    className={
+                      timeline === describe(preset) ? "selected" : "gray"
+                    }
+                    aria-pressed={timeline === describe(preset)}
+                    onClick={() => setWindows(preset)}
+                  >
+                    {describe(preset)}
+                  </button>
+                ))}
+              </div>
+              <div className="two">
+                {active.map((w, i) => {
+                  const label =
+                    i === 0
+                      ? l("Order window", "认购时长")
+                      : l("Reveal window", "揭晓时长");
+                  return (
+                    <div key={i} className="launch-duration">
+                      <label htmlFor={"window-" + i}>{label}</label>
+                      <div className="field">
+                        <input
+                          id={"window-" + i}
+                          inputMode="numeric"
+                          maxLength={8}
+                          value={w.value}
+                          onChange={(e) =>
+                            changeWindow(i, { value: e.target.value })
+                          }
+                        />
+                        <select
+                          aria-label={label + l(" unit", "单位")}
+                          value={w.unit}
+                          onChange={(e) =>
+                            changeWindow(i, { unit: Number(e.target.value) })
+                          }
+                        >
+                          {Object.entries(units).map(([key, name]) => (
+                            <option key={key} value={key}>
+                              {name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {validWindows ? (
+                <div className="hint">
+                  {l(
+                    "Local estimate if confirmed now",
+                    "按当前确认时间预估 · 本机时间",
+                  )}
+                  <KV label={l("Reveal opens", "开始揭晓")}>
+                    {estimate(+commitSec)}
+                  </KV>
+                  <KV label={l("Trading opens", "公开交易")}>
+                    {estimate(+commitSec + +revealSec)}
+                  </KV>
+                </div>
+              ) : (
+                <p className="error">
+                  {l(
+                    "Use a positive whole number for each window, up to 365 days.",
+                    "各阶段时长需为正整数，最长 365 天。",
+                  )}
+                </p>
+              )}
               <div className="two">
                 {field(
-                  l("Order window", "认购时长"),
-                  commitSec,
-                  setCommitSec,
-                  l("sec", "秒"),
-                )}
-                {field(
-                  l("Reveal window", "揭晓时长"),
-                  revealSec,
-                  setRevealSec,
-                  l("sec", "秒"),
-                )}
-                {field(
-                  l("Personal cap / tranche", "个人占认购额度上限"),
+                  l(
+                    "Per participant / fixed tranche",
+                    "个人上限占固定额度比例",
+                  ),
                   maxPerUserPct,
                   setMaxPerUserPct,
                   "%",
@@ -669,9 +785,7 @@ export function LaunchStudio({
             <KV label={l("Eligibility", "资格")}>
               {zkEnabled ? "ZK" : l("Public", "公开")}
             </KV>
-            <KV label={l("Order / reveal", "认购 / 揭晓")}>
-              {commitSec}s / {revealSec}s
-            </KV>
+            <KV label={l("Order / reveal", "认购 / 揭晓")}>{timeline}</KV>
             <div className="sep" />
             <Allocation
               supply={+maxSupply}
@@ -705,6 +819,22 @@ export function LaunchStudio({
           <KV label={l("Access", "资格")}>
             {zkEnabled ? "ZK" : l("Public", "公开")}
           </KV>
+          <KV label={l("Order / reveal", "认购 / 揭晓")}>{timeline}</KV>
+          <KV label={l("Fixed-price supply", "固定价数量")}>
+            {fmtCompactNum(econ.sealedSupply)} {symbol}
+          </KV>
+          <KV label={l("Starting price", "起始价")}>
+            <Bnb>{fairPrice}</Bnb>
+          </KV>
+          <KV label={l("Participant cap", "个人累计上限")}>
+            {fmtCompactNum(econ.maxPerParticipant)} {symbol}
+          </KV>
+          <p>
+            {l(
+              "Windows begin at confirmation. Orders fill in reveal order. Once the fixed tranche runs out, the price rises.",
+              "认购从链上确认时开始。按揭晓顺序成交，固定价额度用完后沿曲线涨价。",
+            )}
+          </p>
           <p>{[website, twitter, telegram].filter(Boolean).join(" · ")}</p>
           <p>
             {l(

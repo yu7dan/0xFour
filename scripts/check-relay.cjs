@@ -171,7 +171,8 @@ main()
       err.shortMessage || err.message,
       err.stack
         ?.split("\n")
-        .filter((l) => l.includes("relay-e2e"))
+        .filter((l) => l.includes("check-relay.cjs"))
+        .map((l) => l.slice(l.indexOf("check-relay.cjs")))
         .slice(-1),
     );
     process.exitCode = 1;

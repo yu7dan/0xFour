@@ -1,5 +1,7 @@
 # 0xFour — Protocol Architecture & Threat Model
 
+See the [internal review](PROTOCOL_REVIEW.md) for sequential pricing, fallback refunds, wallet recovery and residual risks.
+
 > **Private Moves, Public Memes** — A privacy-first token launchpad built natively on Four.meme's **OpenFour Hub** on BNB Chain.
 
 ## 1. Design Goals & Alignment with Four.meme / OpenFour
@@ -33,7 +35,7 @@ ZeroXFourRouter.sol (Peripheral Privacy Router)
  ├── Escrows standardized BNB buckets (0.01 / 0.05 / 0.1 / 0.5 / 1.0 / 2.0 BNB) during Commit Window
  ├── Verifies commitment preimage & forwards native `bytes proof` to OpenFourCore.buyByBudget()
  ├── Transfers ordinary purchases to the committer or credits the one-time router balance
- ├── Refunds exact unused BNB (bucket - actualSpent) & enforces 2% timeout fee on expired unrevealed commits
+ ├── Refunds unused funds (native or wrapped) and applies the current timeout fee to expired orders
  ├── Supports optional post-launch stealth buys during Open Curve
  └── Accepts EIP-712 signed exits. The relayer submits a raw withdrawal,
      a curve sale, or a PancakeSwap V2 sale after graduation.

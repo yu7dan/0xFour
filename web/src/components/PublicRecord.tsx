@@ -1,20 +1,36 @@
+import { verifyRecord } from "@/lib/orderCheck";
 import { useState } from "react";
-import { shortAddr, type TokenDetailResponse } from "@/lib/api";
+import {
+  shortAddr,
+  type HealthInfo,
+  type TokenDetailResponse,
+} from "@/lib/api";
 import { publicRecord } from "@/lib/disclosure";
 import { KV, Copy, Bnb } from "./UI";
 
 export function PublicRecord({
   detail,
-  chainId,
+  health,
   zh,
 }: {
   detail: TokenDetailResponse;
-  chainId: number;
+  health: HealthInfo;
   zh: boolean;
 }) {
   const [id, select] = useState("");
   const l = (en: string, cn: string) => (zh ? cn : en);
-  const record = publicRecord(detail, id, chainId);
+  const record = publicRecord(detail, id, health.chainId);
+  const [check, setCheck] = useState<{ key: string; block: number }>();
+  const key = JSON.stringify(record);
+  async function verify() {
+    if (!record) return;
+    setCheck({ key, block: 0 });
+    try {
+      setCheck({ key, block: await verifyRecord(health, record) });
+    } catch {
+      setCheck({ key, block: -1 });
+    }
+  }
   const r = record?.reveal,
     f = record?.expiryRefund;
   function download() {
@@ -88,7 +104,11 @@ export function PublicRecord({
                   {r.tokens} {detail.token.symbol}
                 </KV>
                 <KV label={l("Change returned", "退回差额")}>
-                  <Bnb>{r.refundBnb}</Bnb>
+                  {r.refundAsset === "WBNB" ? (
+                    r.refundBnb + " WBNB"
+                  ) : (
+                    <Bnb>{r.refundBnb}</Bnb>
+                  )}
                 </KV>
                 <KV label={l("Reveal transaction", "揭晓交易")}>
                   <Copy value={r.txHash} />
@@ -97,7 +117,11 @@ export function PublicRecord({
             ) : f ? (
               <>
                 <KV label={l("Refund", "退款")}>
-                  <Bnb>{f.refundBnb}</Bnb>
+                  {f.refundAsset === "WBNB" ? (
+                    f.refundBnb + " WBNB"
+                  ) : (
+                    <Bnb>{f.refundBnb}</Bnb>
+                  )}
                 </KV>
                 <KV label={l("Timeout fee", "逾期费用")}>
                   <Bnb>{f.feeBnb}</Bnb>
@@ -111,6 +135,38 @@ export function PublicRecord({
                 {l("Not revealed", "未揭晓")}
               </KV>
             )}
+          </div>
+          <div className="record-check">
+            <button
+              className="wide primary"
+              disabled={check?.block === 0}
+              onClick={verify}
+            >
+              {l("Verify on-chain", "核对链上记录")}
+            </button>
+            <p className="hint" role="status">
+              {check?.key !== key ? (
+                l(
+                  "Compare the router state and transaction logs through the configured RPC. No wallet signature needed.",
+                  "通过当前 RPC 比对路由合约状态与交易日志，无需钱包签名。",
+                )
+              ) : check.block === 0 ? (
+                l("Checking…", "核对中…")
+              ) : check.block < 0 ? (
+                l(
+                  "Could not confirm. Refresh the market and check your RPC.",
+                  "暂时无法确认一致，请刷新行情并检查 RPC。",
+                )
+              ) : (
+                <span className="up">
+                  {l(
+                    "Router and receipts match at block ",
+                    "合约状态与回执一致，核验区块 ",
+                  )}
+                  #{check.block}
+                </span>
+              )}
+            </p>
           </div>
           <p className="hint">
             {l(

@@ -31,6 +31,8 @@ import {
 } from "@/components/UI";
 import { LaunchStudio } from "@/components/LaunchStudio";
 import { TokenTerminal } from "@/components/TokenTerminal";
+import { RecoverOrder } from "@/components/RecoverOrder";
+import { CreatorView } from "@/components/CreatorView";
 import { VaultView } from "@/components/VaultView";
 
 import { orderLabel } from "@/components/OrderInfo";
@@ -226,17 +228,19 @@ export default function ZeroXFourApp() {
     window.addEventListener("hashchange", syncRoute);
     return () => window.removeEventListener("hashchange", syncRoute);
   }, [syncRoute]);
-  useEffect(() => {
-    const pageTitle =
-      view === "token"
-        ? detail?.token.symbol
-        : view === "launch"
-          ? l("Create", "发币")
-          : view === "vault" || view === "orders"
-            ? l("Portfolio", "资产")
-            : l("Markets", "市场");
-    document.title = pageTitle ? pageTitle + " · 0xFour" : "0xFour";
-  }, [view, detail?.token.symbol, zh]);
+  const pageTitle =
+    view === "token"
+      ? detail?.token.symbol
+      : view === "launch"
+        ? l("Create", "发币")
+        : view === "lookup"
+          ? l("Find an order", "查询订单")
+          : view === "creator"
+            ? l("My launches", "我发起的项目")
+            : view === "vault" || view === "orders"
+              ? l("Portfolio", "资产")
+              : l("Markets", "市场");
+
   const refresh = useCallback(async () => {
     await Promise.all([
       refreshChain(),
@@ -280,6 +284,8 @@ export default function ZeroXFourApp() {
         launch: "#/create",
         vault: "#/portfolio",
         orders: "#/portfolio/orders",
+        lookup: "#/portfolio/lookup",
+        creator: "#/portfolio/launches",
       }[v],
     );
   }
@@ -457,6 +463,7 @@ export default function ZeroXFourApp() {
   };
   return (
     <>
+      <title>{pageTitle ? pageTitle + " · 0xFour" : "0xFour"}</title>
       <header>
         <nav>
           <button className="logo" onClick={() => navigate("markets")}>
@@ -526,6 +533,14 @@ export default function ZeroXFourApp() {
             >
               <Icon name={theme === "dark" ? "sun" : "moon"} />
               {l("Switch theme", "切换深浅主题")}
+            </button>
+            <button onClick={() => navigate("creator")}>
+              <Icon name="rocket" />
+              {l("My launches", "我发起的项目")}
+            </button>
+            <button onClick={() => navigate("lookup")}>
+              <Icon name="history" />
+              {l("Find an order", "查询认购订单")}
             </button>
             <button onClick={changeLang}>
               <Icon name="globe" />
@@ -737,12 +752,74 @@ export default function ZeroXFourApp() {
             }}
           />
         )}
+        {["vault", "orders", "creator", "lookup"].includes(view) && (
+          <div
+            className="portfolio-nav"
+            role="navigation"
+            aria-label={l("Portfolio tools", "资产工具")}
+          >
+            <button
+              className={
+                view === "vault" || view === "orders" ? "selected" : ""
+              }
+              onClick={() => navigate("vault")}
+            >
+              <Icon name="briefcase-business" />
+              {l("Portfolio", "资产")}
+            </button>
+            <button
+              className={view === "creator" ? "selected" : ""}
+              onClick={() => navigate("creator")}
+            >
+              <Icon name="rocket" />
+              {l("My launches", "我的发行")}
+            </button>
+            <button
+              className={view === "lookup" ? "selected" : ""}
+              onClick={() => navigate("lookup")}
+            >
+              <Icon name="history" />
+              {l("Find an order", "查询订单")}
+            </button>
+          </div>
+        )}
+        {view === "creator" && (
+          <CreatorView
+            key={walletAddr}
+            tokens={tokens}
+            wallet={walletAddr}
+            open={openToken}
+            create={() => navigate("launch")}
+            connect={showWallet}
+            zh={zh}
+            ts={liveNowTs}
+            offset={health?.chainId === 31337 ? wallOffset : 0}
+            offline={offline}
+            notify={notify}
+          />
+        )}
+        {view === "lookup" && (
+          <RecoverOrder
+            key={health?.addresses.router}
+            health={health}
+            zh={zh}
+            account={walletAddr}
+            onConnect={showWallet}
+            getSigner={getSigner}
+            onRefresh={refresh}
+            offset={health?.chainId === 31337 ? wallOffset : 0}
+            blockTs={blockTs}
+            offline={offline}
+            open={openToken}
+          />
+        )}
         {(view === "vault" || view === "orders") &&
           (walletAddr && vault ? (
             <VaultView
               lock={lock}
               key={walletAddr}
               showOrders={view === "orders"}
+              showCreated={() => navigate("creator")}
               onOrders={(open) => navigate(open ? "orders" : "vault")}
               liveNowTs={liveNowTs}
               wallOffset={health?.chainId === 31337 ? wallOffset : 0}

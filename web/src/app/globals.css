@@ -1771,3 +1771,63 @@ dialog::backdrop {
   flex-shrink: 0;
   background: var(--card);
 }
+
+.portfolio-nav {
+  margin: 0 auto 24px;
+  width: fit-content;
+  display: flex;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  gap: 3px;
+}
+.portfolio-nav button { font-size: 13px; gap: 7px; }
+.recover { max-width: 560px; margin: 38px auto; padding: 28px; }
+.recover h2 {margin: 18px 0 8px;font-size:23px;}
+.recover form {margin: 22px 0 16px;}
+.recover form .row {margin-top: 7px;}
+.recover input {min-width:0;font: 13px monospace;}
+.recover .section, .record-check {border-top: 1px solid var(--line);padding-top:16px;}
+.recover .section .between {margin-bottom: 10px;}
+.recover p {line-height:1.75;}
+.recover .hint {margin-bottom:0;}
+.issuer {max-width:1024px;margin:auto;}
+.issuer-grid {display:grid; grid-template-columns: 275px minmax(0,1fr);gap:16px; margin-top:22px; align-items:start;}
+.issuer-list > button {width:100%;margin-top:10px;text-align:left;padding:12px;}
+.issuer-list > div {padding:0 4px 9px;border-bottom:1px solid var(--line);}
+.issuer-main {padding:24px;}
+.issuer-head, .issuer-head .row {flex-wrap:wrap;}
+.issuer-stats {display:grid;grid-template-columns:repeat(3,1fr);padding:18px;background:var(--soft);gap:12px;border-radius:12px;margin:22px 0;}
+.issuer-stats .stat b {font-size:19px;}
+.issuer-stats .stat b small {font-size:12px;}
+.issuer-main h3 {margin:6px 0 10px;}
+@media (max-width: 780px) {
+  .issuer-grid {grid-template-columns: 1fr;}
+  .issuer-list,.issuer-main,.recover {padding:16px;}
+  .issuer-stats {grid-template-columns: 1fr 1fr;padding:14px;}
+  .issuer-stats .stat:last-child {grid-column:1/-1;}
+  .issuer-head {gap:16px;}
+  .portfolio-nav button {padding:9px 8px; font-size:12px;gap:4px;}
+  .issuer h1 {font-size:20px;}
+  .recover {margin:16px auto;}
+}
+@media (max-width:410px){.portfolio-nav button .icon{display:none;}}
+.issuer-grid.single {grid-template-columns:minmax(0,1fr);}
+.issuer .vault-gate {margin:22px auto;}
+.recover form button {flex:none;}
+.recover form button .icon.i-search {color:inherit;}
+.recover form input {width:100%;height:42px;padding:0 12px;border:1px solid var(--line);border-radius:10px;}
+.launch-presets {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;}
+.launch-presets button {font-size:12px;font-variant-numeric:tabular-nums;}
+.launch-duration .field {margin-top:6px;padding-right:6px;gap:0;}
+.launch-duration input {min-width:0;}
+.launch-duration select {width:auto;flex:none;padding:8px 4px;font-size:13px;}
+.sealed-terms .quick button {background:var(--soft);color:var(--accent);}
+.sealed-terms p {font-size:12px;line-height:1.6;}
+.remind {display:block;margin-top:6px;padding:4px 0;color:var(--accent);font-size:12px;}
+.payout-address {display:block;overflow-wrap:anywhere;font:14px/1.65 monospace;padding:12px;background:var(--soft);border-radius:10px;margin-bottom:14px;}
+.exit-fields > label {display:block;margin-bottom:12px;}
+.exit-fields > div {display:grid;grid-template-columns:auto auto;gap:8px;margin-top:12px;}
+.exit-fields > div > .kv {grid-column:1 / -1;}
+.exit-fields > div > button {padding-inline:6px;}

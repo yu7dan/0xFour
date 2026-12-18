@@ -9,7 +9,7 @@ import {OpenFourTypes, ParamDescriptor, ModuleEncodeSchema} from "../../librarie
 
 /// @title ZeroXFourHybridCurveModule
 /// @notice Continuous two-segment pricing curve for 0xFour privacy launches on OpenFour:
-///         1) Uniform fair-launch floor for sold in [0, sealedSupplyCap] (eliminates Reveal gas wars).
+///         1) Uniform fair-launch floor for sold in [0, sealedSupplyCap] (fills execute sequentially).
 ///         2) Smooth linear-slope bonding curve for sold in [sealedSupplyCap, saleAmount] with zero
 ///            price discontinuity at the boundary, converging to `raiseAmount` at sell-out.
 /// @dev Strictly view-only; OpenFourCore supplies live `remainingForSale` / `totalRaised` via CurveContext.

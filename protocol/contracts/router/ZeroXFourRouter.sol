@@ -12,6 +12,10 @@ import {IOpenFourToken} from "../interfaces/IOpenFourToken.sol";
 import {IOpenFourVault} from "../interfaces/IOpenFourVault.sol";
 import {ZeroXFourTypes} from "../libraries/ZeroXFourTypes.sol";
 
+interface IWrappedNativeRefund {
+    function deposit() external payable;
+}
+
 interface IZeroXFourPrivacyWindow {
     function commitEnd() external view returns (uint64);
     function revealEnd() external view returns (uint64);
@@ -33,11 +37,11 @@ interface IPancakeV2RouterMinimal {
 ///         2) Enforces strict Reveal Window [commitEnd, revealEnd), verifies commitment preimages +
 ///            optional Groth16 ZK proofs via OpenFourCore, refunds unused BNB, and credits tokens to
 ///            either the gasless Stealth Vault (when stealthRecipient != committer) or direct EOA.
-///         3) Refunds expired unrevealed commitments after Reveal Window minus a 2% anti-griefing fee.
+///         3) Refunds expired unrevealed commitments after Reveal Window minus the current timeout fee.
 ///         4) Supports optional Open Curve stealth buys into the gasless Stealth Vault.
 ///         5) Supports 1-tx atomic gasless EIP-712 Stealth Exit (`stealthExit`) from 0-BNB stealth keys:
 ///            sells via OpenFourCore (Open Curve) OR PancakeSwap V2 (Graduated), or withdraws raw ERC-20,
-///            delivering net native BNB directly to any fresh `payoutRecipient` with zero Main Wallet link.
+///            delivering net native BNB to a specified `payoutRecipient` visible on chain.
 contract ZeroXFourRouter is ReentrancyGuard, Ownable, EIP712 {
     using SafeERC20 for IERC20;
 
@@ -93,6 +97,10 @@ contract ZeroXFourRouter is ReentrancyGuard, Ownable, EIP712 {
     /// @notice EIP-712 replay-protection nonces per stealthOwner key
     mapping(address => uint256) public stealthNonces;
 
+    event RefundWrapped(
+        address indexed token, bytes32 indexed commitId, address indexed recipient,
+        address wrappedNative, uint256 amount, bool isPenalty
+    );
     event BucketUpdated(uint256 amount, bool allowed);
     event TimeoutPenaltyUpdated(uint16 bps, address treasury);
     event SealedCommitted(address indexed token, bytes32 indexed commitId, bytes32 commitHash, uint256 bucketAmount);
@@ -144,6 +152,24 @@ contract ZeroXFourRouter is ReentrancyGuard, Ownable, EIP712 {
     }
 
     receive() external payable {}
+
+    // Only called from nonReentrant settlement paths. A contract recipient may
+    // reject native currency. Preserve the payee and amount using Core's wrapper.
+    function _refund(address token, bytes32 id, address payee, uint256 amount, bool isPenalty) private {
+        if (amount == 0) return;
+        (bool sent,) = payable(payee).call{value: amount, gas: 50_000}("");
+        if (sent) return;
+
+        address wrapped = IOpenFourCore(fourCore).wrappedNative();
+        IERC20 asset = IERC20(wrapped);
+        uint256 beforeDeposit = asset.balanceOf(address(this));
+        IWrappedNativeRefund(wrapped).deposit{value: amount}();
+        require(asset.balanceOf(address(this)) == beforeDeposit + amount, "0x4Router: wrap mismatch");
+        uint256 beforeTransfer = asset.balanceOf(payee);
+        asset.safeTransfer(payee, amount);
+        require(asset.balanceOf(payee) == beforeTransfer + amount, "0x4Router: refund mismatch");
+        emit RefundWrapped(token, id, payee, wrapped, amount, isPenalty);
+    }
 
     function setAllowedBucket(uint256 amount, bool allowed) external onlyOwner {
         require(amount > 0, "0x4Router: zero bucket");
@@ -255,10 +281,7 @@ contract ZeroXFourRouter is ReentrancyGuard, Ownable, EIP712 {
         }
 
         uint256 refund = c.bucketAmount - ethUsed;
-        if (refund > 0) {
-            (bool sent,) = payable(c.committer).call{value: refund}("");
-            require(sent, "0x4Router: refund failed");
-        }
+        _refund(c.token, commitId, c.committer, refund, false);
 
         emit StealthAnnouncement(c.token, stealthRecipient, ephemeralPubKey, viewTag, tokensBought);
         emit SealedRevealed(c.token, commitId, stealthRecipient, ethUsed, tokensBought, refund);
@@ -277,14 +300,8 @@ contract ZeroXFourRouter is ReentrancyGuard, Ownable, EIP712 {
         uint256 penalty = (c.bucketAmount * timeoutPenaltyBps) / BPS_DENOMINATOR;
         uint256 refund = c.bucketAmount - penalty;
 
-        if (penalty > 0) {
-            (bool pSent,) = payable(treasury).call{value: penalty}("");
-            require(pSent, "0x4Router: penalty transfer failed");
-        }
-        if (refund > 0) {
-            (bool rSent,) = payable(c.committer).call{value: refund}("");
-            require(rSent, "0x4Router: refund transfer failed");
-        }
+        _refund(c.token, commitId, treasury, penalty, true);
+        _refund(c.token, commitId, c.committer, refund, false);
 
         emit ExpiredCommitmentRefunded(c.token, commitId, c.committer, refund, penalty);
     }
@@ -317,10 +334,7 @@ contract ZeroXFourRouter is ReentrancyGuard, Ownable, EIP712 {
         }
 
         uint256 refund = msg.value - ethUsed;
-        if (refund > 0) {
-            (bool sent,) = payable(msg.sender).call{value: refund}("");
-            require(sent, "0x4Router: refund failed");
-        }
+        _refund(token, bytes32(0), msg.sender, refund, false);
 
         emit StealthAnnouncement(token, stealthRecipient, ephemeralPubKey, viewTag, tokensBought);
     }

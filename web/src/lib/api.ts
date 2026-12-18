@@ -23,6 +23,8 @@ export const OPENFOUR_TOOLS_ABI = [
 ];
 
 export const ZEROXFOUR_ROUTER_ABI = [
+  "function timeoutPenaltyBps() view returns (uint16)",
+  "function allowedBuckets(uint256) view returns (bool)",
   "function computeCommitHash(address token, address stealthRecipient, uint256 actualSpend, uint256 minTokensOut, bytes32 salt) view returns (bytes32)",
   "function commitOrder(address token, bytes32 commitHash) external payable returns (bytes32 commitId)",
   "function revealAndBuy(bytes32 commitId, address stealthRecipient, uint256 actualSpend, uint256 minTokensOut, bytes32 salt, tuple(bytes32 nullifierHash, uint256[2] pA, uint256[2][2] pB, uint256[2] pC) zk, bytes ephemeralPubKey, bytes1 viewTag) external returns (uint256 tokensBought)",
@@ -118,6 +120,10 @@ export interface TokenItem {
   initialPrice: string;
   lastPrice: string;
   endPrice: string;
+  minPurchase?: string;
+  maxBuyAmount?: string;
+  buyFeeBps?: number;
+  sellFeeBps?: number;
   sealedSupplyCap: string;
   vaultPhase: number;
   vault: string;
@@ -195,6 +201,7 @@ export interface TokenDetailResponse {
     stealthRecipient: string;
     quoteSpent: string;
     tokensBought: string;
+    refundAsset?: "BNB" | "WBNB";
     quoteRefunded: string;
     txHash: string;
   }>;
@@ -202,6 +209,7 @@ export interface TokenDetailResponse {
     id: string;
     commitId: string;
     committer: string;
+    refundAsset?: "BNB" | "WBNB";
     refundedAmount: string;
     penaltyAmount: string;
     txHash: string;
