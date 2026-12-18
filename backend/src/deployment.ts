@@ -1,0 +1,203 @@
+import { ethers } from "ethers";
+
+const modules = [
+  ["curveModuleId", "curveImpl", "curve.zeroxfour_hybrid"],
+  ["tradeModuleId", "tradeImpl", "trade.zeroxfour_privacy"],
+  ["migrateModuleId", "migrateImpl", "migrate.zeroxfour_pcs_v2"],
+  ["customDataId", "customDataImpl", "data.zeroxfour_privacy"],
+] as const;
+
+const registryAbi = [
+  "function owner() view returns (address)",
+  "function openFourCore() view returns (address)",
+  "function openFourTool() view returns (address)",
+  "function getModuleImplementation(bytes32) view returns (address)",
+  "function getPreset(uint256) view returns (tuple(uint256 id, string name, string description, string version, bool active, bool createEnabled, address validator, bytes32 tokenModuleId, bytes32 vaultModuleId, bytes32 curveModuleId, bytes32 tradeModuleId, bytes32 migrateModuleId, bytes32 tokenImplId, bytes32 customDataId, address author))",
+];
+
+export type Profile = "local" | "testnet";
+export class ConfigError extends Error {}
+function requireCheck(ok: unknown, message: string): asserts ok {
+  if (!ok) throw new ConfigError(message);
+}
+function address(value: string, field: string) {
+  requireCheck(
+    ethers.isAddress(value) && value !== ethers.ZeroAddress,
+    "Invalid " + field,
+  );
+  return ethers.getAddress(value);
+}
+
+export function validateManifest(m: any, profile: Profile) {
+  const local = profile === "local";
+  requireCheck(local || profile === "testnet", "Unknown profile");
+  requireCheck(
+    m?.chainId === (local ? 31337 : 97),
+    "Unexpected manifest chain",
+  );
+  const urls = local
+    ? ["http://127.0.0.1:8545"]
+    : [
+        "https://bsc-testnet.publicnode.com",
+        "https://bsc-testnet-rpc.publicnode.com",
+      ];
+  requireCheck(urls.includes(m.rpcUrl), "Unexpected RPC endpoint");
+  requireCheck(
+    Number.isSafeInteger(m.deployBlock) && m.deployBlock > 0,
+    "Invalid deployBlock",
+  );
+  requireCheck(String(m.presetId) === "900040001", "Wrong preset");
+  address(m.signerAddress, "signer");
+  const fields = [
+    "registry",
+    "core",
+    "router",
+    "tools",
+    "feeRouter",
+    "wrappedNative",
+    "validator",
+    "zkVerifier",
+    "curveImpl",
+    "tradeImpl",
+    "customDataImpl",
+  ];
+  // Early local manifests predate the migration implementation field.
+  if (!local || m.addresses?.migrateImpl !== undefined)
+    fields.push("migrateImpl");
+  const addresses = Object.fromEntries(
+    fields.map((k) => [k, address(m.addresses?.[k], k)]),
+  );
+  requireCheck(
+    new Set(Object.values(addresses)).size === fields.length,
+    "Duplicate contract address",
+  );
+  return addresses;
+}
+
+export async function assertChain(
+  provider: Pick<ethers.JsonRpcProvider, "send">,
+  expected: 97 | 31337,
+) {
+  const chain = await provider.send("eth_chainId", []);
+  requireCheck(
+    typeof chain === "string" &&
+      /^0x[0-9a-f]+$/i.test(chain) &&
+      BigInt(chain) === BigInt(expected),
+    "RPC chain mismatch",
+  );
+}
+
+export async function inspectDeployment(
+  m: any,
+  profile: Profile,
+  provider: ethers.JsonRpcProvider,
+) {
+  const a = validateManifest(m, profile);
+  await assertChain(provider, profile === "local" ? 31337 : 97);
+  const blockTag = await provider.getBlockNumber();
+  requireCheck(blockTag >= m.deployBlock, "Deployment ahead of chain");
+  const opts = { blockTag };
+  const registry = new ethers.Contract(a.registry, registryAbi, provider);
+  const core = new ethers.Contract(
+    a.core,
+    ["signer", "registry", "wrappedNative", "feeRouter"].map(
+      (name) => "function " + name + "() view returns (address)",
+    ),
+    provider,
+  );
+  const router = new ethers.Contract(
+    a.router,
+    ["function fourCore() view returns (address)"],
+    provider,
+  );
+  const validator = new ethers.Contract(
+    a.validator,
+    ["function bounds() view returns(uint256,address,address,uint256)"],
+    provider,
+  );
+  const fees = new ethers.Contract(
+    a.feeRouter,
+    [
+      "function presetFeeConfig(uint256) view returns(uint16,uint16,uint16,uint16,uint8,bool,uint256)",
+      "function feeConfig() view returns(uint16,uint16,uint16,uint16,uint8,uint256,uint256,uint256,uint256,uint256,uint256)",
+    ],
+    provider,
+  );
+  async function checkCode(field: string, target: string) {
+    requireCheck(
+      (await provider.getCode(target, blockTag)) !== "0x",
+      "Missing bytecode for " + field,
+    );
+  }
+  await Promise.all(
+    Object.entries(a).map(([field, target]) => checkCode(field, target)),
+  );
+  const [
+    owner,
+    signer,
+    reg,
+    linkedCore,
+    tools,
+    wrapped,
+    target,
+    preset,
+    bounds,
+    fee,
+    feeRouter,
+  ] = await Promise.all([
+    registry.owner(opts),
+    core.signer(opts),
+    core.registry(opts),
+    registry.openFourCore(opts),
+    registry.openFourTool(opts),
+    core.wrappedNative(opts),
+    router.fourCore(opts),
+    registry.getPreset(m.presetId, opts),
+    validator.bounds(opts),
+    fees.presetFeeConfig(m.presetId, opts),
+    core.feeRouter(opts),
+  ]);
+  requireCheck(
+    owner === signer && signer === ethers.getAddress(m.signerAddress),
+    "Owner or signer mismatch",
+  );
+  requireCheck(
+    reg === a.registry &&
+      linkedCore === a.core &&
+      tools === a.tools &&
+      wrapped === a.wrappedNative &&
+      target === a.core,
+    "Contract links mismatch",
+  );
+  requireCheck(
+    preset.id === BigInt(m.presetId) &&
+      preset.active &&
+      preset.createEnabled &&
+      preset.validator === a.validator,
+    "Preset disabled or mismatched",
+  );
+  requireCheck(
+    (!bounds[0] || bounds[0] === preset.id) &&
+      bounds[1] === a.router &&
+      bounds[2] === a.zkVerifier &&
+      bounds[3] === ethers.parseEther("0.1"),
+    "Validator bounds mismatch",
+  );
+  requireCheck(feeRouter === a.feeRouter, "Fee router mismatch");
+  const rates = fee[5] ? fee : await fees.feeConfig(opts);
+  await Promise.all(
+    modules.map(async ([key, field, name]) => {
+      requireCheck(preset[key] === ethers.id("module." + name), "Wrong " + key);
+      const impl = await registry.getModuleImplementation(preset[key], opts);
+      if (a[field]) requireCheck(impl === a[field], "Wrong " + field);
+      else await checkCode(field, impl);
+    }),
+  );
+  return {
+    chainId: m.chainId,
+    blockNumber: blockTag,
+    presetId: String(m.presetId),
+    feeSource: fee[5] ? "preset" : "global",
+    protocolFeeBps: Number(rates[0]),
+  };
+}

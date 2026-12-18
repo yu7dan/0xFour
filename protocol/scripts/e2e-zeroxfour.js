@@ -166,6 +166,7 @@ async function main() {
       validator: await validator.getAddress(),
       curveImpl: await curveImpl.getAddress(),
       tradeImpl: await tradeImpl.getAddress(),
+      migrateImpl: await migrateImpl.getAddress(),
       customDataImpl: await dataImpl.getAddress(),
     },
     signerAddress: signer.address,

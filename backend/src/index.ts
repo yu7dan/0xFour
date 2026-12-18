@@ -1,3 +1,7 @@
+import { snapshot } from "./history";
+import { RelayQueue, QueueFull } from "./relay";
+import { assertChain, inspectDeployment, validateManifest } from "./deployment";
+import { bodyLimit } from "hono/body-limit";
 import {createRequire} from "node:module";
 import {fileURLToPath} from "node:url";
 import fs from "node:fs";
@@ -24,11 +28,14 @@ fs.mkdirSync(ALLOWLIST_DIR, { recursive: true });
 
 const PORT = Number(process.env.PORT || 4000);
 const PUBLIC_BASE = process.env.PUBLIC_BASE_URL || `http://127.0.0.1:${PORT}`;
-// Use the standard development accounts only on the loopback Hardhat fork.
+// Pin one verified local deployment for the process lifetime.
+if (process.env.HOST && process.env.HOST !== "127.0.0.1") throw Error("Loopback host required");
+const deployment = JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8"));
+deployment.addresses = validateManifest(deployment, "local");
+const rpc = new ethers.JsonRpcProvider(deployment.rpcUrl, 31337, { cacheTimeout: -1 });
+await inspectDeployment(deployment, "local", rpc);
 function signerKey(env: string, index: number) {
   if (process.env[env]) return process.env[env]!;
-  const manifest = loadManifest();
-  if (Number(manifest.chainId) !== 31337 || manifest.rpcUrl !== "http://127.0.0.1:8545") throw Error("Missing " + env);
   const toolkit = createRequire(path.join(REPO_ROOT,"openfour-docs/developer/package.json"));
   const {HARDHAT_NETWORK_MNEMONIC} = toolkit("hardhat/internal/core/config/default-config");
   return ethers.HDNodeWallet.fromPhrase(HARDHAT_NETWORK_MNEMONIC, undefined, "m/44'/60'/0'/0/"+index).privateKey;
@@ -36,7 +43,20 @@ function signerKey(env: string, index: number) {
 const CORE_SIGNER_PK = signerKey("CORE_SIGNER_PRIVATE_KEY",0);
 const RELAYER_PK = signerKey("RELAYER_PRIVATE_KEY",9);
 
-const BSC_V2_ROUTER = "0x10ED43C718714eb63d5aA57B78B54704E256024E";
+if (new ethers.Wallet(CORE_SIGNER_PK).address !== ethers.getAddress(deployment.signerAddress)) throw Error("Local signer mismatch");
+const relayQueue = new RelayQueue<ethers.TransactionReceipt>();
+async function relay(router: ethers.Contract, method: "revealAndBuy" | "stealthExit", args: unknown[]) {
+  const key = ethers.keccak256(router.interface.encodeFunctionData(method, args));
+  return relayQueue.run(key, async () => {
+    await assertChain(rpc, 31337);
+    await router[method].staticCall(...args);
+    const tx = await router[method](...args);
+    const receipt = await tx.wait();
+    if (!receipt || receipt.status !== 1) throw Error("Unconfirmed relay");
+    return receipt;
+  });
+}
+
 const BSC_TESTNET_V2_ROUTER = "0xD99D1c33F9fC3444f8101754aBC46c52416550D1";
 const LEVELS = 12;
 const TOKEN_UNIT = 10n ** 18n;
@@ -100,21 +120,6 @@ function getPoseidon() {
   return _poseidonPromise;
 }
 
-function loadManifest() {
-  if (!fs.existsSync(MANIFEST_PATH)) {
-    throw new Error(`Deployment manifest not found at ${MANIFEST_PATH}. Run e2e-zeroxfour.js first.`);
-  }
-  return JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8"));
-}
-
-function getProvider(rpcUrl: string) {
-  return new ethers.JsonRpcProvider(rpcUrl, undefined, { cacheTimeout: -1 });
-}
-
-function resolvePcsRouter(chainId: number): string {
-  return chainId === 56 ? BSC_V2_ROUTER : BSC_TESTNET_V2_ROUTER;
-}
-
 async function buildPoseidonMerkle(leaves: bigint[]) {
   const poseidon = await getPoseidon();
   const F = poseidon.F;
@@ -146,9 +151,11 @@ app.use("*", cors({origin: ["http://127.0.0.1:3000", "http://localhost:3000"]}))
 // 1. Health & live deployment config
 app.get("/api/health", async (c) => {
   try {
-    const m = loadManifest();
-    const provider = getProvider(m.rpcUrl);
+    const m = deployment;
+    const provider = rpc;
+    await assertChain(provider, 31337);
     const block = await provider.getBlock("latest");
+    if (!block) throw Error("Missing latest block");
     const relayer = new ethers.Wallet(RELAYER_PK);
     return c.json({
       ok: true,
@@ -159,10 +166,10 @@ app.get("/api/health", async (c) => {
       deployedAt: m.deployedAt,
       presetId: m.presetId,
       relayerAddress: relayer.address,
-      pcsRouter: resolvePcsRouter(Number(m.chainId)),
+      pcsRouter: BSC_TESTNET_V2_ROUTER,
       addresses: m.addresses,
-      blockNumber: block?.number ?? 0,
-      blockTimestamp: block?.timestamp ?? Math.floor(Date.now() / 1000),
+      blockNumber: block.number,
+      blockTimestamp: block.timestamp,
     });
   } catch (err: any) {
     return c.json({ ok: false, error: err.message }, 500);
@@ -341,8 +348,8 @@ app.get("/api/allowlist/:root", async (c) => {
 app.post("/api/create-sign", async (c) => {
   try {
     const body = await c.req.json();
-    const m = loadManifest();
-    const provider = getProvider(m.rpcUrl);
+    const m = deployment;
+    const provider = rpc;
     const signer = new ethers.Wallet(CORE_SIGNER_PK, provider);
     const coder = ethers.AbiCoder.defaultAbiCoder();
 
@@ -445,7 +452,8 @@ app.post("/api/create-sign", async (c) => {
     );
 
     const latestBlock = await provider.getBlock("latest");
-    const now = BigInt(latestBlock?.timestamp ?? Math.floor(Date.now() / 1000));
+    if (!latestBlock) throw Error("Missing latest block");
+    const now = BigInt(latestBlock.timestamp);
     const requestId = BigInt(Date.now());
     const presetId = BigInt(m.presetId);
     const createFee = 0n;
@@ -486,6 +494,7 @@ app.post("/api/create-sign", async (c) => {
       ["createOpenFourToken", BigInt(m.chainId), caller, ethers.keccak256(createArgs)],
     );
     const digest = ethers.keccak256(payload);
+    await assertChain(provider, 31337);
     const signature = await signer.signMessage(ethers.getBytes(digest));
 
     return c.json({
@@ -503,15 +512,16 @@ app.post("/api/create-sign", async (c) => {
 });
 
 // 7. Gasless Privacy Relayer — Reveal & EIP-712 Stealth Vault Exit (P0-1 & P0-3 Fixes!)
+app.use("/api/relay/*", bodyLimit({maxSize: 16384}));
 app.post("/api/relay/reveal", async (c) => {
   try {
     const body = await c.req.json();
-    const m = loadManifest();
-    const provider = getProvider(m.rpcUrl);
+    const m = deployment;
+    const provider = rpc;
     const relayer = new ethers.Wallet(RELAYER_PK, provider);
     const router = new ethers.Contract(m.addresses.router, ROUTER_ABI, relayer);
 
-    const tx = await router.revealAndBuy(
+    const rec = await relay(router, "revealAndBuy", [
       body.commitId,
       ethers.getAddress(body.stealthRecipient),
       BigInt(body.actualSpendWei),
@@ -525,19 +535,19 @@ app.post("/api/relay/reveal", async (c) => {
       },
       body.ephemeralPubKey || "0x02",
       body.viewTag || "0x00",
-    );
-    const rec = await tx.wait();
+    ]);
     return c.json({ ok: true, txHash: rec.hash, relayer: relayer.address });
   } catch (err: any) {
-    return c.json({ error: err.shortMessage || err.reason || err.message }, 400);
+    if (err instanceof QueueFull) return c.json({ error: "Relay busy. Retry later." }, 429);
+    return c.json({ error: "Relay failed. Check the order on-chain before retrying." }, 400);
   }
 });
 
 app.post("/api/relay/stealth-exit", async (c) => {
   try {
     const body = await c.req.json();
-    const m = loadManifest();
-    const provider = getProvider(m.rpcUrl);
+    const m = deployment;
+    const provider = rpc;
     const relayer = new ethers.Wallet(RELAYER_PK, provider);
     const router = new ethers.Contract(m.addresses.router, ROUTER_ABI, relayer);
 
@@ -554,8 +564,7 @@ app.post("/api/relay/stealth-exit", async (c) => {
       withdrawRawTokens: Boolean(o.withdrawRawTokens),
     };
 
-    const tx = await router.stealthExit(orderTuple, body.signature);
-    const rec = await tx.wait();
+    const rec = await relay(router, "stealthExit", [orderTuple, body.signature]);
     const parsed = rec.logs
       .map((l: any) => {
         try {
@@ -575,46 +584,52 @@ app.post("/api/relay/stealth-exit", async (c) => {
       withdrewRawTokens: Boolean(orderTuple.withdrawRawTokens),
     });
   } catch (err: any) {
-    return c.json({ error: err.shortMessage || err.reason || err.message }, 400);
+    if (err instanceof QueueFull) return c.json({ error: "Relay busy. Retry later." }, 429);
+    return c.json({ error: "Relay failed. Check the order on-chain before retrying." }, 400);
   }
 });
 
 // Live PancakeSwap V2 quote for graduated tokens (P1-5)
 app.get("/api/pcs-quote", async (c) => {
   try {
-    const m = loadManifest();
+    const m = deployment;
     const token = ethers.getAddress(c.req.query("token") || "");
     const side = c.req.query("side") || "sell"; // "buy" (BNB->token) or "sell" (token->BNB)
     const amountIn = BigInt(c.req.query("amountIn") || "0");
     if (amountIn <= 0n) return c.json({ amountOut: "0" });
 
-    const provider = getProvider(m.rpcUrl);
-    const pcs = new ethers.Contract(resolvePcsRouter(Number(m.chainId)), PCS_ROUTER_ABI, provider);
+    const provider = rpc;
+    const pcs = new ethers.Contract(BSC_TESTNET_V2_ROUTER, PCS_ROUTER_ABI, provider);
     const pathArr = side === "buy" ? [m.addresses.wrappedNative, token] : [token, m.addresses.wrappedNative];
     const amounts = await pcs.getAmountsOut(amountIn, pathArr);
-    return c.json({ amountOut: amounts[1].toString(), pcsRouter: resolvePcsRouter(Number(m.chainId)) });
+    return c.json({ amountOut: amounts[1].toString(), pcsRouter: BSC_TESTNET_V2_ROUTER });
   } catch (err: any) {
     return c.json({ error: err.shortMessage || err.message, amountOut: "0" }, 400);
   }
 });
 
-const blockTsCache = new Map<number, number>();
+const blockTsCache = new Map<string, number>();
 const tokensListCache = new Map<string, { ts: number; data: any }>();
 const tokenDetailCache = new Map<string, { ts: number; data: any }>();
 const CACHE_TTL_MS = 2500;
 
-async function getBlockTimestamps(provider: ethers.JsonRpcProvider, blockNumbers: number[]): Promise<Map<number, number>> {
-  const unique = Array.from(new Set(blockNumbers));
-  const missing = unique.filter((bn) => !blockTsCache.has(bn));
-  if (missing.length > 0) {
-    const blocks = await Promise.all(missing.map((bn) => provider.getBlock(bn).catch(() => null)));
-    missing.forEach((bn, i) => {
-      if (blocks[i]?.timestamp !== undefined) {
-        blockTsCache.set(bn, Number(blocks[i]!.timestamp));
+async function getBlockTimestamps(provider: ethers.JsonRpcProvider, events: {blockHash:string;blockNumber:number}[]) {
+  const times = new Map<number,number>();
+  const unique = [...new Map(events.map(e => [e.blockHash, e.blockNumber]))];
+  for (let i=0; i<unique.length; i+=16) {
+    await Promise.all(unique.slice(i,i+16).map(async ([hash,number]) => {
+      let ts = blockTsCache.get(hash);
+      if (ts === undefined) {
+        const block = await provider.getBlock(hash);
+        if (!block || block.number !== number) throw Error("Missing event block");
+        ts = block.timestamp;
+        if (blockTsCache.size >= 10000) blockTsCache.delete(blockTsCache.keys().next().value!);
+        blockTsCache.set(hash,ts);
       }
-    });
+      times.set(number,ts);
+    }));
   }
-  return blockTsCache;
+  return times;
 }
 
 interface CandlePoint {
@@ -725,9 +740,11 @@ async function hydrateToken(
   provider: ethers.JsonRpcProvider,
   m: any,
   ev: any,
-  latestTs: number,
+  chain: ReturnType<typeof snapshot>,
   preloadedTradeLogs?: any[],
 ) {
+  const latestTs = chain.head.timestamp;
+  const at = {blockTag: chain.head.number};
   const args = ev.args;
   const tokenAddr = args.token;
   const core = new ethers.Contract(m.addresses.core, CORE_ABI, provider);
@@ -736,24 +753,24 @@ async function hydrateToken(
   const router = new ethers.Contract(m.addresses.router, ROUTER_ABI, provider);
 
   const [vaultPhase, remainingForSale, totalRaised, curveParams, endPrice] = await Promise.all([
-    vault.phase(),
-    vault.remainingForSale(),
-    vault.totalRaised(),
-    curve.params().catch(() => null),
-    curve.endPrice().catch(() => 0n),
+    vault.phase(at),
+    vault.remainingForSale(at),
+    vault.totalRaised(at),
+    curve.params(at),
+    curve.endPrice(at),
   ]);
 
-  const lastPrice = await curve.getLastPrice(tokenAddr, remainingForSale, totalRaised).catch(() => args.initialPrice);
+  const lastPrice = await curve.getLastPrice(tokenAddr, remainingForSale, totalRaised, at);
 
   let privacy: any = null;
   if (args.customData && args.customData !== ethers.ZeroAddress) {
     const cd = new ethers.Contract(args.customData, CUSTOM_DATA_ABI, provider);
     const [cfg, totalSealedSold, revealCount, openTradeCount, migrated] = await Promise.all([
-      cd.getPrivacyConfig(),
-      cd.totalSealedSold(),
-      cd.revealCount(),
-      cd.openTradeCount(),
-      cd.migrated(),
+      cd.getPrivacyConfig(at),
+      cd.totalSealedSold(at),
+      cd.revealCount(at),
+      cd.openTradeCount(at),
+      cd.migrated(at),
     ]);
     const commitEnd = Number(cfg.commitEnd);
     const revealEnd = Number(cfg.revealEnd);
@@ -783,16 +800,16 @@ async function hydrateToken(
   }
 
   const [commitLogs, migrateLogs, tradeLogs] = await Promise.all([
-    router.queryFilter(router.filters.SealedCommitted(tokenAddr), ev.blockNumber).catch(() => []),
-    core.queryFilter(core.filters.MigrateExecuted(null, null, tokenAddr), ev.blockNumber).catch(() => []),
+    chain.logs(router, router.filters.SealedCommitted(tokenAddr), ev.blockNumber),
+    chain.logs(core, core.filters.MigrateExecuted(null, null, tokenAddr), ev.blockNumber),
     preloadedTradeLogs !== undefined
       ? Promise.resolve(preloadedTradeLogs)
-      : core.queryFilter(core.filters.TradeExecuted(tokenAddr), ev.blockNumber).catch(() => []),
+      : chain.logs(core, core.filters.TradeExecuted(tokenAddr), ev.blockNumber),
   ]);
 
   const tsMap = await getBlockTimestamps(
     provider,
-    [ev.blockNumber, ...tradeLogs.map((l: any) => l.blockNumber)],
+    [ev, ...tradeLogs],
   );
   let market = buildRealMarketMetrics(tradeLogs, tsMap, latestTs);
   const swaps: Array<{id:string;kind:"buy"|"sell";actor:string;amountPrimary:string;amountSecondary:string;txHash:string;blockNumber:number;logIndex:number}> = [];
@@ -805,47 +822,46 @@ async function hydrateToken(
     try {
       const [decodedPair] = ethers.AbiCoder.defaultAbiCoder().decode(["address"], ml.args.encodedMigratedData);
       if (decodedPair && decodedPair !== ethers.ZeroAddress) pcsPair = decodedPair;
-    } catch {}
+    } catch {
+      throw Error("Invalid migration record");
+    }
   }
 
   let pool: {poolTokens: string; poolQuote: string; poolPrice: number} | undefined;
-  if (privacy?.lifecyclePhase === 3) market = {candles: []};
+  if (privacy?.lifecyclePhase === 3 && !pcsPair) throw Error("Missing migration record");
   if (pcsPair) {
-    try {
-      const pair = new ethers.Contract(pcsPair, [
-        "event Swap(address indexed sender,uint amount0In,uint amount1In,uint amount0Out,uint amount1Out,address indexed to)",
-        "event Sync(uint112 reserve0,uint112 reserve1)",
-        "function token0() view returns (address)",
-        "function token1() view returns (address)",
-        "function getReserves() view returns (uint112,uint112,uint32)",
-      ], provider);
-      const [t0, t1, [r0, r1]] = await Promise.all([pair.token0(), pair.token1(), pair.getReserves()]);
-      const baseFirst = t0.toLowerCase() === tokenAddr.toLowerCase();
-      const [base, quote] = baseFirst ? [t0, t1] : [t1, t0];
-      const [tokens, funds] = baseFirst ? [r0, r1] : [r1, r0];
-      if (base.toLowerCase() === tokenAddr.toLowerCase() && quote.toLowerCase() === m.addresses.wrappedNative.toLowerCase() && funds > 0n && tokens > 0n) {
-        pool = { poolTokens: ethers.formatEther(tokens), poolQuote: ethers.formatEther(funds), poolPrice: Number(funds) / Number(tokens) };
-        // V2 emits Sync immediately before each Swap. Use the post-swap reserve
-        // ratio for OHLC and the actual wrapped-native side for volume.
-        const start = migrateLogs[migrateLogs.length - 1].blockNumber;
-        const [updates, fills] = await Promise.all([pair.queryFilter(pair.filters.Sync(), start),pair.queryFilter(pair.filters.Swap(), start)]);
-        const reserves = new Map(updates.map((log:any) => [log.transactionHash+":"+log.index,log.args]));
-        const points = [];
-        for (const fill of fills as any[]) {
-          const state = reserves.get(fill.transactionHash+":"+(fill.index-1));
-          if (!state || !state[0] || !state[1]) continue;
-          const [t,q] = baseFirst ? [state[0], state[1]] : [state[1],state[0]];
-          const f = fill.args;
-          const buy = (baseFirst ? f.amount0Out : f.amount1Out)>0n;
-          const tokenAmount = baseFirst ? f.amount0In+f.amount0Out : f.amount1In+f.amount1Out;
-          const funds = baseFirst ? f.amount1In+f.amount1Out : f.amount0In+f.amount0Out;
-          points.push({blockNumber:fill.blockNumber,index:fill.index,args:{lastPrice:q*TOKEN_UNIT/t,tokenAmount,curveQuoteAmount:funds,traderQuoteAmount:funds}});
-          swaps.push({id:fill.transactionHash+'-'+fill.index,kind:buy?'buy':'sell',actor:f.to,amountPrimary:Number(ethers.formatEther(tokenAmount)).toLocaleString("en-US",{maximumFractionDigits:2})+' '+args.symbol,amountSecondary:Number(ethers.formatEther(funds)).toFixed(5)+' BNB · V2',txHash:fill.transactionHash,blockNumber:fill.blockNumber,logIndex:fill.index});
-        }
-        market = buildRealMarketMetrics(points, await getBlockTimestamps(provider, points.map(p=>p.blockNumber)), latestTs);
+    market = {candles: []};
+    const pair = new ethers.Contract(pcsPair, [
+      "event Swap(address indexed sender,uint amount0In,uint amount1In,uint amount0Out,uint amount1Out,address indexed to)",
+      "event Sync(uint112 reserve0,uint112 reserve1)",
+      "function token0() view returns (address)",
+      "function token1() view returns (address)",
+      "function getReserves() view returns (uint112,uint112,uint32)",
+    ], provider);
+    const [t0, t1, [r0, r1]] = await Promise.all([pair.token0(at), pair.token1(at), pair.getReserves(at)]);
+    const baseFirst = t0.toLowerCase() === tokenAddr.toLowerCase();
+    const [base, quote] = baseFirst ? [t0, t1] : [t1, t0];
+    const [tokens, funds] = baseFirst ? [r0, r1] : [r1, r0];
+    if (base.toLowerCase() === tokenAddr.toLowerCase() && quote.toLowerCase() === m.addresses.wrappedNative.toLowerCase() && funds > 0n && tokens > 0n) {
+      pool = { poolTokens: ethers.formatEther(tokens), poolQuote: ethers.formatEther(funds), poolPrice: Number(funds) / Number(tokens) };
+      // V2 emits Sync immediately before each Swap. Use the post-swap reserve
+      // ratio for OHLC and the actual wrapped-native side for volume.
+      const start = migrateLogs[migrateLogs.length - 1].blockNumber;
+      const [updates, fills] = await Promise.all([chain.logs(pair, pair.filters.Sync(), start),chain.logs(pair, pair.filters.Swap(), start)]);
+      const reserves = new Map(updates.map((log:any) => [log.transactionHash+":"+log.index,log.args]));
+      const points = [];
+      for (const fill of fills as any[]) {
+        const state = reserves.get(fill.transactionHash+":"+(fill.index-1));
+        if (!state || !state[0] || !state[1]) continue;
+        const [t,q] = baseFirst ? [state[0], state[1]] : [state[1],state[0]];
+        const f = fill.args;
+        const buy = (baseFirst ? f.amount0Out : f.amount1Out)>0n;
+        const tokenAmount = baseFirst ? f.amount0In+f.amount0Out : f.amount1In+f.amount1Out;
+        const funds = baseFirst ? f.amount1In+f.amount1Out : f.amount0In+f.amount0Out;
+        points.push({blockHash:fill.blockHash,blockNumber:fill.blockNumber,index:fill.index,args:{lastPrice:q*TOKEN_UNIT/t,tokenAmount,curveQuoteAmount:funds,traderQuoteAmount:funds}});
+        swaps.push({id:fill.transactionHash+'-'+fill.index,kind:buy?'buy':'sell',actor:f.to,amountPrimary:Number(ethers.formatEther(tokenAmount)).toLocaleString("en-US",{maximumFractionDigits:2})+' '+args.symbol,amountSecondary:Number(ethers.formatEther(funds)).toFixed(5)+' BNB · V2',txHash:fill.transactionHash,blockNumber:fill.blockNumber,logIndex:fill.index});
       }
-    } catch {
-      // A missing pool quote must never silently fall back to the final curve price.
+      market = buildRealMarketMetrics(points, await getBlockTimestamps(provider, points), latestTs);
     }
   }
   const metadata = await fetchMetadataSafe(args.tokenMetaUri);
@@ -893,40 +909,48 @@ async function hydrateToken(
 
 app.get("/api/tokens", async (c) => {
   try {
-    const m = loadManifest();
-    const provider = getProvider(m.rpcUrl);
+    const m = deployment;
+    const provider = rpc;
     const latest = await provider.getBlock("latest");
-    const latestNum = latest?.number ?? 0;
-    const latestTs = latest?.timestamp ?? Math.floor(Date.now() / 1000);
-    const cacheKey = `${m.addresses.core}:${latestNum}:${latestTs}`;
+    if (!latest?.hash) throw Error("Missing latest block");
+    const chain = snapshot(provider, latest);
+    const latestTs = latest.timestamp;
+    const cacheKey = `${m.addresses.core}:${latest.hash}`;
     const cached = tokensListCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
       return c.json(cached.data);
     }
 
     const core = new ethers.Contract(m.addresses.core, CORE_ABI, provider);
-    // P1-6 Fix: Always scan from deployBlock (never drop tokens after 5k blocks!)
-    const fromBlock = Number(m.deployBlock || 0);
-    const logs = await core.queryFilter(core.filters.TokenCreated(null, BigInt(m.presetId)), fromBlock);
-    const items = await Promise.all(logs.reverse().map((ev) => hydrateToken(provider, m, ev, latestTs)));
+    // Keep older launches discoverable when the head advances.
+    const fromBlock = m.deployBlock;
+    const logs = await chain.logs(core, core.filters.TokenCreated(null, BigInt(m.presetId)), fromBlock);
+    const items = [];
+    logs.reverse();
+    for (let i=0; i<logs.length; i+=4) {
+      items.push(...await Promise.all(logs.slice(i,i+4).map(ev => hydrateToken(provider, m, ev, chain))));
+    }
+    await chain.verify();
     const payload = { tokens: items, blockTimestamp: latestTs };
     tokensListCache.clear();
     tokensListCache.set(cacheKey, { ts: Date.now(), data: payload });
     return c.json(payload);
-  } catch (err: any) {
-    return c.json({ error: err.message }, 500);
+  } catch {
+    return c.json({ error: "Market data unavailable. Retry shortly." }, 503);
   }
 });
 
 app.get("/api/tokens/:address", async (c) => {
   try {
-    const m = loadManifest();
-    const provider = getProvider(m.rpcUrl);
+    const m = deployment;
+    const provider = rpc;
+    if (!ethers.isAddress(c.req.param("address"))) return c.json({ error: "Invalid token address" }, 400);
     const tokenAddr = ethers.getAddress(c.req.param("address"));
     const latest = await provider.getBlock("latest");
-    const latestNum = latest?.number ?? 0;
-    const latestTs = latest?.timestamp ?? Math.floor(Date.now() / 1000);
-    const cacheKey = `${m.addresses.core}:${tokenAddr.toLowerCase()}:${latestNum}:${latestTs}`;
+    if (!latest?.hash) throw Error("Missing latest block");
+    const chain = snapshot(provider, latest);
+    const latestTs = latest.timestamp;
+    const cacheKey = `${m.addresses.core}:${tokenAddr.toLowerCase()}:${latest.hash}`;
     const cached = tokenDetailCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
       return c.json(cached.data);
@@ -935,24 +959,20 @@ app.get("/api/tokens/:address", async (c) => {
     const core = new ethers.Contract(m.addresses.core, CORE_ABI, provider);
     const router = new ethers.Contract(m.addresses.router, ROUTER_ABI, provider);
 
-    // P1-6 Fix: Resolve exact createBlock via core.tokens(tokenAddr) first so direct lookup ALWAYS works!
-    const runtime = await core.tokens(tokenAddr).catch(() => null);
-    const searchFrom = runtime && runtime.exists ? Number(runtime.createBlock) : Number(m.deployBlock || 0);
-    const searchTo = runtime && runtime.exists ? Number(runtime.createBlock) : "latest";
-
-    const createLogs = await core.queryFilter(core.filters.TokenCreated(null, null, null, tokenAddr), searchFrom, searchTo);
+    const created = await chain.logs(core, core.filters.TokenCreated(null, BigInt(m.presetId)), m.deployBlock);
+    const createLogs = created.filter((log: any) => log.args.token === tokenAddr);
     if (!createLogs.length) return c.json({ error: "Token not found on this OpenFourCore" }, 404);
 
     const [tradeLogs, commitLogs, revealLogs, refundLogs, stealthLogs, exitLogs] = await Promise.all([
-      core.queryFilter(core.filters.TradeExecuted(tokenAddr), createLogs[0].blockNumber),
-      router.queryFilter(router.filters.SealedCommitted(tokenAddr), createLogs[0].blockNumber),
-      router.queryFilter(router.filters.SealedRevealed(tokenAddr), createLogs[0].blockNumber),
-      router.queryFilter(router.filters.ExpiredCommitmentRefunded(tokenAddr), createLogs[0].blockNumber),
-      router.queryFilter(router.filters.StealthAnnouncement(tokenAddr), createLogs[0].blockNumber),
-      router.queryFilter(router.filters.StealthExited(tokenAddr), createLogs[0].blockNumber),
+      chain.logs(core, core.filters.TradeExecuted(tokenAddr), createLogs[0].blockNumber),
+      chain.logs(router, router.filters.SealedCommitted(tokenAddr), createLogs[0].blockNumber),
+      chain.logs(router, router.filters.SealedRevealed(tokenAddr), createLogs[0].blockNumber),
+      chain.logs(router, router.filters.ExpiredCommitmentRefunded(tokenAddr), createLogs[0].blockNumber),
+      chain.logs(router, router.filters.StealthAnnouncement(tokenAddr), createLogs[0].blockNumber),
+      chain.logs(router, router.filters.StealthExited(tokenAddr), createLogs[0].blockNumber),
     ]);
 
-    const {candles,swaps, ...tokenInfo} = await hydrateToken(provider, m, createLogs[0], latestTs, tradeLogs);
+    const {candles,swaps, ...tokenInfo} = await hydrateToken(provider, m, createLogs[0], chain, tradeLogs);
 
     // P2-2 Fix: Deduplicate TradeExecuted rows whose txHash is already represented by SealedRevealed or StealthExited
     const revealTxSet = new Set(revealLogs.map((l: any) => l.transactionHash.toLowerCase()));
@@ -1097,22 +1117,24 @@ app.get("/api/tokens/:address", async (c) => {
         blockNumber: l.blockNumber,
       })),
     };
+    await chain.verify();
     if (tokenDetailCache.size > 64) tokenDetailCache.clear();
     tokenDetailCache.set(cacheKey, { ts: Date.now(), data: payload });
     return c.json(payload);
-  } catch (err: any) {
-    return c.json({ error: err.message }, 500);
+  } catch {
+    return c.json({ error: "Market data unavailable. Retry shortly." }, 503);
   }
 });
 
 // 9. Local Fork Time-Travel Helper (Strictly disabled outside chainId 31337)
 app.post("/api/dev/advance-time", async (c) => {
   try {
-    const m = loadManifest();
+    const m = deployment;
     if (Number(m.chainId) !== 31337) return c.json({ error: "Only available on local fork (chainId 31337)" }, 403);
     const body = await c.req.json();
     const seconds = Math.min(86400, Math.max(1, Number(body.seconds || 305)));
-    const provider = getProvider(m.rpcUrl);
+    const provider = rpc;
+    await assertChain(provider, 31337);
     await provider.send("evm_increaseTime", [seconds]);
     await provider.send("evm_mine", []);
     const b = await provider.getBlock("latest");

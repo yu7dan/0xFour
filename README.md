@@ -47,6 +47,8 @@ If a relay reply is lost, the app checks the router before showing success or of
 
 ```sh
 node scripts/check-local.cjs --fresh   # immediately after launch, omit --fresh as windows expire
+node scripts/check-deployment.cjs local
+node scripts/check-backend.cjs
 node scripts/check-orders.cjs
 node scripts/check-backup.cjs
 node scripts/check-wallet.cjs
@@ -54,5 +56,7 @@ npm --prefix web run typecheck
 npm --prefix backend run typecheck
 (cd openfour-docs/developer/startup && ../node_modules/.bin/hardhat test --network hardhat test/zeroxfour.test.js)
 ```
+
+For a separate, disposable fork run `./start-local.command --check-relay` with the demo ports free. It tests concurrent submissions and chain rollback, then stops. See [公测前的部署核对](docs/TESTNET.md) for the read-only deployment checks.
 
 Change contracts and tests in `protocol/`. Run `node scripts/setup.mjs --sync` to copy changes into the local toolkit before testing. The setup script guards against overwriting independent edits. See [third-party notices](NOTICE.md).

@@ -123,3 +123,11 @@ The in-memory Hardhat suite uses mocks for boundary conditions. The launcher sep
 | **One-time account tracking** | A fresh signing key can authorize a relayed exit from the router. | The one-time address is public. The browser generates independent keys, so a scan of announcements cannot recover the signing key. The browser vault and downloaded backup are encrypted separately. Pre-upgrade entries remain plaintext until migration. Loss of both the local state and backup makes the keys unrecoverable. |
 | **Empty-commit griefing (slot squatting)** | Expired unrevealed commitments can be refunded after `revealEnd` with a `2%` (200 bps) timeout fee sent to treasury. | The router owner can update this fee up to 10%. The applicable rate may change before a refund. |
 | **Multiple identities** | The module applies caps by committer or nullifier. | One person can control several eligible identities. The exported disclosure JSON is a user-provided record and requires independent verification. |
+
+## 6. Market reads and the local relay
+
+Each response pins contract reads and log ranges to a single block. Event streams are scoped by address, topics and starting block within one verified deployment. The server reads up to 1,000 blocks per page by default. Set `LOG_BLOCK_SPAN` to an integer from 1 through 10,000 to change it. Concurrent reads of the same stream at the same head share work. The previous head must still be an ancestor to extend a stream. A replacement or rewind causes a rescan. Failed scans do not advance their cursor. The API reports unavailable data on RPC errors instead of returning a fabricated empty history.
+
+The cache holds up to 256 streams in memory. A restart or eviction triggers a fresh scan. Each stream can still grow with its event count. This design depends on the RPC returning complete pages and retaining the requested history.
+
+One local relay queue serializes both reveals and exits through confirmation. Identical pending calldata shares one job. The queue accepts 16 distinct jobs including the active job, then returns HTTP 429. Each job checks the local chain and simulates the call before sending. Losing a client connection does not cancel a queued transaction. A stuck confirmation can stall the queue. There is no durable transaction journal or cross-process nonce coordination.

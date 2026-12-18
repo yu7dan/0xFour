@@ -1,6 +1,10 @@
 #!/bin/bash
 # Start a fresh, temporary 0xFour demo on loopback only. Ctrl+C stops the demo.
 set -euo pipefail
+if (( $# > 1 )) || [[ "$#" == 1 && "$1" != "--check-relay" ]]; then
+  echo "Usage: ./start-local.command [--check-relay]"
+  exit 2
+fi
 if ! command -v node >/dev/null; then
   for bin in "$HOME"/.local/opt/node-v*-darwin-*/bin /opt/homebrew/bin /usr/local/bin; do
     if [ -x "$bin/node" ]; then export PATH="$bin:$PATH"; break; fi
@@ -57,6 +61,12 @@ done
 echo "4/4  准备三个阶段的行情"
 cd "$ROOT"
 node scripts/seed-curve.cjs
+if [[ "${1:-}" == "--check-relay" ]]; then
+  echo "在本次新建的临时分叉上检查并发揭晓与提取，完成后自动停止。"
+  node scripts/check-deployment.cjs
+  node scripts/check-relay.cjs "$$"
+  exit 0
+fi
 curl -fsS -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":2,"method":"evm_setIntervalMining","params":[10000]}' "$RPC_URL" >/dev/null
 cd web
 ./node_modules/.bin/next start -H 127.0.0.1 -p 3000 >"$LOGS/web.log" 2>&1 &
