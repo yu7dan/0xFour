@@ -26,9 +26,9 @@ import {
   generateStealthDestination,
   shortAddr,
   signStealthExitOrder,
-  upsertReceipt,
-  upsertStealthPosition,
+  walletRejected,
 } from "@/lib/api";
+import type { DeviceVault } from "@/lib/deviceVault";
 import type { OrderWitness } from "@/lib/vaultBackup";
 import { PublicRecord } from "./PublicRecord";
 import { PriceChart } from "./PriceChart";
@@ -75,7 +75,8 @@ interface Props {
   receipts: LocalReceipt[];
   stealthPositions: StealthPosition[];
   getSigner: () => Promise<ethers.Signer>;
-  onVaultUpdated: () => void;
+  vault: DeviceVault | null;
+  openVault: () => void;
   onRefresh: () => Promise<void>;
   onBack: () => void;
   notify: (msg: string, tone?: "ok" | "err") => void;
@@ -104,7 +105,8 @@ export function TokenTerminal({
   receipts,
   stealthPositions,
   getSigner,
-  onVaultUpdated,
+  vault,
+  openVault,
   onRefresh,
   onBack,
   notify,
@@ -379,7 +381,7 @@ export function TokenTerminal({
   );
 
   async function handleCommit() {
-    if (!health) return;
+    if (!health || !vault) return;
     setBusy(true);
     try {
       const signer = await getSigner();
@@ -419,20 +421,20 @@ export function TokenTerminal({
       );
 
       // P0-2 & P0-5 Fix: Persist stealth key BEFORE broadcasting so it can never be lost!
-      if (stealthOn) {
-        upsertStealthPosition({
-          owner: walletAddr,
-          id: `${tk.address.toLowerCase()}-${stealth.stealthAddress.toLowerCase()}`,
-          tokenAddress: tk.address,
-          tokenSymbol: tk.symbol,
-          stealthAddress: stealth.stealthAddress,
-          stealthPrivateKey: stealth.stealthPrivateKey,
-          ephemeralPubKey: stealth.ephemeralPubKey,
-          viewTag: stealth.viewTag,
-          source: "reveal",
-          createdAt: Date.now(),
-        });
-      }
+      const position: StealthPosition | undefined = stealthOn
+        ? {
+            owner: walletAddr,
+            id: `${tk.address.toLowerCase()}-${stealth.stealthAddress.toLowerCase()}`,
+            tokenAddress: tk.address,
+            tokenSymbol: tk.symbol,
+            stealthAddress: stealth.stealthAddress,
+            stealthPrivateKey: stealth.stealthPrivateKey,
+            ephemeralPubKey: stealth.ephemeralPubKey,
+            viewTag: stealth.viewTag,
+            source: "reveal",
+            createdAt: Date.now(),
+          }
+        : undefined;
 
       if (p?.zkEnabled && !witnessFor()) throw Error(t.zkPassStatusMissing);
       const draft: LocalReceipt = {
@@ -453,7 +455,8 @@ export function TokenTerminal({
         revealed: false,
         createdAt: Date.now(),
       };
-      upsertReceipt(draft);
+      await vault.saveReceipt(draft, position);
+      vault.assertOpen();
 
       const tx = await router.commitOrder(tk.address, commitHash, {
         value: bucketWei,
@@ -470,21 +473,20 @@ export function TokenTerminal({
         .find((ev: any) => ev?.name === "SealedCommitted");
       const commitId = parsed?.args?.commitId;
       if (!commitId) throw Error("Missing receipt event");
-      upsertReceipt({ ...draft, commitId });
+      await vault.saveReceipt({ ...draft, commitId });
 
-      onVaultUpdated();
       await onRefresh();
       await loadBalances();
       notify(`${t.toastCommitted} (${bucket} BNB)`, "ok");
     } catch (err: any) {
-      notify(friendlyError(err), "err");
+      notify(friendlyError(err, lang === "zh"), "err");
     } finally {
       setBusy(false);
     }
   }
 
   async function handleReveal(rec: LocalReceipt) {
-    if (!health || !p || busy) return;
+    if (!health || !p || busy || !vault) return;
     setRevealNote(undefined);
     setWorkingId(rec.commitId);
     const provider = new ethers.JsonRpcProvider(health.rpcUrl, undefined, {
@@ -537,6 +539,7 @@ export function TokenTerminal({
           return orderStatus(verifiedStatus(rec, onChain), p, block.timestamp);
         },
         async () => {
+          vault.assertOpen();
           if (useRelayerReveal) {
             await apiPost(
               "/api/relay/reveal",
@@ -579,8 +582,8 @@ export function TokenTerminal({
         },
       );
       if (result.state === "revealed") {
-        upsertReceipt({ ...rec, revealed: true });
-        onVaultUpdated();
+        await vault.saveReceipt({ ...rec, revealed: true });
+
         notify(
           rec.stealthPrivateKey
             ? l(
@@ -591,7 +594,7 @@ export function TokenTerminal({
           "ok",
         );
       } else if (result.state === "reveal") {
-        const rejected = ethers.isError(result.error, "ACTION_REJECTED");
+        const rejected = walletRejected(result.error);
         setRevealNote({
           id: rec.commitId,
           canSwitch: useRelayerReveal,
@@ -654,13 +657,13 @@ export function TokenTerminal({
       );
       const tx = await router.refundExpiredCommitment(rec.commitId);
       await tx.wait();
-      upsertReceipt({ ...rec, refunded: true });
-      onVaultUpdated();
+      await vault?.saveReceipt({ ...rec, refunded: true });
+
       await onRefresh();
       await loadBalances();
       notify(t.toastRefunded, "ok");
     } catch (err: any) {
-      notify(friendlyError(err), "err");
+      notify(friendlyError(err, lang === "zh"), "err");
     } finally {
       setBusy(false);
     }
@@ -681,7 +684,8 @@ export function TokenTerminal({
           if (stealthOn) {
             const s = generateStealthDestination();
             // P0-2 Fix: Save StealthPosition BEFORE broadcasting so stealthPrivateKey is NEVER lost!
-            upsertStealthPosition({
+            if (!vault) throw Error("Vault locked");
+            await vault.savePosition({
               owner: walletAddr,
               id: `${tk.address.toLowerCase()}-${s.stealthAddress.toLowerCase()}`,
               tokenAddress: tk.address,
@@ -693,7 +697,7 @@ export function TokenTerminal({
               source: "stealth_buy",
               createdAt: Date.now(),
             });
-            onVaultUpdated();
+            vault.assertOpen();
             const router = new ethers.Contract(
               health.addresses.router,
               ZEROXFOUR_ROUTER_ABI,
@@ -800,7 +804,7 @@ export function TokenTerminal({
       await onRefresh();
       await loadBalances();
     } catch (err: any) {
-      notify(friendlyError(err), "err");
+      notify(friendlyError(err, lang === "zh"), "err");
     } finally {
       setBusy(false);
     }
@@ -843,6 +847,8 @@ export function TokenTerminal({
         deadline: deadline.toString(),
         withdrawRawTokens,
       };
+      if (!vault) throw Error("Vault locked");
+      vault.assertOpen();
       const signature = await signStealthExitOrder({
         chainId: health.chainId,
         routerAddress: health.addresses.router,
@@ -850,6 +856,7 @@ export function TokenTerminal({
         order,
       });
 
+      vault.assertOpen();
       const res = await apiPost<{
         ok: boolean;
         bnbOut: string;
@@ -878,7 +885,7 @@ export function TokenTerminal({
       await onRefresh();
       await loadBalances();
     } catch (err: any) {
-      notify(friendlyError(err), "err");
+      notify(friendlyError(err, lang === "zh"), "err");
     } finally {
       setBusy(false);
     }
@@ -937,7 +944,7 @@ export function TokenTerminal({
       await onRefresh();
       notify(`${t.toastTimeAdvanced} (+${delta}s)`, "ok");
     } catch (err: any) {
-      notify(friendlyError(err), "err");
+      notify(friendlyError(err, lang === "zh"), "err");
     } finally {
       setBusy(false);
     }
@@ -1022,6 +1029,10 @@ export function TokenTerminal({
     ) : (
       <p>{l("Verifying allowlist…", "正在核验白名单…")}</p>
     );
+  const needsVault =
+    !!walletAddr &&
+    !vault &&
+    (sealed || (phase === 2 && !selling && stealthOn));
   const canOrder =
     valid &&
     !!bucket &&
@@ -1209,7 +1220,17 @@ export function TokenTerminal({
               {l("Maximum deposit 2 BNB", "押金档位最高 2 BNB")}
             </p>
           ) : null}
-          {p?.zkEnabled && eligibilityInfo}
+          {p?.zkEnabled &&
+            (vault ? (
+              eligibilityInfo
+            ) : (
+              <p>
+                {l(
+                  "Open your vault to verify eligibility.",
+                  "打开保险库核验白名单资格。",
+                )}
+              </p>
+            ))}
         </>
       ) : (
         <>
@@ -1238,19 +1259,27 @@ export function TokenTerminal({
         className="wide primary"
         disabled={
           busy ||
-          (!!walletAddr && (sealed ? !canOrder : !valid || quoteOutWei <= 0n))
+          (!!walletAddr &&
+            !needsVault &&
+            (sealed ? !canOrder : !valid || quoteOutWei <= 0n))
         }
         onClick={() =>
-          !walletAddr ? onConnect() : setModal(sealed ? "order" : "swap")
+          !walletAddr
+            ? onConnect()
+            : needsVault
+              ? openVault()
+              : setModal(sealed ? "order" : "swap")
         }
       >
         {busy
           ? "…"
           : !walletAddr
             ? l("Connect wallet", "连接钱包")
-            : sealed
-              ? l("Review order", "核对认购")
-              : l("Review swap", "核对交易")}
+            : needsVault
+              ? l("Open vault", "打开保险库")
+              : sealed
+                ? l("Review order", "核对认购")
+                : l("Review swap", "核对交易")}
       </button>
       <div className="hint">
         {sealed
@@ -1720,6 +1749,10 @@ export function TokenTerminal({
                     <button className="primary wide" onClick={onConnect}>
                       {l("Connect wallet", "连接钱包")}
                     </button>
+                  ) : !vault ? (
+                    <button className="wide primary" onClick={openVault}>
+                      {l("Open vault to see orders", "打开保险库查看订单")}
+                    </button>
                   ) : pendingReceipts.length ? (
                     <>
                       <label className="row">
@@ -1781,6 +1814,14 @@ export function TokenTerminal({
                       </button>
                     )}
                   </div>
+                  {walletAddr && !vault && (
+                    <button className="wide gray" onClick={openVault}>
+                      {l(
+                        "Open vault for private positions",
+                        "打开保险库查看一次性账户",
+                      )}
+                    </button>
+                  )}
                   {exitReceipt &&
                     exitReceipt.owner === walletAddr &&
                     exitReceipt.token === tk.address && (
@@ -1940,8 +1981,8 @@ export function TokenTerminal({
           {modal === "privacy" ? (
             <p>
               {l(
-                "The payer and deposit are public. Revealing publishes the budget and recipient. Proof inputs and one-time keys are stored in plaintext in this browser. Use Portfolio to create an encrypted backup.",
-                "付款人与押金公开，揭晓会关联金额、接收人和订单。证明资料与一次性密钥以明文保存在当前浏览器。请在资产页创建加密备份。",
+                "The payer and deposit are public. Revealing publishes the budget and recipient. Proof inputs and one-time keys are stored in your encrypted vault. Use Portfolio to create an encrypted backup.",
+                "付款人与押金公开，揭晓会关联金额、接收人和订单。证明资料与一次性密钥保存在本地加密保险库中。请在资产页创建加密备份。",
               )}
             </p>
           ) : modal === "clock" ? (

@@ -1,5 +1,6 @@
+import { walletRejected } from "./wallet";
+export { walletRejected } from "./wallet";
 import {
-  vaultKeys,
   validateWitness,
   fieldModulus,
   type OrderWitness,
@@ -279,73 +280,6 @@ export interface ZkIdentityPass {
   createdAt: number;
 }
 
-const RECEIPTS_KEY = vaultKeys.orders;
-const STEALTH_KEY = vaultKeys.positions;
-const ZK_PASS_KEY = vaultKeys.identity;
-
-export function loadAllReceipts(): LocalReceipt[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = JSON.parse(localStorage.getItem(RECEIPTS_KEY) || "[]");
-    return Array.isArray(raw) ? raw : [];
-  } catch {
-    return [];
-  }
-}
-
-export function upsertReceipt(rec: LocalReceipt): LocalReceipt[] {
-  if (typeof window === "undefined") return [];
-  const list = loadAllReceipts();
-  const idx = list.findIndex(
-    (x) =>
-      x.commitId.toLowerCase() === rec.commitId.toLowerCase() ||
-      (x.commitId === x.commitHash && x.commitHash === rec.commitHash),
-  );
-  if (idx >= 0) list[idx] = rec;
-  else list.unshift(rec);
-  localStorage.setItem(RECEIPTS_KEY, JSON.stringify(list));
-  return list;
-}
-
-export function loadAllStealthPositions(): StealthPosition[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = JSON.parse(localStorage.getItem(STEALTH_KEY) || "[]");
-    return Array.isArray(raw) ? raw : [];
-  } catch {
-    return [];
-  }
-}
-
-export function upsertStealthPosition(pos: StealthPosition): StealthPosition[] {
-  if (typeof window === "undefined") return [];
-  const list = loadAllStealthPositions();
-  const idx = list.findIndex(
-    (x) =>
-      x.tokenAddress.toLowerCase() === pos.tokenAddress.toLowerCase() &&
-      x.stealthAddress.toLowerCase() === pos.stealthAddress.toLowerCase(),
-  );
-  if (idx >= 0) list[idx] = pos;
-  else list.unshift(pos);
-  localStorage.setItem(STEALTH_KEY, JSON.stringify(list));
-  return list;
-}
-
-export function loadZkPass(): ZkIdentityPass | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = localStorage.getItem(ZK_PASS_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-export function saveZkPass(pass: ZkIdentityPass) {
-  if (typeof window === "undefined") return;
-  localStorage.setItem(ZK_PASS_KEY, JSON.stringify(pass));
-}
-
 // Client-side Poseidon helper (lazy-loaded once in browser)
 let _poseidonCache: Promise<any> | null = null;
 export function getBrowserPoseidon() {
@@ -370,7 +304,6 @@ export async function createRandomZkPass(
     label,
     createdAt: Date.now(),
   };
-  saveZkPass(pass);
   return pass;
 }
 
@@ -390,7 +323,6 @@ export async function deriveZkPassFromSignature(
     label: `Derived (${shortAddr(addr)})`,
     createdAt: Date.now(),
   };
-  saveZkPass(pass);
   return pass;
 }
 
@@ -650,7 +582,17 @@ export function fmtCountdown(targetUnix: number, nowUnix: number): string {
   return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
-export function friendlyError(err: any): string {
+export function friendlyError(err: any, zh = false): string {
+  if (walletRejected(err))
+    return zh ? "已取消钱包请求。" : "Wallet request declined.";
+  if (err?.name === "QuotaExceededError")
+    return zh
+      ? "保险库存储空间不足，请检查浏览器空间。"
+      : "Vault storage full. Check browser storage.";
+  if (err?.message === "Vault locked" || err?.message === "Vault changed")
+    return zh
+      ? "保险库已锁定或更新，请重新解锁。"
+      : "Vault locked or changed. Unlock again.";
   const msg = String(
     err?.shortMessage || err?.reason || err?.message || "Transaction failed",
   );

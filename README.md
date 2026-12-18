@@ -12,7 +12,7 @@ A sealed-order token launchpad built on [Four.meme OpenFour](https://github.com/
 2. **Curve trading** — inspect trades, candles and remaining supply. Trade from the connected wallet or use a separate one-time account. The fixed-price allocation is finite. Reveal order can affect execution.
 3. **Graduated** — inspect the migration transaction and PancakeSwap V2 pool. Migration checks liquidity and handles residual sale dust.
 
-The funding address, deposit tier and time are public. Revealing discloses order details. Membership proofs hide the secret used to qualify. Reusing addresses can link transactions. Browser storage contains plaintext secrets, and a public wallet address alone cannot recover an order.
+The funding address, deposit tier and time are public. Revealing discloses order details. Membership proofs hide the secret used to qualify. Reusing addresses can link transactions. A wallet address alone cannot recover an order. New private records require an encrypted browser vault. Legacy records stay unencrypted until you complete migration.
 
 ## Run locally
 
@@ -27,9 +27,15 @@ node scripts/setup.mjs
 
 Setup checks out pinned upstream sources, installs locked dependencies, generates **demo-only** proving material and compiles the contracts. The launcher builds the app, forks block 148973271, deploys on chain 31337 and seeds sample markets. Open [127.0.0.1:3000](http://127.0.0.1:3000). Ports 3000, 4000 and 8545 must be free. Keep the services on loopback. Ctrl+C stops the demo. Relaunching creates a new chain with fresh state.
 
+## Open the browser vault
+
+Public markets and public event records work without a password. Connect the local test wallet, go to **Portfolio → Open vault** and choose a separate vault password of at least 12 characters. Do not enter a wallet password, recovery phrase or private key. If you used an older build, close older tabs and select **Protect records** to encrypt the existing identity, receipts and one-time keys. A single vault covers all wallets on this browser origin. Migration verifies the saved ciphertext before removing the old entries.
+
+Refresh, disconnect, account switching and 15 minutes of inactivity lock the vault. The browser cannot reset a lost password. Anyone with access to the unlocked page can see sensitive data. Use a separate encrypted backup and keep its password safe.
+
 ## Back up a sealed order
 
-Open **Portfolio → Encrypted backup**. Save the encrypted JSON and keep the password separately. On a fresh browser, reconnect the same wallet to the same deployment, choose **Restore from file**, decrypt and review. A different browser identity is preserved unless you explicitly select replacement. New ZK receipts include their original secret and Merkle path so they can generate a fresh proof even when the browser identity changes. Older receipts may need the original identity and list. Back it up before replacing it. Losing the password prevents backup recovery. Restarting the demo creates a different deployment.
+Open **Portfolio → Encrypted backup**. Save the encrypted JSON and keep the password separately. On a fresh browser, reconnect the same wallet to the same deployment, create or unlock the local vault, choose **Restore from file**, decrypt and review. A different browser identity is preserved unless you explicitly select replacement. New ZK receipts include their original secret and Merkle path so they can generate a fresh proof even when the browser identity changes. Older receipts may need the original identity and list. Back it up before replacing it. Losing the password prevents backup recovery. Restarting the demo creates a different deployment.
 
 ## Verify a reveal
 
@@ -43,6 +49,7 @@ If a relay reply is lost, the app checks the router before showing success or of
 node scripts/check-local.cjs --fresh   # immediately after launch, omit --fresh as windows expire
 node scripts/check-orders.cjs
 node scripts/check-backup.cjs
+node scripts/check-wallet.cjs
 npm --prefix web run typecheck
 npm --prefix backend run typecheck
 (cd openfour-docs/developer/startup && ../node_modules/.bin/hardhat test --network hardhat test/zeroxfour.test.js)

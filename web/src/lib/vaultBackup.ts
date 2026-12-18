@@ -63,7 +63,10 @@ function bytes(s: string, length?: number) {
   check(typeof s === "string" && ethers.isHexString(s, length ?? true));
   return Uint8Array.from(ethers.getBytes(s));
 }
-async function key(password: string, salt: Uint8Array<ArrayBuffer>) {
+export async function deriveVaultKey(
+  password: string,
+  salt: Uint8Array<ArrayBuffer>,
+) {
   check(password.trim().length >= 12 && password.length <= 1024);
   const raw = await crypto.subtle.importKey(
     "raw",
@@ -88,7 +91,7 @@ export async function encryptVault(data: VaultData, password: string) {
     iv = random(12);
   const encrypted = await crypto.subtle.encrypt(
     params(iv),
-    await key(password, salt),
+    await deriveVaultKey(password, salt),
     encoder.encode(JSON.stringify(data)),
   );
   const file = JSON.stringify({
@@ -111,7 +114,7 @@ export async function decryptVault(
   check(envelope.format === format && typeof envelope.data === "string");
   const decrypted = await crypto.subtle.decrypt(
     params(bytes(envelope.iv, 12)),
-    await key(password, bytes(envelope.salt, 16)),
+    await deriveVaultKey(password, bytes(envelope.salt, 16)),
     Uint8Array.from(ethers.decodeBase64(envelope.data)),
   );
   const data: VaultData = JSON.parse(new TextDecoder().decode(decrypted));
@@ -221,24 +224,22 @@ export async function validateVault(
   unique(positions.map((p) => p.id));
 }
 
-// Read again at confirmation time. Preserve unrelated accounts and newer local
-// receipts. An identified transaction may replace its own pre-broadcast draft.
-export function restoreVault(
-  store: Storage,
+export type VaultContents = Pick<
+  VaultData,
+  "identity" | "orders" | "positions"
+>;
+
+// Pure merge. The caller persists the entire encrypted result in a single write.
+export function mergeVault(
+  current: VaultContents,
   data: VaultData,
-  expectedIdentity: string | undefined,
+  expectedIdentity: string,
   replace: boolean,
-) {
-  const { orders, positions, identity } = vaultKeys;
-  const before = [orders, positions, identity].map((k) => store.getItem(k));
-  const receipts: LocalReceipt[] = JSON.parse(before[0] ?? "[]");
-  const accounts: StealthPosition[] = JSON.parse(before[1] ?? "[]");
-  const previous = JSON.parse(before[2] ?? "null");
-  check(
-    previous?.commitmentDec === expectedIdentity &&
-      Array.isArray(receipts) &&
-      Array.isArray(accounts),
-  );
+): VaultContents {
+  const { identity: previous } = current;
+  check(previous.commitmentDec === expectedIdentity);
+  const receipts = [...current.orders];
+  const accounts = [...current.positions];
   for (const r of data.orders) {
     const found = receipts.findIndex(
       (x) => x.commitHash === r.commitHash && same(x.committer, r.committer),
@@ -266,20 +267,9 @@ export function restoreVault(
           (!found.owner || same(found.owner, data.scope.wallet)),
       );
   }
-  const active: ZkIdentityPass =
-    previous && !replace ? previous : data.identity;
-  const keys = [orders, positions, identity];
-  const saved = [receipts, accounts, active].map((x) => JSON.stringify(x));
-  let i = 0;
-  try {
-    for (; i < keys.length; i++) store.setItem(keys[i], saved[i]);
-  } catch (err) {
-    while (i-- > 0) {
-      const prior = before[i];
-      if (prior === null) store.removeItem(keys[i]);
-      else store.setItem(keys[i], prior);
-    }
-    throw err;
-  }
-  return active;
+  return {
+    orders: receipts,
+    positions: accounts,
+    identity: replace ? data.identity : previous,
+  };
 }

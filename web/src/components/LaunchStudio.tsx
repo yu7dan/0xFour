@@ -19,6 +19,7 @@ import { Allocation, Avatar, Bnb, Dialog, Icon, KV } from "./UI";
 interface Props {
   walletAddr: string;
   onConnect: () => void;
+  openVault: () => void;
   lang: Lang;
   health: HealthInfo | null;
   zkPass: ZkIdentityPass | null;
@@ -30,6 +31,7 @@ interface Props {
 export function LaunchStudio({
   walletAddr,
   onConnect,
+  openVault,
   lang,
   health,
   zkPass,
@@ -160,7 +162,7 @@ export function LaunchStudio({
       }
       notify(t.toastLogoUploaded, "ok");
     } catch (err: any) {
-      notify(friendlyError(err), "err");
+      notify(friendlyError(err, lang === "zh"), "err");
     } finally {
       setBusy(false);
     }
@@ -199,7 +201,7 @@ export function LaunchStudio({
         "ok",
       );
     } catch (err: any) {
-      notify(friendlyError(err), "err");
+      notify(friendlyError(err, lang === "zh"), "err");
     } finally {
       setBusy(false);
     }
@@ -285,7 +287,7 @@ export function LaunchStudio({
         created ? ethers.getAddress(ethers.dataSlice(created, 12)) : undefined,
       );
     } catch (err: any) {
-      notify(friendlyError(err), "err");
+      notify(friendlyError(err, lang === "zh"), "err");
     } finally {
       setBusy(false);
     }
@@ -577,10 +579,15 @@ export function LaunchStudio({
                   <div className="tags">
                     <button
                       className="gray"
-                      disabled={!zkPass}
-                      onClick={() => appendCommitment(zkPass!.commitmentDec)}
+                      onClick={() =>
+                        zkPass
+                          ? appendCommitment(zkPass.commitmentDec)
+                          : openVault()
+                      }
                     >
-                      {l("Add my identity", "添加我的身份")}
+                      {zkPass
+                        ? l("Add my identity", "添加我的身份")
+                        : l("Open vault to add identity", "打开保险库添加身份")}
                     </button>
                     <button
                       className="gray"

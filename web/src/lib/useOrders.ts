@@ -6,8 +6,8 @@ import {
   ZEROXFOUR_ROUTER_ABI,
   TokenDetailResponse,
   apiGet,
-  upsertReceipt,
 } from "./api";
+import type { DeviceVault } from "./deviceVault";
 import { StatusMap, verifiedStatus } from "./lifecycle";
 
 interface Book {
@@ -23,7 +23,7 @@ export function useOrders(
   health: HealthInfo | null,
   receipts: LocalReceipt[],
   wallet: string,
-  onChange: () => void,
+  vault: DeviceVault | null,
 ) {
   const [book, setBook] = useState<Book>(empty);
   const rpc = health?.rpcUrl,
@@ -35,7 +35,7 @@ export function useOrders(
     wallet,
   ].join("/");
   useEffect(() => {
-    if (!rpc || !routerAddress || !wallet || !receipts.length) {
+    if (!vault || !rpc || !routerAddress || !wallet || !receipts.length) {
       setBook(empty);
       return;
     }
@@ -97,8 +97,8 @@ export function useOrders(
       const penaltyBps = await fee;
       if (cancelled) return;
       if (recovered.length) {
-        recovered.forEach(upsertReceipt);
-        onChange();
+        for (const receipt of recovered) await vault!.saveReceipt(receipt);
+        if (cancelled) return;
       }
       setBook({ scope, statuses, penaltyBps });
     }
@@ -109,14 +109,6 @@ export function useOrders(
       cancelled = true;
       provider.destroy();
     };
-  }, [
-    rpc,
-    routerAddress,
-    health?.blockNumber,
-    scope,
-    receipts,
-    onChange,
-    wallet,
-  ]);
+  }, [rpc, routerAddress, health?.blockNumber, scope, receipts, vault, wallet]);
   return book.scope === scope ? book : empty;
 }

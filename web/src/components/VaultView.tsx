@@ -15,13 +15,13 @@ import {
   fmtCompactNum,
   friendlyError,
   shortAddr,
-  upsertReceipt,
 } from "@/lib/api";
 
 import { Coin, Bnb, Copy, KV, Icon, Badge } from "./UI";
 import { ERC20_ABI } from "@/lib/api";
 import { getOrderTasks, StatusMap, orderStatus } from "@/lib/lifecycle";
 import { OrderInfo, orderLabel } from "./OrderInfo";
+import type { DeviceVault } from "@/lib/deviceVault";
 interface Props {
   commitStatuses: StatusMap;
   penaltyBps?: bigint;
@@ -29,7 +29,8 @@ interface Props {
   wallOffset: number;
   showOrders: boolean;
   onOrders: (open: boolean) => void;
-  onVaultUpdated: () => void;
+  vault: DeviceVault;
+  lock: () => void;
   walletAddr: string;
   lang: Lang;
   health: HealthInfo | null;
@@ -39,7 +40,7 @@ interface Props {
   receipts: LocalReceipt[];
   stealthPositions: StealthPosition[];
   getSigner: () => Promise<ethers.Signer>;
-  onZkPassChange: (p: ZkIdentityPass) => void;
+
   onSelectToken: (addr: string) => void;
   onRefresh: () => Promise<void>;
   notify: (msg: string, tone?: "ok" | "err") => void;
@@ -52,7 +53,8 @@ export function VaultView({
   wallOffset,
   showOrders,
   onOrders,
-  onVaultUpdated,
+  vault,
+  lock,
   walletAddr,
   lang,
   health,
@@ -62,7 +64,7 @@ export function VaultView({
   receipts,
   stealthPositions,
   getSigner,
-  onZkPassChange,
+
   onSelectToken,
   onRefresh,
   notify,
@@ -132,10 +134,10 @@ export function VaultView({
     try {
       const signer = await getSigner();
       const pass = await deriveZkPassFromSignature(signer);
-      onZkPassChange(pass);
+      await vault.setIdentity(pass);
       notify(t.toastZkDerived, "ok");
     } catch (err: any) {
-      notify(friendlyError(err), "err");
+      notify(friendlyError(err, lang === "zh"), "err");
     } finally {
       setBusy(false);
     }
@@ -145,10 +147,10 @@ export function VaultView({
     setBusy(true);
     try {
       const pass = await createRandomZkPass();
-      onZkPassChange(pass);
+      await vault.setIdentity(pass);
       notify(t.toastZkGenerated, "ok");
     } catch (err: any) {
-      notify(friendlyError(err), "err");
+      notify(friendlyError(err, lang === "zh"), "err");
     } finally {
       setBusy(false);
     }
@@ -166,12 +168,11 @@ export function VaultView({
       );
       const tx = await router.refundExpiredCommitment(rec.commitId);
       await tx.wait();
-      upsertReceipt({ ...rec, refunded: true });
-      onVaultUpdated();
+      await vault.saveReceipt({ ...rec, refunded: true });
       notify(t.toastRefunded, "ok");
       await onRefresh();
     } catch (err: any) {
-      notify(friendlyError(err), "err");
+      notify(friendlyError(err, lang === "zh"), "err");
     } finally {
       setBusy(false);
     }
@@ -349,11 +350,17 @@ export function VaultView({
             </button>
           </div>
           <section className="panel">
-            <h3>{l("Browser identity", "浏览器身份")}</h3>
+            <div className="between">
+              <h3>{l("Browser identity", "浏览器身份")}</h3>
+              <button className="mini gray" onClick={lock}>
+                <Icon name="shield-check" />
+                {l("Lock", "锁定")}
+              </button>
+            </div>
             <p>
               {l(
-                "Only share your public commitment. Identity and one-time keys are stored locally without encryption.",
-                "只分享公开承诺值。身份与一次性密钥以明文存储在本机。",
+                "Share only your public commitment. Your vault locks on refresh or after 15 minutes idle.",
+                "只分享公开承诺值。保险库在刷新或闲置 15 分钟后锁定。",
               )}
             </p>
             {zkPass && <Copy value={zkPass.commitmentDec} />}
@@ -381,10 +388,7 @@ export function VaultView({
                 }}
                 l={l}
                 notify={notify}
-                onChange={(pass) => {
-                  onZkPassChange(pass);
-                  onVaultUpdated();
-                }}
+                vault={vault}
               />
             )}
             <details className="section">

@@ -1,3 +1,12 @@
+// Load TypeScript through the backend's locked development dependency.
+require("node:module").createRequire(
+  require.resolve("../backend/package.json"),
+)("tsx/cjs");
+const {
+  DeviceVault,
+  deviceMode,
+  deviceKey,
+} = require("../web/src/lib/deviceVault.ts");
 const { test, before } = require("node:test");
 const assert = require("node:assert/strict");
 const { ethers } = require("../web/node_modules/ethers");
@@ -6,7 +15,7 @@ const {
   encryptVault,
   decryptVault,
   validateVault,
-  restoreVault,
+  mergeVault,
   vaultKeys,
 } = require("../web/src/lib/vaultBackup.ts");
 const random = () => ethers.hexlify(ethers.randomBytes(32));
@@ -134,7 +143,6 @@ class Store extends Map {
   }
 }
 test("merge twice, preserve other wallets, newer receipts and original identity unless explicitly replaced", () => {
-  const store = new Store();
   const other = {
     ...order,
     committer: address(),
@@ -142,26 +150,157 @@ test("merge twice, preserve other wallets, newer receipts and original identity 
     commitHash: random(),
   };
   const prior = { ...data.identity, commitmentDec: "23" };
-  store.set(vaultKeys.orders, JSON.stringify([other]));
-  store.set(vaultKeys.identity, JSON.stringify(prior));
-  assert.deepEqual(restoreVault(store, data, "23", false), prior);
-  assert.deepEqual(JSON.parse(store.get(vaultKeys.orders)), [order, other]);
-  assert.deepEqual(JSON.parse(store.get(vaultKeys.positions)), [account]);
+  const merged = mergeVault(
+    { identity: prior, orders: [other], positions: [] },
+    data,
+    "23",
+    false,
+  );
+  assert.deepEqual(merged, {
+    identity: prior,
+    orders: [order, other],
+    positions: [account],
+  });
   const local = [{ ...order, revealed: true }, other];
-  store.set(vaultKeys.orders, JSON.stringify(local));
-  assert.deepEqual(restoreVault(store, data, "23", true), data.identity);
-  assert.deepEqual(JSON.parse(store.get(vaultKeys.orders)), local);
-  assert.deepEqual(JSON.parse(store.get(vaultKeys.positions)), [account]);
-  assert.throws(() => restoreVault(store, data, "23", true));
+  const replaced = mergeVault({ ...merged, orders: local }, data, "23", true);
+  assert.deepEqual(replaced, {
+    identity: data.identity,
+    orders: local,
+    positions: [account],
+  });
+  assert.throws(() => mergeVault(replaced, data, "23", true));
 });
-test("partial writes roll back on storage quota failure", () => {
-  const store = new Store([[vaultKeys.orders, "[]"]]);
-  store.setItem = (k, v) => {
-    if (k === vaultKeys.identity) throw Error("Quota");
-    store.set(k, v);
+const legacy = () =>
+  new Store(
+    Object.entries(vaultKeys).map(([k, v]) => [v, JSON.stringify(data[k])]),
+  );
+const open = (store, pw = password) =>
+  DeviceVault.open(store, deviceMode(store), pw, async () => data.identity);
+test("legacy migration preserves every record, removes plaintext and relocks", async () => {
+  const store = legacy();
+  assert.equal(deviceMode(store), "migrate");
+  const v = await open(store);
+  assert.deepEqual([...store.keys()], [deviceKey]);
+  const text = store.get(deviceKey);
+  for (const secret of [
+    password,
+    data.identity.secretDec,
+    account.stealthPrivateKey,
+    order.salt,
+    order.commitHash,
+  ])
+    assert(!text.includes(secret));
+  v.lock();
+  assert.equal(v.snapshot(), null);
+  await assert.rejects(v.saveReceipt(order), /locked/);
+  await assert.rejects(open(store, random()));
+  assert.equal(store.get(deviceKey), text);
+  const again = await open(store);
+  assert.deepEqual(again.snapshot(), {
+    identity: data.identity,
+    orders: data.orders,
+    positions: data.positions,
+  });
+});
+test("low storage blocks migration and preserves every original entry", async () => {
+  const store = legacy(),
+    before = [...store];
+  store.setItem = () => {
+    throw Error("Quota");
   };
-  assert.throws(() => restoreVault(store, data, undefined, true), /Quota/);
-  assert.deepEqual([...store], [[vaultKeys.orders, "[]"]]);
+  await assert.rejects(open(store), /Quota/);
+  assert.deepEqual([...store], before);
+});
+test("interrupted cleanup resumes only after password verification", async () => {
+  const store = legacy();
+  const remove = store.removeItem.bind(store);
+  store.removeItem = (k) => {
+    if (k === vaultKeys.positions) throw Error("Interrupted");
+    remove(k);
+  };
+  await assert.rejects(open(store), /Interrupted/);
+  store.removeItem = remove;
+  assert(store.has(deviceKey) && store.has(vaultKeys.positions));
+  await assert.rejects(open(store, random()));
+  assert(store.has(vaultKeys.positions));
+  const v = await open(store);
+  assert.deepEqual(v.snapshot().positions, [account]);
+  assert.deepEqual([...store.keys()], [deviceKey]);
+});
+test("corrupt or conflicting legacy data never gets silently overwritten", async () => {
+  const bad = legacy();
+  bad.set(vaultKeys.orders, "invalid");
+  await assert.rejects(open(bad));
+  assert.equal(bad.get(vaultKeys.orders), "invalid");
+  assert(!bad.has(deviceKey));
+  const store = legacy();
+  await open(store);
+  store.set(vaultKeys.orders, "[]");
+  await assert.rejects(open(store), /conflict/);
+  assert.equal(store.get(vaultKeys.orders), "[]");
+});
+test("a corrupt ciphertext cannot create a replacement identity", async () => {
+  const store = new Store();
+  await open(store);
+  const row = JSON.parse(store.get(deviceKey));
+  row.ciphertext =
+    (row.ciphertext[0] === "A" ? "B" : "A") + row.ciphertext.slice(1);
+  store.set(deviceKey, JSON.stringify(row));
+  await assert.rejects(open(store));
+  assert.equal(store.get(deviceKey), JSON.stringify(row));
+});
+test("draft and one-time key are persisted together, each write uses a new IV", async () => {
+  const store = new Store();
+  const v = await open(store);
+  const iv = () => JSON.parse(store.get(deviceKey)).iv;
+  const first = iv();
+  const draft = { ...order, commitId: order.commitHash };
+  await v.saveReceipt(draft, account);
+  const second = iv();
+  assert.notEqual(second, first);
+  assert.deepEqual((await open(store)).snapshot().positions, [account]);
+  await v.saveReceipt(order);
+  assert.notEqual(iv(), second);
+  assert.equal(v.snapshot().orders.length, 1);
+  assert.equal(v.snapshot().orders[0].commitId, order.commitId);
+  const before = store.get(deviceKey);
+  store.setItem = () => {
+    throw Error("Quota");
+  };
+  await assert.rejects(v.saveReceipt({ ...order, revealed: true }), /Quota/);
+  assert.equal(v.snapshot().orders[0].revealed, false);
+  assert.equal(store.get(deviceKey), before);
+});
+test("writes serialize and stale tabs cannot overwrite newer orders", async () => {
+  const store = new Store(),
+    a = await open(store),
+    b = await open(store);
+  await Promise.all([a.saveReceipt(order), a.savePosition(account)]);
+  await assert.rejects(b.setIdentity(data.identity), /changed/);
+  assert.equal(b.snapshot(), null);
+  const saved = (await open(store)).snapshot();
+  assert.deepEqual(saved.orders, [order]);
+  assert.deepEqual(saved.positions, [account]);
+});
+test("locking cancels queued saves and cancelled setup does not install a vault", async () => {
+  const store = new Store();
+  const aborted = new AbortController();
+  aborted.abort();
+  await assert.rejects(
+    DeviceVault.open(
+      store,
+      "create",
+      password,
+      async () => data.identity,
+      aborted.signal,
+    ),
+  );
+  assert.equal(store.size, 0);
+  const v = await open(store);
+  const saving = v.saveReceipt(order);
+  v.lock();
+  await assert.rejects(saving, /locked/);
+  assert.deepEqual((await open(store)).snapshot().orders, []);
 });
 
 const { validateWitness } = require("../web/src/lib/vaultBackup.ts");
@@ -214,11 +353,12 @@ test("merge a saved order path without replacing another browser identity and re
     [vaultKeys.identity, JSON.stringify(local)],
     [vaultKeys.orders, JSON.stringify([order])],
   ]);
-  assert.deepEqual(
-    restoreVault(store, backup, local.commitmentDec, false),
-    local,
-  );
-  const [restored] = JSON.parse(store.getItem(vaultKeys.orders));
+  const vault = await open(store);
+  await vault.restore(backup, local.commitmentDec, false);
+  vault.lock();
+  const recovered = (await open(store)).snapshot();
+  assert.deepEqual(recovered.identity, local);
+  const [restored] = recovered.orders;
   assert.deepEqual(restored.witness, witness);
   const { secretDec, rootDec, pathElements, pathIndices } = restored.witness;
   const tokenAddress = BigInt(restored.tokenAddress).toString();

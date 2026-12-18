@@ -1,20 +1,20 @@
 "use client";
 import { useState } from "react";
-import { poseidonDecimal, shortAddr, type ZkIdentityPass } from "@/lib/api";
+import { poseidonDecimal, shortAddr } from "@/lib/api";
 import {
   maxBackupBytes,
   encryptVault,
   decryptVault,
   validateVault,
-  restoreVault,
   type VaultData,
 } from "@/lib/vaultBackup";
+import type { DeviceVault } from "@/lib/deviceVault";
 import { Dialog, Icon, KV } from "./UI";
 
 interface Props {
   current: VaultData;
   l: (a: string, b: string) => string;
-  onChange: (pass: ZkIdentityPass) => void;
+  vault: DeviceVault;
   notify: (message: string, tone?: "ok" | "err") => void;
 }
 export function BackupPanel(props: Props) {
@@ -43,7 +43,7 @@ export function BackupPanel(props: Props) {
 function BackupDialog({
   current,
   l,
-  onChange,
+  vault,
   notify,
   save,
   close,
@@ -101,13 +101,12 @@ function BackupDialog({
         setReview(data);
         return;
       } else {
-        const active = restoreVault(
-          localStorage,
+        await vault.restore(
           review,
           current.identity.commitmentDec,
           !!different && replace,
         );
-        onChange(active);
+
         notify(
           different && !replace
             ? l(

@@ -1742,3 +1742,32 @@ dialog::backdrop {
   margin: 0;
   accent-color: var(--accent);
 }
+
+.vault-gate {
+  max-width: 440px;
+  margin: clamp(36px, 10vh, 120px) auto;
+  padding: 32px;
+}
+.vault-mark {
+  display: grid;
+  place-items: center;
+  width: 50px;
+  height: 50px;
+  margin: 0 auto 16px;
+  border-radius: 15px;
+  background: var(--tint);
+  color: var(--accent);
+}
+.vault-gate .primary {
+  margin-top: 8px;
+  width: 100%;
+}
+.migration-notice {
+  gap: 10px;
+  font-size: 13px;
+  margin-bottom: 16px;
+}
+.migration-notice button {
+  flex-shrink: 0;
+  background: var(--card);
+}
