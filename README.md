@@ -4,7 +4,7 @@ A sealed-order token launchpad built on [Four.meme OpenFour](https://github.com/
 
 **Local demo by default.** The app uses an isolated Hardhat fork of BSC testnet. Use the local test wallet. Never deposit real funds or import a personal key. The contracts have not been independently audited.
 
-[Watch the 2 min 25 sec walkthrough](https://github.com/yu7dan/0xFour/raw/refs/heads/main/docs/0xFour.mp4) · English and Chinese captions. All screenshots show test balances on local forks.
+[Explore the walkthrough by chapter](https://yu7dan.github.io/0xFour/) · [Download the 2 min 25 sec video](https://yu7dan.github.io/0xFour/0xFour.mp4) · English and Chinese captions. The walkthrough uses screenshots captured on local forks. The public site cannot sign or submit transactions.
 
 ![0xFour markets on the local fork](docs/markets.png)
 
