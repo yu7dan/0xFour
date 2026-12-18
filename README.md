@@ -1,6 +1,6 @@
 # 0xFour
 
-A sealed-order token launchpad built on [Four.meme OpenFour](https://github.com/four-meme-community/openfour-docs) for the BNB Chain privacy track. [中文体验指南](docs/本地体验.md) · [Architecture and privacy limits](docs/ARCHITECTURE.md)
+A sealed-order token launchpad built on [Four.meme OpenFour](https://github.com/four-meme-community/openfour-docs) for the BNB Chain privacy track. [中文体验指南](docs/本地体验.md) · [Demo guide](docs/DEMO.md) · [Architecture and privacy limits](docs/ARCHITECTURE.md)
 
 **Local demo by default.** The app uses an isolated Hardhat fork of BSC testnet. Use the local test wallet. Never deposit real funds or import a personal key. The contracts have not been independently audited.
 

@@ -157,6 +157,18 @@
         position: relative;
         box-shadow: 0 14px 35px -24px #16153544;
       }
+      #buffer {
+        position: absolute;
+        left: 12px;
+        top: 12px;
+        max-width: calc(100% - 24px);
+        background: #17162ae6;
+        color: white;
+        border-radius: 8px;
+        padding: 7px 12px;
+        font-size: 13px;
+        pointer-events: none;
+      }
       video {
         width: 100%;
         aspect-ratio: 1.5;
@@ -340,12 +352,13 @@
         <div class="screen">
           <video
             controls
-            preload="metadata"
+            preload="none"
             playsinline
             poster="markets.png"
             aria-label="0xFour demo · English and Chinese captions"
             src="0xFour.mp4"
           ></video>
+          <div id="buffer" role="status" hidden></div>
         </div>
         <aside>
           <h2 data-zh="演示章节 · 02:25">Walkthrough · 02:25</h2>
@@ -487,7 +500,25 @@
         el("label").textContent = chapters[i][zh ? 4 : 3];
         el("detail").textContent = chapters[i][zh ? 6 : 5];
       }
+      let requested = null;
+      const status = el("buffer");
+      function videoStatus(loading) {
+        status.hidden = !movie.error && !loading;
+        status.textContent = movie.error
+          ? zh ? "视频加载失败，可尝试下载演示。" : "Video unavailable. Try downloading the video."
+          : zh ? "正在加载视频…" : "Loading video…";
+      }
+      movie.onloadedmetadata = () => {
+        if (requested !== null) {
+          movie.currentTime = requested;
+          requested = null;
+        }
+      };
+      movie.onwaiting = movie.onseeking = () => videoStatus(true);
+      movie.onplaying = movie.oncanplay = movie.onerror = () => videoStatus(false);
+      movie.onpause = () => videoStatus(false);
       function render() {
+        videoStatus(!status.hidden);
         document.documentElement.lang = zh ? "zh-CN" : "en";
         el("lang").textContent = zh ? "EN" : "中文";
         labels.forEach(([n, s]) => (n.textContent = zh ? n.dataset.zh : s));
@@ -501,9 +532,12 @@
               .join(":");
             b.append(t);
             b.onclick = () => {
-              movie.currentTime = s + 0.25;
+              if (movie.error) movie.load();
+              if (movie.readyState === 0) requested = s + 0.25;
+              else movie.currentTime = s + 0.25;
+              videoStatus(true);
               show(i);
-              movie.play().catch(() => {});
+              movie.play().catch(() => videoStatus(false));
               if (innerWidth < 1024) movie.scrollIntoView({ block: "nearest" });
             };
             return b;
@@ -512,6 +546,7 @@
         show(active);
       }
       movie.ontimeupdate = () => {
+        if (requested !== null || movie.seeking) return;
         const i = chapters.filter((c) => c[0] <= movie.currentTime).length - 1;
         if (i >= 0 && active !== i) show(i);
       };
