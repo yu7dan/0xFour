@@ -1,4 +1,5 @@
 "use client";
+import { OrderResult } from "./OrderResult";
 import { BackupPanel } from "./BackupPanel";
 import React, { useEffect, useState } from "react";
 import { ethers } from "ethers";
@@ -22,6 +23,7 @@ import { ERC20_ABI } from "@/lib/api";
 import { getOrderTasks, StatusMap, orderStatus } from "@/lib/lifecycle";
 import { OrderInfo, orderLabel } from "./OrderInfo";
 import type { DeviceVault } from "@/lib/deviceVault";
+import { RefundDialog, type RefundReview } from "./RefundDialog";
 interface Props {
   commitStatuses: StatusMap;
   penaltyBps?: bigint;
@@ -42,6 +44,7 @@ interface Props {
   stealthPositions: StealthPosition[];
   getSigner: () => Promise<ethers.Signer>;
 
+  onOrder: (receipt: LocalReceipt) => void;
   onSelectToken: (addr: string) => void;
   onRefresh: () => Promise<void>;
   notify: (msg: string, tone?: "ok" | "err") => void;
@@ -67,11 +70,15 @@ export function VaultView({
   stealthPositions,
   getSigner,
 
+  onOrder,
   onSelectToken,
   onRefresh,
   notify,
 }: Props) {
   const t = DICT[lang];
+  const [resultId, showResult] = useState("");
+  const settled = receipts.find((r) => r.commitId === resultId);
+  const [refundReview, reviewRefund] = useState<RefundReview>();
   const [busy, setBusy] = useState(false);
   const [balances, setBalances] = useState<Record<string, bigint>>({});
   const [tab, setTab] = useState(0);
@@ -159,28 +166,6 @@ export function VaultView({
     }
   }
 
-  async function handleClaimRefund(rec: LocalReceipt) {
-    if (!health) return;
-    setBusy(true);
-    try {
-      const signer = await getSigner();
-      const router = new ethers.Contract(
-        health.addresses.router,
-        ZEROXFOUR_ROUTER_ABI,
-        signer,
-      );
-      const tx = await router.refundExpiredCommitment(rec.commitId);
-      await tx.wait();
-      await vault.saveReceipt({ ...rec, refunded: true });
-      notify(t.toastRefunded, "ok");
-      await onRefresh();
-    } catch (err: any) {
-      notify(friendlyError(err, lang === "zh"), "err");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   const copyText = (val: string) => {
     navigator.clipboard?.writeText(val);
     notify(t.copied, "ok");
@@ -209,6 +194,26 @@ export function VaultView({
   const positions = stealthPositions.filter((p) => balances[p.id] > 0n);
   return (
     <div className="create">
+      {health && settled && vault && (
+        <OrderResult
+          key={settled.commitId}
+          receipt={settled}
+          health={health}
+          zh={zh}
+          close={() => showResult("")}
+        />
+      )}
+      {refundReview && health && vault && (
+        <RefundDialog
+          review={refundReview}
+          health={health}
+          vault={vault}
+          getSigner={getSigner}
+          onRefresh={onRefresh}
+          zh={zh}
+          close={() => reviewRefund(undefined)}
+        />
+      )}
       <div className="between">
         <h1>{l("Portfolio", "资产")}</h1>
         <Copy value={walletAddr} />
@@ -280,6 +285,9 @@ export function VaultView({
                       {a ? <Coin token={a} /> : r.tokenSymbol}
                       <Bnb>{r.bucketBnb}</Bnb>
                     </div>
+                    <KV label={l("Private budget", "个人预算")}>
+                      <Bnb>{r.actualSpendBnb}</Bnb>
+                    </KV>
                     <KV label={l("Order", "订单")}>
                       <Copy value={r.commitId} />
                     </KV>
@@ -294,20 +302,40 @@ export function VaultView({
                     />
                     <div className="between">
                       <small>{orderLabel(state, zh)}</small>
-                      {a && (
-                        <button onClick={() => onSelectToken(a.address)}>
-                          {state === "reveal"
-                            ? l("Reveal", "揭晓")
-                            : l("View", "查看")}{" "}
-                          ↗
+                      {state === "revealed" || state === "refunded" ? (
+                        <button
+                          className="gray"
+                          onClick={() => showResult(r.commitId)}
+                        >
+                          {l("Verify result", "核对明细")}{" "}
+                          <Icon name="shield-check" />
                         </button>
+                      ) : (
+                        a && (
+                          <button
+                            className={state === "reveal" ? "primary" : "gray"}
+                            onClick={() =>
+                              status === 1
+                                ? onOrder(r)
+                                : onSelectToken(a.address)
+                            }
+                          >
+                            {state === "reveal"
+                              ? l("Reveal", "揭晓")
+                              : l("View", "查看")}{" "}
+                            ↗
+                          </button>
+                        )
                       )}
                     </div>
                     {state === "refund" && (
                       <button
                         className="wide primary"
                         disabled={busy || penaltyBps == null}
-                        onClick={() => handleClaimRefund(r)}
+                        onClick={() =>
+                          penaltyBps != null &&
+                          reviewRefund({ receipt: r, fee: penaltyBps })
+                        }
                       >
                         {l("Request refund", "申请退款")}
                       </button>
@@ -315,6 +343,15 @@ export function VaultView({
                   </div>
                 );
               })}
+              {section === 1 &&
+                receipts.some((r) => commitStatuses[r.commitId] === 0) && (
+                  <p className="notice">
+                    {l(
+                      "Unconfirmed submissions are in History. Check your wallet before placing another order.",
+                      "有未确认的认购记录，请在「历史」中查看并核对钱包，避免重复下单。",
+                    )}
+                  </p>
+                )}
               {failed && (
                 <p className="notice">
                   {l(

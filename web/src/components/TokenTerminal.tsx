@@ -1,5 +1,6 @@
 "use client";
-import { verifyExit, submitWalletExit } from "@/lib/orderCheck";
+import { OrderResult } from "./OrderResult";
+import { verifyExit, submitWalletExit, checkDeposit } from "@/lib/orderCheck";
 import { sealedTerms } from "@/lib/terms";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { explorerLink } from "@/lib/network";
@@ -60,7 +61,8 @@ import {
   projectLink,
   scheduleTime,
 } from "@/lib/lifecycle";
-import { OrderInfo, orderLabel } from "./OrderInfo";
+import { OrderInfo, orderLabel, LateCost } from "./OrderInfo";
+import { RefundDialog, type RefundReview } from "./RefundDialog";
 interface Props {
   commitStatuses: StatusMap;
   penaltyBps?: bigint;
@@ -82,6 +84,8 @@ interface Props {
   openVault: () => void;
   onRefresh: () => Promise<void>;
   onBack: () => void;
+  focusOrder: string;
+  onOrders: () => void;
   notify: (msg: string, tone?: "ok" | "err") => void;
 }
 
@@ -112,6 +116,8 @@ export function TokenTerminal({
   openVault,
   onRefresh,
   onBack,
+  focusOrder,
+  onOrders,
   notify,
 }: Props) {
   const t = DICT[lang];
@@ -120,6 +126,9 @@ export function TokenTerminal({
   const phase = p?.lifecyclePhase ?? 2;
 
   const [tab, setTab] = useState(0);
+  const [resultId, showResult] = useState("");
+  const settled = receipts.find((r) => r.commitId === resultId);
+  const [refundReview, reviewRefund] = useState<RefundReview>();
   const [busy, setBusy] = useState(false);
   const [provingStep, setProvingStep] = useState<string | null>(null);
 
@@ -155,6 +164,8 @@ export function TokenTerminal({
   const [modal, setModal] = useState<
     "order" | "swap" | "privacy" | "clock" | null
   >(null);
+  const [saved, setSaved] = useState<{ id: string; hash: string }>();
+  const [depositTx, setDepositTx] = useState("");
   const [stealthOn, setStealthOn] = useState(false);
 
   // Reveal state
@@ -196,6 +207,10 @@ export function TokenTerminal({
     setStealthBals({});
 
     setModal(null);
+    setSaved(undefined);
+    showResult("");
+    setDepositTx("");
+    reviewRefund(undefined);
     setRailTab((v) => (v === "stealth" ? "buy" : v));
   }, [walletAddr]);
   const tokenReceipts = useMemo(
@@ -395,12 +410,25 @@ export function TokenTerminal({
   const expiredReceipts = pendingReceipts.filter((r) =>
     ["refund", "soldOut"].includes(stateOf(r)),
   );
+  const confirmed = tokenReceipts.find((r) => r.commitId === saved?.id);
+  const focusReady =
+    !!focusOrder && pendingReceipts.some((r) => r.commitId === focusOrder);
+  useEffect(() => {
+    if (!focusReady) return;
+    const el = document.querySelector<HTMLElement>("[data-order-focus]");
+    if (el) {
+      el.focus({ preventScroll: true });
+      el.scrollIntoView({ block: "center" });
+    }
+  }, [focusReady, focusOrder, phase]);
+
   const checkingOrders = tokenReceipts.some((r) =>
     ["checking", "unavailable"].includes(stateOf(r)),
   );
 
   async function handleCommit() {
-    if (!health || !vault || !canOrder) return;
+    if (!health || !vault || !canOrder || busy) return;
+    let broadcast = false;
     setBusy(true);
     try {
       const signer = await getSigner();
@@ -494,27 +522,34 @@ export function TokenTerminal({
       const tx = await router.commitOrder(tk.address, commitHash, {
         value: bucketWei,
       });
+      broadcast = true;
+      setDepositTx(tx.hash);
       const rec = await tx.wait();
-      const parsed = rec.logs
-        .map((l: any) => {
-          try {
-            return router.interface.parseLog(l);
-          } catch {
-            return null;
-          }
-        })
-        .find((ev: any) => ev?.name === "SealedCommitted");
-      const commitId = parsed?.args?.commitId;
-      if (!commitId) throw Error("Missing receipt event");
+      const commitId = checkDeposit(
+        health.addresses.router,
+        draft,
+        tx.hash,
+        rec,
+      );
       await vault.saveReceipt({ ...draft, commitId });
+      vault.assertOpen();
+      setSaved({ id: commitId, hash: tx.hash });
+      setDepositTx("");
       setActualSpend("");
       setMin("");
 
       await onRefresh();
       await loadBalances();
-      notify(`${t.toastCommitted} (${bucket} BNB)`, "ok");
     } catch (err: any) {
-      notify(friendlyError(err, lang === "zh"), "err");
+      if (broadcast)
+        notify(
+          l(
+            "Check the deposit transaction and order history before retrying.",
+            "请先核对押金交易和订单历史，避免重复提交。",
+          ),
+          "err",
+        );
+      else notify(friendlyError(err, lang === "zh"), "err");
     } finally {
       setBusy(false);
     }
@@ -618,16 +653,7 @@ export function TokenTerminal({
       );
       if (result.state === "revealed") {
         await vault.saveReceipt({ ...rec, revealed: true });
-
-        notify(
-          rec.stealthPrivateKey
-            ? l(
-                "Revealed · one-time account credited",
-                "已揭晓，代币已记入一次性账户",
-              )
-            : l("Revealed · tokens sent to wallet", "已揭晓，代币已转入钱包"),
-          "ok",
-        );
+        showResult(rec.commitId);
       } else if (result.state === "reveal") {
         const rejected = walletRejected(result.error);
         setRevealNote({
@@ -676,30 +702,6 @@ export function TokenTerminal({
       provider.destroy();
       setWorkingId("");
       setProvingStep(null);
-      setBusy(false);
-    }
-  }
-
-  async function handleClaimRefund(rec: LocalReceipt) {
-    if (!health) return;
-    setBusy(true);
-    try {
-      const signer = await getSigner();
-      const router = new ethers.Contract(
-        health.addresses.router,
-        ZEROXFOUR_ROUTER_ABI,
-        signer,
-      );
-      const tx = await router.refundExpiredCommitment(rec.commitId);
-      await tx.wait();
-      await vault?.saveReceipt({ ...rec, refunded: true });
-
-      await onRefresh();
-      await loadBalances();
-      notify(t.toastRefunded, "ok");
-    } catch (err: any) {
-      notify(friendlyError(err, lang === "zh"), "err");
-    } finally {
       setBusy(false);
     }
   }
@@ -1182,6 +1184,9 @@ export function TokenTerminal({
       <KV label={l("Current late fee", "当前逾期费率")}>
         {penaltyBps === undefined ? "—" : Number(penaltyBps) / 100 + "%"}
       </KV>
+      {penaltyBps !== undefined && bucket && (
+        <LateCost bucket={bucket} bps={penaltyBps} zh={zh} />
+      )}
       <KV label={l("Minimum tokens", "最少获得")}>
         {minTokens} {tk.symbol}
       </KV>
@@ -1476,7 +1481,12 @@ export function TokenTerminal({
   );
   const orderRows = (rows: LocalReceipt[]) =>
     rows.map((r) => (
-      <div key={r.commitId} className="note section">
+      <div
+        key={r.commitId}
+        data-order-focus={focusOrder === r.commitId ? true : undefined}
+        tabIndex={-1}
+        className="note section"
+      >
         <Copy value={r.commitId} />
         <KV label={l("Budget", "认购金额")}>
           <Bnb>{r.actualSpendBnb}</Bnb>
@@ -1548,7 +1558,10 @@ export function TokenTerminal({
           <button
             className="primary wide"
             disabled={busy || penaltyBps == null}
-            onClick={() => handleClaimRefund(r)}
+            onClick={() =>
+              penaltyBps != null &&
+              reviewRefund({ receipt: r, fee: penaltyBps })
+            }
           >
             {l("Refund expired deposit", "退回逾期押金")}
           </button>
@@ -1586,6 +1599,26 @@ export function TokenTerminal({
   ];
   return (
     <>
+      {health && settled && vault && (
+        <OrderResult
+          key={settled.commitId}
+          receipt={settled}
+          health={health}
+          zh={zh}
+          close={() => showResult("")}
+        />
+      )}
+      {refundReview && health && vault && (
+        <RefundDialog
+          review={refundReview}
+          health={health}
+          vault={vault}
+          getSigner={getSigner}
+          onRefresh={onRefresh}
+          zh={zh}
+          close={() => reviewRefund(undefined)}
+        />
+      )}
       <div className="between crumb">
         <button className="gray" onClick={onBack}>
           <Icon name="arrow-left" />
@@ -1937,7 +1970,34 @@ export function TokenTerminal({
                       : l("Reveal orders", "揭晓订单")}
                   </h2>
                   {phase === 0 ? (
-                    form
+                    <>
+                      {depositTx && (
+                        <p role="status" className="notice">
+                          {busy
+                            ? l("Confirming deposit", "正在核对押金")
+                            : l(
+                                "Check transaction before retrying",
+                                "重试前请核对交易",
+                              )}{" "}
+                          <Copy value={depositTx} />
+                        </p>
+                      )}
+                      {pendingReceipts.length > 0 && (
+                        <div className="order-saved">
+                          <button className="wide gray" onClick={onOrders}>
+                            <Icon name="bell" />
+                            {l("Saved orders", "已认购")} ·{" "}
+                            {pendingReceipts.length} <Icon name="arrow-right" />
+                          </button>
+                          {orderRows(
+                            pendingReceipts.filter(
+                              (r) => r.commitId === focusOrder,
+                            ),
+                          )}
+                        </div>
+                      )}
+                      {form}
+                    </>
                   ) : !walletAddr ? (
                     <button className="primary wide" onClick={onConnect}>
                       {l("Connect wallet", "连接钱包")}
@@ -2202,6 +2262,59 @@ export function TokenTerminal({
           </div>,
           mobile,
         )}
+      {saved && confirmed && vault && p && (
+        <Dialog
+          title={l("Deposit confirmed", "押金已确认")}
+          close={() => setSaved(undefined)}
+        >
+          <div className="receipt-hero">
+            <Avatar token={tk} size={42} chain />
+            <div>
+              <strong>
+                {tk.symbol} · {l("Sealed order", "密封认购")}
+              </strong>
+              <small>
+                {l(
+                  "Receipt saved in your encrypted vault",
+                  "凭证已存入本机加密保险库",
+                )}
+              </small>
+            </div>
+          </div>
+          <KV label={l("Public deposit", "公开押金")}>
+            <Bnb>{confirmed.bucketBnb}</Bnb>
+          </KV>
+          <KV label={l("Private budget", "个人预算")}>
+            <Bnb>{confirmed.actualSpendBnb}</Bnb>
+          </KV>
+          <KV label={l("Transaction", "交易哈希")}>
+            <Copy value={saved.hash} />
+          </KV>
+          <div className="receipt-next">
+            <strong>
+              {l("Come back to reveal and buy", "下一步 · 回来揭晓并购买")}
+            </strong>
+            <OrderInfo
+              receipt={confirmed}
+              privacy={p}
+              state={orderStatus(1, p, blockTs)}
+              now={liveNowTs}
+              wallOffset={wallOffset}
+              zh={zh}
+              penaltyBps={penaltyBps}
+            />
+          </div>
+          <p>
+            {l(
+              "No tokens have been purchased yet. Return to Portfolio → Orders with the same wallet. Back up your vault before changing devices.",
+              "尚未买入代币。请用同一钱包回到「资产 → 订单」揭晓。更换设备前请先备份保险库。",
+            )}
+          </p>
+          <button className="primary wide" onClick={onOrders}>
+            {l("View my orders", "查看我的订单")} <Icon name="arrow-right" />
+          </button>
+        </Dialog>
+      )}
       {exitReview && vault && (
         <Dialog
           title={

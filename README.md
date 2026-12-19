@@ -22,6 +22,10 @@ A sealed-order token launchpad built on [Four.meme OpenFour](https://github.com/
 
 The funding address, deposit tier and time are public. Revealing discloses order details. Membership proofs hide the secret used to qualify. Reusing addresses can link transactions. A wallet address alone cannot recover an order. New private records require an encrypted browser vault. Legacy records stay unencrypted until you complete migration.
 
+## Return to a sealed order
+
+After the deposit is confirmed in the full app, import the optional calendar file. It names 0xFour and the reveal times, without a wallet, token, budget or order link. Calendar support varies. Reconnect the original wallet and unlock the browser vault to find the next deadline. **Portfolio → Orders** opens the selected receipt. **Portfolio → History → Verify result** checks the deposit and settlement against the configured chain. The calendar cannot submit a reveal or update an event after a fork time jump.
+
 ## Run locally
 
 Use Node.js 24 with npm, Git, Bash, curl and lsof on macOS or Linux. Allow network access for dependencies, the compiler and public testnet RPC reads.

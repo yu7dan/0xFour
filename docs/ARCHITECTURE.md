@@ -10,6 +10,10 @@ Before requesting a wallet transaction, the app checks the published metadata ag
 
 After broadcast the app keeps the hash, request ID and expected public event fields in session storage scoped to the deployment and creator. Reconnecting the same account on the same tab lets the creator recheck a pending transaction after a reload. Only a matching chain receipt can complete recovery. Closing the tab or disabling browser storage can lose the reminder. Dismissing it does not cancel the transaction.
 
+The order reminder stores no separate plaintext index. A locked browser can show a generic return prompt based on the presence of a vault. Once unlocked, tasks use the connected payer, stored commitment, amount and current chain state. The highlighted order ID stays in React state. Optional calendar exports disclose the application name and times to the chosen calendar, which may sync them to other devices. They cannot track a fork time jump or cancel an alert after settlement.
+
+On settlement, the private history view matches the public token record against the saved order ID, commitment hash, deposit, payer and, for a reveal, recipient, minimum and spending limit. It checks receipts and router state before showing verified results. A stale index or unavailable RPC may delay this view. Refreshing a result only performs reads. Refund preflight checks the observed fee and simulates the call. The contract can apply a changed fee at inclusion. Actual returned amounts and BNB or WBNB are derived from emitted events.
+
 The static launch exercise uses temporary browser state and a virtual 3 BNB balance. It models one order, sample membership, manual deadlines, a 0.5% trading fee and a 2% late fee, with no gas costs. Its commitment encoding and integer curve math are checked against a seeded fork. It does not model other revealers competing for fills, generate a membership proof or create an actual pool. The OBSD proof verifier separately checks a captured sample.
 
 ## 1. Design Goals & Alignment with Four.meme / OpenFour

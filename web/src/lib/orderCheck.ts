@@ -1,5 +1,5 @@
 import { ethers } from "ethers";
-import type { HealthInfo } from "./api";
+import type { HealthInfo, LocalReceipt } from "./api";
 import type { publicRecord } from "./disclosure";
 
 type PublicOrder = NonNullable<ReturnType<typeof publicRecord>>;
@@ -35,10 +35,43 @@ export function checkedEvent(
   expect(matches.length === 1);
   return events.decodeEventLog(fragment, matches[0].data, matches[0].topics);
 }
+export function checkDeposit(
+  router: string,
+  draft: Pick<
+    LocalReceipt,
+    "committer" | "tokenAddress" | "commitHash" | "bucketBnb"
+  >,
+  hash: string,
+  r: Pick<
+    ethers.TransactionReceipt,
+    "status" | "hash" | "logs" | "to" | "from"
+  > | null,
+) {
+  expect(
+    r?.status === 1 &&
+      r.to &&
+      eq(r.to, router) &&
+      eq(r.from, draft.committer) &&
+      eq(r.hash, hash),
+  );
+  const ev = checkedEvent(r.logs, router, "SealedCommitted");
+  expect(
+    eq(ev.token, draft.tokenAddress) &&
+      ev.commitHash === draft.commitHash &&
+      ev.bucketAmount === ethers.parseEther(draft.bucketBnb) &&
+      ev.commitId !== ethers.ZeroHash,
+  );
+  return String(ev.commitId);
+}
+
+type RefundTarget = Pick<
+  CheckedOrder,
+  "token" | "committer" | "wrapper" | "id" | "amount"
+>;
 function refundAsset(
   logs: readonly Log[],
   router: string,
-  order: CheckedOrder,
+  order: RefundTarget,
   amount: bigint,
 ) {
   const fragment = events.getEvent("RefundWrapped")!;
@@ -240,9 +273,45 @@ export function revealInputs(
     ),
   };
 }
-export async function verifyOrderEvidence(h: HealthInfo, record: PublicOrder) {
+export function checkSavedRecord(
+  r: Pick<
+    LocalReceipt,
+    | "tokenAddress"
+    | "commitId"
+    | "commitHash"
+    | "committer"
+    | "stealthAddress"
+    | "bucketBnb"
+    | "actualSpendBnb"
+    | "minTokensOutWei"
+  >,
+  record: PublicOrder,
+) {
+  expect(
+    eq(record.token, r.tokenAddress) &&
+      record.commit.id === r.commitId &&
+      record.commit.hash === r.commitHash &&
+      ethers.parseEther(record.commit.depositBnb) ===
+        ethers.parseEther(r.bucketBnb) &&
+      !!record.reveal !== !!record.expiryRefund,
+  );
+  if (record.reveal)
+    expect(
+      eq(record.reveal.recipient, r.stealthAddress) &&
+        ethers.parseEther(record.reveal.tokens) >= BigInt(r.minTokensOutWei) &&
+        ethers.parseEther(record.reveal.spentBnb) <=
+          ethers.parseEther(r.actualSpendBnb),
+    );
+}
+
+export async function verifyOrderEvidence(
+  h: HealthInfo,
+  record: PublicOrder,
+  payer?: string,
+) {
   expect(record.chainId === h.chainId && eq(record.router, h.addresses.router));
   const order = await lookupOrder(h, record.commit.txHash, record.commit.id);
+  if (payer) expect(eq(order.committer, payer));
   const hash = record.reveal?.txHash ?? record.expiryRefund?.txHash;
   const rpc = reader(h);
   try {
@@ -277,8 +346,12 @@ export async function verifyOrderEvidence(h: HealthInfo, record: PublicOrder) {
     rpc.destroy();
   }
 }
-export async function verifyRecord(h: HealthInfo, record: PublicOrder) {
-  return (await verifyOrderEvidence(h, record)).block;
+export async function verifyRecord(
+  h: HealthInfo,
+  record: PublicOrder,
+  payer?: string,
+) {
+  return (await verifyOrderEvidence(h, record, payer)).block;
 }
 export function canRefund(order: CheckedOrder, who: string) {
   return (
@@ -300,28 +373,113 @@ export async function submitRefund(
       latest.hash === order.hash &&
       canRefund(latest, await signer.getAddress()),
   );
+  return sendRefund(h, latest, signer, onSent);
+}
+
+// Portfolio and token pages already hold an encrypted receipt. Check it
+// directly on the configured chain without sending private inputs to the API.
+export function checkRefundTerms(
+  r: Pick<
+    LocalReceipt,
+    "committer" | "tokenAddress" | "commitHash" | "bucketBnb"
+  >,
+  chain: {
+    status: bigint;
+    committer: string;
+    token: string;
+    commitHash: string;
+    bucketAmount: bigint;
+  },
+  payer: string,
+  expectedFee: bigint,
+  actualFee: bigint,
+) {
+  expect(
+    chain.status === 1n &&
+      eq(payer, r.committer) &&
+      eq(chain.committer, payer) &&
+      eq(r.tokenAddress, chain.token) &&
+      r.commitHash === chain.commitHash &&
+      ethers.parseEther(r.bucketBnb) === chain.bucketAmount &&
+      actualFee === expectedFee &&
+      actualFee >= 0n &&
+      actualFee <= 1000n,
+  );
+}
+export async function refundSavedOrder(
+  h: HealthInfo,
+  r: LocalReceipt,
+  fee: bigint,
+  signer: ethers.Signer,
+  onSent: (hash: string) => void,
+) {
+  const rpc = reader(h);
+  try {
+    const router = new ethers.Contract(h.addresses.router, abi, rpc);
+    const tip = await rpc.getBlock("latest");
+    expect(tip?.hash && tip.number >= h.deployBlock);
+    const at = { blockTag: tip.number };
+    const [c, bps, payer] = await Promise.all([
+      router.commitments(r.commitId, at),
+      router.timeoutPenaltyBps(at),
+      signer.getAddress(),
+    ]);
+    checkRefundTerms(r, c, payer, fee, bps);
+    return await sendRefund(
+      h,
+      {
+        token: c.token,
+        committer: payer,
+        amount: c.bucketAmount,
+        id: r.commitId,
+        wrapper: h.addresses.wrappedNative,
+      },
+      signer,
+      onSent,
+    );
+  } finally {
+    rpc.destroy();
+  }
+}
+
+async function sendRefund(
+  h: HealthInfo,
+  order: RefundTarget,
+  signer: ethers.Signer,
+  onSent: (hash: string) => void,
+) {
   expect((await signer.provider?.getNetwork())?.chainId === BigInt(h.chainId));
   const router = new ethers.Contract(h.addresses.router, abi, signer);
-  await router.refundExpiredCommitment.staticCall(latest.id);
-  const tx = await router.refundExpiredCommitment(latest.id);
+  // The router enforces the reveal deadline, even with a stale screen.
+  await router.refundExpiredCommitment.staticCall(order.id);
+  const tx = await router.refundExpiredCommitment(order.id);
   onSent(tx.hash);
   const mined = await tx.wait();
-  expect(mined?.status === 1);
-  const ev = checkedEvent(
-    mined.logs,
-    h.addresses.router,
-    "ExpiredCommitmentRefunded",
-    order.id,
-  );
   expect(
-    eq(ev.committer, latest.committer) &&
-      eq(ev.token, latest.token) &&
-      ev.penaltyAmount + ev.refundedAmount === latest.amount,
+    mined?.status === 1 &&
+      mined.hash === tx.hash &&
+      mined.to &&
+      eq(mined.to, h.addresses.router) &&
+      eq(mined.from, order.committer),
+  );
+  return checkedRefund(h.addresses.router, order, mined.logs);
+}
+
+export function checkedRefund(
+  router: string,
+  order: RefundTarget,
+  logs: readonly Log[],
+) {
+  const ev = checkedEvent(logs, router, "ExpiredCommitmentRefunded", order.id);
+  expect(
+    eq(ev.committer, order.committer) &&
+      eq(ev.token, order.token) &&
+      ev.penaltyAmount + ev.refundedAmount === order.amount,
   );
   return (
     ethers.formatEther(ev.refundedAmount) +
     " " +
-    refundAsset(mined.logs, h.addresses.router, latest, ev.refundedAmount)
+    refundAsset(logs, router, order, ev.refundedAmount)
   );
 }
 

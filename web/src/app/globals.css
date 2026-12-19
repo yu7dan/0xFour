@@ -1835,3 +1835,24 @@ dialog::backdrop {
 .exit-mode legend {font-weight:600;padding:0 0 8px}
 .exit-mode > div {display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .exit-mode button {font-size:13px}
+
+/* Order follow-up */
+.order-notice.locked-orders{background:var(--card);border:1px solid var(--line);color:var(--muted)}
+.order-notice.urgent-orders{background:var(--warm);color:var(--gold)}
+.order-notice button{color:inherit}
+[data-order-focus]{outline:2px solid var(--accent);outline-offset:3px;scroll-margin-block:100px}
+.order-saved{margin:12px 0 18px}
+.receipt-hero{display:flex;align-items:center;gap:14px;margin-bottom:14px}
+.receipt-hero strong{font-size:16px}
+.receipt-hero small{display:block;margin-top:2px;color:var(--muted)}
+.receipt-next{padding:16px;margin-top:12px;border-radius:12px;background:var(--tint)}
+.receipt-next .order-info{margin-bottom:0}
+.order-info strong{font-size:16px}
+.time-strip{display:flex;gap:10px;flex-wrap:wrap;color:var(--muted);margin:6px 0 2px}
+.time-strip span{flex:1 1 120px}
+.time-strip b{display:block;color:var(--ink);font-size:13px;font-weight:600}
+.time-strip+small{display:block;color:var(--muted);font-size:11px}
+.late-cost,.calendar-help{color:var(--muted);font-size:12px;line-height:1.6;margin:8px 0 0;overflow-wrap:anywhere}
+.late-cost b{color:var(--ink);font-weight:600}
+.order-info .remind{display:inline-flex;gap:6px;align-items:center;margin-top:10px;border:1px solid var(--line);background:var(--card);padding:8px 11px;border-radius:9px;}
+.order-info .remind:hover{border-color:var(--accent)}

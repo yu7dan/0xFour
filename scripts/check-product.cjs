@@ -8,6 +8,9 @@ const {
   revealCalendar,
 } = require("../web/src/lib/terms.ts");
 const {
+  checkDeposit,
+  checkRefundTerms,
+  checkedRefund,
   checkedEvent,
   canRefund,
   checkRecord,
@@ -49,6 +52,7 @@ const record = {
   },
 };
 const iface = new e.Interface([
+  "event SealedCommitted(address indexed token,bytes32 indexed id,bytes32 hash,uint256 amount)",
   "event SealedRevealed(address indexed token,bytes32 indexed id,address indexed recipient,uint256 spent,uint256 bought,uint256 change)",
   "event ExpiredCommitmentRefunded(address indexed token,bytes32 indexed id,address indexed committer,uint256 refund,uint256 penalty)",
   "event RefundWrapped(address indexed token,bytes32 indexed id,address indexed recipient,address wrapper,uint256 amount,bool isPenalty)",
@@ -217,6 +221,7 @@ test("verified one-time exits match the destination, raw balance, minimum output
 
 test("reveal proof inputs bind the original order, recipient and commitment preimage", () => {
   const iface = new e.Interface([
+    "event SealedCommitted(address indexed token,bytes32 indexed id,bytes32 hash,uint256 amount)",
     "function revealAndBuy(bytes32,address,uint256,uint256,bytes32,(bytes32,uint256[2],uint256[2][2],uint256[2]),bytes,bytes1)",
   ]);
   const salt = e.id("test-only");
@@ -270,4 +275,124 @@ test("reveal proof inputs bind the original order, recipient and commitment prei
   assert.throws(() => revealInputs(o, committer, data));
   assert.throws(() => revealInputs({ ...o, token: router }, recipient, data));
   assert.throws(() => revealInputs({ ...o, id: e.ZeroHash }, recipient, data));
+});
+
+const savedOrder = {
+  committer,
+  tokenAddress: token,
+  commitHash: hash,
+  bucketBnb: "0.05",
+};
+test("deposit confirmation binds payer, transaction, contract and the reviewed amount to a single order", () => {
+  const event = log("SealedCommitted", hash, amount);
+  const r = {
+    status: 1,
+    from: committer,
+    to: router,
+    hash: depositHash,
+    logs: [event],
+  };
+  assert.equal(checkDeposit(router, savedOrder, depositHash, r), id);
+  for (const bad of [
+    { status: 0 },
+    { from: recipient },
+    { to: token },
+    { hash: id },
+    { logs: [] },
+    { logs: [event, event] },
+    { logs: [{ ...event, address: token }] },
+  ])
+    assert.throws(() =>
+      checkDeposit(router, savedOrder, depositHash, { ...r, ...bad }),
+    );
+  for (const patch of [
+    { tokenAddress: recipient },
+    { commitHash: id },
+    { bucketBnb: "0.01" },
+  ])
+    assert.throws(() =>
+      checkDeposit(router, { ...savedOrder, ...patch }, depositHash, r),
+    );
+});
+test("a stored refund stops before signing when the payer, chain record or fee changes", () => {
+  const c = {
+    status: 1n,
+    committer,
+    commitHash: hash,
+    token,
+    bucketAmount: amount,
+  };
+  const run = (patch = {}, wallet = committer, bps = 200n) =>
+    checkRefundTerms(savedOrder, { ...c, ...patch }, wallet, 200n, bps);
+  run();
+  for (const patch of [
+    { status: 2n },
+    { status: 3n },
+    { committer: recipient },
+    { commitHash: id },
+    { token: router },
+    { bucketAmount: amount - 1n },
+  ])
+    assert.throws(() => run(patch));
+  assert.throws(() => run({}, recipient));
+  assert.throws(() => run({}, committer, 201n));
+});
+test("receipt shows actual native or wrapped refund and rejects unbalanced or mismatched transfers", () => {
+  const event = log("ExpiredCommitmentRefunded", committer, amount - fee, fee);
+  const wrapped = log("RefundWrapped", committer, wrapper, amount - fee, false);
+  assert.equal(checkedRefund(router, order, [event]), "0.049 BNB");
+  assert.equal(checkedRefund(router, order, [event, wrapped]), "0.049 WBNB");
+  for (const logs of [
+    [event, event],
+    [event, wrapped, wrapped],
+    [log("ExpiredCommitmentRefunded", recipient, amount - fee, fee)],
+    [log("ExpiredCommitmentRefunded", committer, amount, fee)],
+    [event, log("RefundWrapped", recipient, wrapper, amount - fee, false)],
+  ])
+    assert.throws(() => checkedRefund(router, order, logs));
+});
+test("calendar contains only a generic private event and non-overlapping start and closing alerts", () => {
+  for (const zh of [true, false]) {
+    const calendar = (length, now = 60) =>
+      revealCalendar(200, 200 + length, 100, now, crypto.randomUUID(), zh);
+    const data = calendar(300);
+    assert.equal((data.match(/BEGIN:VALARM/g) || []).length, 2);
+    assert.match(data, /TRIGGER:PT0S/);
+    assert.match(data, /TRIGGER:PT200S/);
+    assert.match(data, /CLASS:PRIVATE/);
+    assert.match(data, /TRANSP:TRANSPARENT/);
+    assert.doesNotMatch(
+      data,
+      /https?:|0x[0-9a-f]{40}|0[.]05|BNB|commitId|secret|ADDR/i,
+    );
+    assert.match(calendar(7200), /TRIGGER:PT6300S/);
+    assert.equal(calendar(90).match(/BEGIN:VALARM/g).length, 1);
+    assert.throws(() => calendar(300, 400));
+  }
+});
+test("a result must match the saved order, budget, minimum, recipient and a unique outcome", () => {
+  const { checkSavedRecord } = require("../web/src/lib/orderCheck.ts");
+  const r = {
+    ...savedOrder,
+    commitId: id,
+    stealthAddress: recipient,
+    actualSpendBnb: "0.037",
+    minTokensOutWei: e.parseEther("35000").toString(),
+  };
+  const reveal = { recipient, spentBnb: "0.036999", tokens: "36633" };
+  const shown = { ...record, reveal };
+  checkSavedRecord(r, shown);
+  checkSavedRecord(r, { ...record, expiryRefund: {} });
+  for (const bad of [
+    record,
+    { ...shown, expiryRefund: {} },
+    { ...shown, token: router },
+    { ...shown, commit: { ...record.commit, hash: id } },
+    ...[
+      { recipient: router },
+      { tokens: "34999.99" },
+      { spentBnb: "0.037000000000000001" },
+    ].map((x) => ({ ...shown, reveal: { ...reveal, ...x } })),
+  ])
+    assert.throws(() => checkSavedRecord(r, bad));
 });

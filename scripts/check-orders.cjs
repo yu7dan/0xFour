@@ -73,7 +73,7 @@ test("Reveal deadlines take priority, including multiple orders on one token", (
   const orders = getOrderTasks(receipts, tokens, [1, 1, 1, 1, 1, 2, 3], 120);
   assert.deepEqual(
     orders.map((t) => t.receipt.commitId),
-    ["2", "4", "1", "3", "0"],
+    ["2", "4", "1", "0", "3"],
   );
 });
 test("Refund math truncates the penalty in wei using the current contract rate", () => {
@@ -187,4 +187,47 @@ test("public export selects one event and excludes pending secrets and unrelated
   const refunded = publicRecord(detail, "a", 31337);
   assert.equal(refunded.expiryRefund.refundBnb, "0.049");
   assert(!JSON.stringify(refunded).includes(secret));
+});
+
+test("a reveal opening within five minutes moves above refunds but never above active reveals", () => {
+  const tokens = [
+    { commitEnd: 1400, revealEnd: 2000 },
+    { commitEnd: 500, revealEnd: 750 },
+    { commitEnd: 1100, revealEnd: 1500 },
+    { commitEnd: 900, revealEnd: 1800 },
+  ].map((times, i) => ({ address: "t" + i, privacy: { ...p, ...times } }));
+  const receipts = tokens.map((t, i) => ({
+    commitId: String(i),
+    tokenAddress: t.address,
+  }));
+  const at = (when) =>
+    getOrderTasks(receipts, tokens, [1, 1, 1, 1], when).map((t) => [
+      t.receipt.commitId,
+      t.state,
+    ]);
+  assert.deepEqual(at(1000), [
+    ["3", "reveal"],
+    ["2", "waiting"],
+    ["1", "refund"],
+    ["0", "waiting"],
+  ]);
+  assert.deepEqual(at(1100), [
+    ["2", "reveal"],
+    ["3", "reveal"],
+    ["0", "waiting"],
+    ["1", "refund"],
+  ]);
+  assert.deepEqual(
+    getOrderTasks(receipts, tokens, [-1, 2, 3, undefined], 1000),
+    [],
+  );
+});
+test("calendar projection stays stable between polls and adjusts immediately after a fork jump or rollback", () => {
+  const { clockProjection } = require("../web/src/lib/lifecycle.ts");
+  const baseline = clockProjection(null, 1100, 100);
+  assert.equal(baseline.offset, 1000);
+  const next = clockProjection(baseline, 1110, 116);
+  assert.equal(next.offset, 1000);
+  assert.equal(clockProjection(next, 1810, 120).offset, 1690);
+  assert.equal(clockProjection(next, 1100, 111).offset, 989);
 });

@@ -85,7 +85,9 @@ export function getOrderTasks(
   block: number,
 ) {
   const lookup = new Map(tokens.map((t) => [t.address.toLowerCase(), t]));
-  const rank = { reveal: 0, refund: 1, waiting: 2, soldOut: 3 };
+  // Refunds have no countdown. Surface a window opening soon before
+  // undated tasks, without ever suggesting a reveal before its block.
+  const rank = { reveal: 0, refund: 2, waiting: 3, soldOut: 4 };
   return receipts
     .flatMap((receipt) => {
       const token = lookup.get(receipt.tokenAddress.toLowerCase());
@@ -113,11 +115,32 @@ export function getOrderTasks(
             state === "waiting"
               ? token.privacy.commitEnd
               : token.privacy.revealEnd,
-          priority: rank[state],
+          priority:
+            state === "waiting" && token.privacy.commitEnd - block <= 300
+              ? 1
+              : rank[state],
         },
       ];
     })
     .sort((a, b) => a.priority - b.priority || a.deadline - b.deadline);
+}
+
+// Preserve a stable clock between ten-second fork blocks. Reset the
+// projection after a time jump, a chain rollback or a device clock change.
+export function clockProjection(
+  previous: { block: number; offset: number } | null,
+  block: number,
+  local: number,
+) {
+  const observed = block - local;
+  if (
+    previous &&
+    block >= previous.block &&
+    Math.abs(observed - previous.offset) <= 12
+  ) {
+    return { block, offset: previous.offset };
+  }
+  return { block, offset: observed };
 }
 
 // Project future deadlines onto the device clock for time-shifted demo forks.
@@ -134,6 +157,7 @@ export function scheduleTime(
       day: "numeric",
       hour: "2-digit",
       minute: "2-digit",
+      second: "2-digit",
       hour12: false,
     },
   );

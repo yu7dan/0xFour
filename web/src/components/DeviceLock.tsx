@@ -20,13 +20,16 @@ const noopSubscribe = () => () => {};
 export function useDeviceLock() {
   const [session, setSession] = useState<DeviceVault | null>(null);
   const [prompt, showPrompt] = useState(false);
+  const [hasVault, setHasVault] = useState(false);
   const [legacy, setLegacy] = useState(false);
   const checkLegacy = useCallback(() => {
     try {
+      setHasVault(deviceMode(localStorage) === "unlock");
       setLegacy(
         privateKeys.slice(1).some((k) => localStorage.getItem(k) !== null),
       );
     } catch {
+      setHasVault(false);
       setLegacy(false);
     }
   }, []);
@@ -78,6 +81,7 @@ export function useDeviceLock() {
     prompt,
     showPrompt,
     legacy,
+    hasVault,
     openSession: (next: DeviceVault) => {
       checkLegacy();
       setSession(next);

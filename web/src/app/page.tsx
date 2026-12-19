@@ -37,6 +37,7 @@ import { VaultView } from "@/components/VaultView";
 
 import { orderLabel } from "@/components/OrderInfo";
 import {
+  clockProjection,
   getOrderTasks,
   parseRoute,
   projectLink,
@@ -68,6 +69,9 @@ export default function ZeroXFourApp() {
     [watch, setWatch] = useState(false);
   const [menu, setMenu] = useState(false);
   const selected = React.useRef("");
+  // Match a single receipt without putting a private order reference in a URL.
+  const [focusOrder, setFocusOrder] = useState("");
+
   const eth = React.useRef<any>(null);
   const [providers, setProviders] = useState<{ name: string; provider: any }[]>(
     [],
@@ -82,8 +86,19 @@ export default function ZeroXFourApp() {
   const requestId = React.useRef(0);
   const [detail, setDetail] = useState<TokenDetailResponse | null>(null);
 
-  const { vault, data, lock, prompt, showPrompt, openSession, legacy } =
-    useDeviceLock();
+  const {
+    vault,
+    data,
+    lock,
+    prompt,
+    showPrompt,
+    openSession,
+    legacy,
+    hasVault,
+  } = useDeviceLock();
+  useEffect(() => {
+    if (!vault || view !== "token") setFocusOrder("");
+  }, [view, vault]);
   const zkPass = data?.identity ?? null;
   const receipts = useMemo<LocalReceipt[]>(() => data?.orders ?? [], [data]);
   const stealthPositions = useMemo<StealthPosition[]>(
@@ -163,13 +178,21 @@ export default function ZeroXFourApp() {
   }, [zh]);
   useEffect(() => {
     const id = setInterval(
-      () => setLiveNowTs(Math.floor(Date.now() / 1000) + wallOffset),
+      () =>
+        setLiveNowTs(
+          Math.max(
+            clock.current?.block ?? 0,
+            Math.floor(Date.now() / 1000) + wallOffset,
+          ),
+        ),
       1000,
     );
     return () => clearInterval(id);
   }, [wallOffset]);
-  const lastTs = React.useRef(0);
+  const clock = React.useRef<ReturnType<typeof clockProjection> | null>(null);
+  const chainRead = React.useRef(0);
   const refreshChain = useCallback(async () => {
+    const read = ++chainRead.current;
     try {
       const [h, r] = await Promise.all([
         apiGet<HealthInfo>("/api/health"),
@@ -181,20 +204,27 @@ export default function ZeroXFourApp() {
         process.env.NEXT_PUBLIC_ZEROXFOUR_CORE,
         process.env.NEXT_PUBLIC_ZEROXFOUR_ROUTER,
       );
+      if (read !== chainRead.current) return;
       setHealth(h);
       setTokens(r.tokens);
       setOffline(false);
       setBlockTs(r.blockTimestamp);
-      if (lastTs.current !== r.blockTimestamp) {
-        lastTs.current = r.blockTimestamp;
-        setWallOffset(r.blockTimestamp - Math.floor(Date.now() / 1000));
-        setLiveNowTs(r.blockTimestamp);
+      if (clock.current?.block !== r.blockTimestamp) {
+        const local = Math.floor(Date.now() / 1000);
+        const projection = clockProjection(
+          clock.current,
+          r.blockTimestamp,
+          local,
+        );
+        clock.current = projection;
+        setWallOffset(projection.offset);
+        setLiveNowTs(Math.max(r.blockTimestamp, local + projection.offset));
       }
       return r.tokens;
     } catch {
-      setOffline(true);
+      if (read === chainRead.current) setOffline(true);
     } finally {
-      setLoading(false);
+      if (read === chainRead.current) setLoading(false);
     }
   }, []);
   const refreshDetail = useCallback(async (addr: string) => {
@@ -288,6 +318,10 @@ export default function ZeroXFourApp() {
         creator: "#/portfolio/launches",
       }[v],
     );
+  }
+  function openOrder(r: LocalReceipt) {
+    setFocusOrder(r.commitId);
+    openToken(r.tokenAddress);
   }
   function openToken(addr: string) {
     go(projectLink(addr));
@@ -425,6 +459,10 @@ export default function ZeroXFourApp() {
   );
   const tasks = getOrderTasks(ownReceipts, tokens, commitStatuses, blockTs);
   const first = tasks[0];
+  const dueSoon =
+    first?.state === "reveal" && first.deadline - liveNowTs <= 300;
+  const revealCount = tasks.filter((x) => x.state === "reveal").length;
+
   const injected =
     typeof window !== "undefined" ? (window as any).ethereum : null;
   const route = (
@@ -651,15 +689,38 @@ export default function ZeroXFourApp() {
             </button>
           </div>
         )}
+        {view === "markets" && hasVault && !vault && (
+          <div className="order-notice locked-orders">
+            <button onClick={openVault}>
+              <Icon name="lock-keyhole" />
+              {walletAddr
+                ? l(
+                    "Unlock to check reveal deadlines and refunds",
+                    "解锁查看揭晓时间和退款",
+                  )
+                : l(
+                    "Reconnect to check saved orders",
+                    "重新连接钱包查看本机订单",
+                  )}
+              <Icon name="arrow-right" />
+            </button>
+          </div>
+        )}
         {view === "markets" && first && (
-          <div className="order-notice">
-            <button onClick={() => openToken(first.token.address)}>
+          <div className={"order-notice" + (dueSoon ? " urgent-orders" : "")}>
+            <button onClick={() => openOrder(first.receipt)}>
               <Icon
                 name={first.state === "reveal" ? "mail-open" : "bell"}
                 size={18}
               />
               <strong>{first.token.symbol}</strong>
-              <span>{orderLabel(first.state, zh)}</span>
+              <span>
+                {first.state === "reveal"
+                  ? l("Time left to reveal", "揭晓剩余时间")
+                  : first.state === "waiting"
+                    ? l("Reveal opens in", "距开始揭晓")
+                    : orderLabel(first.state, zh)}
+              </span>
               {first.state !== "refund" && (
                 <b>
                   {liveNowTs >= first.deadline
@@ -670,7 +731,12 @@ export default function ZeroXFourApp() {
               <Icon name="arrow-right" />
             </button>
             <button onClick={() => navigate("orders")}>
-              {l("Orders", "订单")} · {tasks.length}
+              {revealCount > 0 && (
+                <span>
+                  {l("Reveal now", "待揭晓")} {revealCount} ·{" "}
+                </span>
+              )}
+              {l("Orders", "订单")} {tasks.length}
             </button>
           </div>
         )}
@@ -715,6 +781,8 @@ export default function ZeroXFourApp() {
               stealthPositions={positions}
               onRefresh={refresh}
               vault={vault}
+              focusOrder={focusOrder}
+              onOrders={() => navigate("orders")}
               onBack={() => go("#/markets")}
               favorite={favorite(detail.token)}
               theme={theme}
@@ -831,6 +899,7 @@ export default function ZeroXFourApp() {
               penaltyBps={penaltyBps}
               receipts={ownReceipts}
               stealthPositions={positions}
+              onOrder={openOrder}
               onSelectToken={openToken}
               onRefresh={refresh}
             />

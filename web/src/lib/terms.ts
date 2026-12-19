@@ -70,6 +70,16 @@ export function revealCalendar(
   if (!/^[a-f0-9-]{36}$/i.test(uid) || !(end > start && end - offset > now))
     throw Error("Invalid reminder");
   const label = zh ? "0xFour 揭晓窗口" : "0xFour reveal window";
+  // A second alert inside the window, never before the opening alert.
+  const lead = Math.min(900, Math.floor((end - start) / 3));
+  const lastCall = lead >= 60 && end - offset - lead > now;
+  const alarm = (trigger: string, text: string) => [
+    "BEGIN:VALARM",
+    "ACTION:DISPLAY",
+    "TRIGGER:" + trigger,
+    "DESCRIPTION:" + text,
+    "END:VALARM",
+  ];
   return [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
@@ -80,11 +90,15 @@ export function revealCalendar(
     "DTSTART:" + stamp(start - offset),
     "DTEND:" + stamp(end - offset),
     "SUMMARY:" + label,
-    "BEGIN:VALARM",
-    "ACTION:DISPLAY",
-    "TRIGGER:PT0S",
-    "DESCRIPTION:" + label,
-    "END:VALARM",
+    "CLASS:PRIVATE",
+    "TRANSP:TRANSPARENT",
+    ...alarm("PT0S", label),
+    ...(lastCall
+      ? alarm(
+          "PT" + (end - start - lead) + "S",
+          zh ? "0xFour 揭晓即将截止" : "0xFour reveal closing soon",
+        )
+      : []),
     "END:VEVENT",
     "END:VCALENDAR",
     "",

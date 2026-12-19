@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { revealCalendar } from "@/lib/terms";
 import { ethers } from "ethers";
 import { fmtCountdown, LocalReceipt, TokenItem } from "@/lib/api";
@@ -34,6 +35,7 @@ export function OrderInfo({
   wallOffset: number;
   zh: boolean;
 }) {
+  const [downloaded, setDownloaded] = useState(false);
   if (!privacy) return null;
   const waiting = state === "waiting";
   if (waiting || state === "reveal" || state === "soldOut") {
@@ -64,11 +66,35 @@ export function OrderInfo({
               : fmtCountdown(due, now)}
           </strong>
         </div>
+        <div className="time-strip">
+          {waiting && (
+            <span>
+              {zh ? "开始" : "Opens"} <b>{time(privacy.commitEnd)}</b>
+            </span>
+          )}
+          <span>
+            {state === "soldOut"
+              ? zh
+                ? "可退款"
+                : "Refunds"
+              : zh
+                ? "截止"
+                : "Closes"}{" "}
+            <b>{time(privacy.revealEnd)}</b>
+          </span>
+        </div>
         <small>
-          {wallOffset !== 0 && (zh ? "本机预计时间 · " : "Est. local time · ")}
-          {waiting ? time(privacy.commitEnd) + " – " : ""}
-          {time(privacy.revealEnd)}
+          {wallOffset !== 0
+            ? zh
+              ? "本机预计时间 · 快进分叉会改变实际时间"
+              : "Est. local time · advancing the fork changes these times"
+            : zh
+              ? "本机时区 · 以区块时间为准"
+              : "Local time · block time decides"}
         </small>
+        {penaltyBps !== undefined && (
+          <LateCost bucket={receipt.bucketBnb} bps={penaltyBps} zh={zh} />
+        )}
         {waiting && now < privacy.commitEnd && (
           <button
             className="remind"
@@ -90,11 +116,20 @@ export function OrderInfo({
               );
               link.download = "0xfour-reveal.ics";
               link.click();
+              setDownloaded(true);
               setTimeout(() => URL.revokeObjectURL(link.href), 10000);
             }}
           >
-            {zh ? "保存揭晓提醒 · 仅含时间" : "Save reminder · times only"}
+            <Icon name="bell" /> {zh ? "下载日历提醒" : "Download reminder"} ·
+            .ics
           </button>
+        )}
+        {waiting && downloaded && (
+          <p className="calendar-help" role="status">
+            {zh
+              ? "请打开下载的文件并导入日历。仅含平台名称和时间，提醒取决于日历设置。订单完成后可手动删除。"
+              : "Open the file and import it into your calendar. Only the app name and times are included. Alerts depend on calendar settings. Remove the event after completion."}
+          </p>
         )}
       </div>
     );
@@ -133,5 +168,27 @@ export function OrderInfo({
           : "Wallets that reject BNB receive WBNB instead."}
       </p>
     </>
+  );
+}
+
+export function LateCost({
+  bucket,
+  bps,
+  zh,
+}: {
+  bucket: string;
+  bps: bigint;
+  zh: boolean;
+}) {
+  const { penalty, refund } = refundBreakdown(ethers.parseEther(bucket), bps);
+  return (
+    <div className="late-cost">
+      {zh
+        ? "逾期按当前费率扣除 "
+        : "At the current rate, missing the deadline costs "}
+      <b>{ethers.formatEther(penalty)} BNB</b>
+      {zh ? "，可退 " : ". Refund "}
+      <b>{ethers.formatEther(refund)} BNB</b>
+    </div>
   );
 }
