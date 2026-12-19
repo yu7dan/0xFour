@@ -4,6 +4,12 @@
 
 An early buyer wants to join a launch without broadcasting an exact budget before other orders close. A creator wants to check a community allocation without posting a list of members' wallet addresses. 0xFour combines sealed orders with an optional eligibility proof, then opens the same market for curve trading and PancakeSwap V2 graduation.
 
+## Try both order outcomes
+
+Open [the launch exercise](https://yu7dan.github.io/0xFour/markets/#launch). Keep the defaults or change the project details, review and launch. Submit the default 0.037 BNB order. Switch to the public view to see the 0.05 BNB deposit and commitment. Advance to reveal and check the returned 0.013 BNB. Enter curve trading, try a buy and a sale, then simulate the remaining purchases to see the initial pool reserves.
+
+Reload and skip the reveal. Claim 0.049 BNB after the 0.001 BNB timeout fee. The exact order stays sealed. Time advances manually and membership is simulated. For a real proof check use the separate OBSD sample below.
+
 ## Reproduce the difference
 
 1. Open [ORBT](https://yu7dan.github.io/0xFour/markets/#ORBT) in the read-only explorer and select 0.075 test BNB. In the public view the exact budget disappears while the deposit remains at 0.1 BNB. [SHDW](https://yu7dan.github.io/0xFour/markets/#SHDW) shows trades and graduation progress. [OBSD](https://yu7dan.github.io/0xFour/markets/#OBSD) shows the migrated pool, original curve fills and the link to the proof. In the browser experiment, verify the original OBSD reveal. Change the recipient and verify again. The same proof fails because it binds the recipient along with the launch token, allowlist root and nullifier. This is a captured sample with a demo verification key. No live chain data is fetched.

@@ -1,14 +1,27 @@
 "use client";
+import { launchRules, projectLinkInput } from "@/lib/launchRules";
+import {
+  checkCreation,
+  checkMetadata,
+  createdToken,
+  LaunchMismatch,
+  normalizedEntries,
+  type Creation,
+  type SignedCreation,
+} from "@/lib/launchCheck";
+import { fieldModulus } from "@/lib/vaultBackup";
 import { durationSeconds } from "@/lib/terms";
-import React, { useMemo, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import { ethers } from "ethers";
 import { DICT, Lang } from "@/lib/i18n";
 import {
   HealthInfo,
+  API_BASE,
+  apiGet,
+  computeLocalMerklePath,
   OPENFOUR_CORE_ABI,
   ZkIdentityPass,
   apiPost,
-  fmtCompactNum,
   fmtPrice,
   friendlyError,
   getBrowserPoseidon,
@@ -42,7 +55,15 @@ export function LaunchStudio({
 }: Props) {
   const t = DICT[lang];
   const [cover, setCover] = useState("");
-  const [checking, setChecking] = useState(false);
+  const [reviewWallet, reviewFor] = useState("");
+  const checking = !!reviewWallet && reviewWallet === walletAddr;
+  React.useEffect(() => reviewFor(""), [walletAddr]);
+  const [pending, setPending] = useState<{
+    hash: string;
+    requestId: bigint;
+    req: Creation;
+  } | null>(null);
+  const setChecking = (show: boolean) => reviewFor(show ? walletAddr : "");
   const zh = lang === "zh",
     l = (en: string, cn: string) => (zh ? cn : en);
 
@@ -119,76 +140,37 @@ export function LaunchStudio({
   const [merkleRoot, setMerkleRoot] = useState<string>(ethers.ZeroHash);
   const [leafCount, setLeafCount] = useState(0);
 
-  // Live economics & ZeroXFourPresetValidator pre-flight calculation
-  const econ = useMemo(() => {
-    const ms = parseFloat(maxSupply) || 0;
-    const sa = parseFloat(saleAmount) || 0;
-    const ra = parseFloat(raiseAmount) || 0;
-    const fp = parseFloat(fairPrice) || 0;
-    const sp = Math.min(90, Math.max(5, parseFloat(sealedPct) || 40));
-    const mp = Math.min(100, Math.max(5, parseFloat(maxPerUserPct) || 50));
-
-    const sealedSupply = Math.floor((sa * sp) / 100);
-    const maxPerParticipant = Math.floor((sealedSupply * mp) / 100);
-    const lpTokens = Math.max(0, ms - sa);
-    const lpPct = ms > 0 ? (lpTokens / ms) * 100 : 0;
-
-    const avgPrice = sa > 0 ? ra / sa : 0;
-    const sealedQuote = sealedSupply * fp;
-    const bondSupply = Math.max(1, sa - sealedSupply);
-    const endPrice =
-      bondSupply > 0 ? (2 * (ra - sealedQuote)) / bondSupply - fp : 0;
-    const mult = fp > 0 && endPrice > fp ? endPrice / fp : 0;
-
-    let error: string | null = null;
-    if (!name.trim() || !symbol.trim())
-      error =
-        lang === "zh"
-          ? "请填写代币名称与代号"
-          : "Token name and symbol are required.";
-    else if (sa <= 0 || ms <= 0 || sa >= ms)
-      error =
-        lang === "zh"
-          ? "公售量必须小于总供应量（需预留 PCS V2 LP）"
-          : "Sale supply must be strictly less than Max Supply (for PCS V2 LP reserve).";
-    else if (maxPerParticipant < 100)
-      error =
-        lang === "zh"
-          ? "个人上限不能低于最低购买量 100 枚。"
-          : "The participant cap must cover the 100-token minimum.";
-    else if (ra < 0.1)
-      error =
-        lang === "zh"
-          ? "毕业募集目标至少为 0.1 BNB"
-          : "Raise target must be at least 0.1 BNB.";
-    else if (fp <= 0 || sealedQuote >= ra || endPrice <= fp) {
-      error =
-        lang === "zh"
-          ? `固定价格须严格低于均价 (${fmtPrice(avgPrice)} BNB) 以形成上升曲线`
-          : `Fair price must be strictly below average price (${fmtPrice(avgPrice)} BNB) for a rising bonding curve.`;
-    }
-
-    return {
-      sealedSupply,
-      maxPerParticipant,
-      lpTokens,
-      lpPct,
-      avgPrice,
-      endPrice,
-      mult,
-      error,
-    };
-  }, [
-    maxSupply,
-    saleAmount,
-    raiseAmount,
-    fairPrice,
-    sealedPct,
-    maxPerUserPct,
-    name,
-    symbol,
-    lang,
-  ]);
+  const econ = launchRules(
+    { maxSupply, saleAmount, raiseAmount, fairPrice, sealedPct, maxPerUserPct },
+    zh,
+  );
+  const issue = (err: unknown) =>
+    notify(
+      err instanceof LaunchMismatch
+        ? l(
+            "Launch details could not be verified. Check the account, terms and allowlist.",
+            "发行资料未通过核对，请检查钱包、规则和白名单。",
+          )
+        : friendlyError(err, zh),
+      "err",
+    );
+  async function verifiedList() {
+    const leaves = normalizedEntries(allowRaw, fieldModulus);
+    const { rootDec } = await computeLocalMerklePath(leaves, 0);
+    const root = ethers.toBeHex(BigInt(rootDec), 32);
+    const res = await apiPost<{
+      merkleRoot: string;
+      leafCount: number;
+      leaves: string[];
+    }>("/api/allowlist", { leaves });
+    if (
+      res.merkleRoot !== root ||
+      res.leafCount !== leaves.length ||
+      JSON.stringify(res.leaves) !== JSON.stringify(leaves)
+    )
+      throw new LaunchMismatch();
+    return res;
+  }
 
   async function handleLogoSelect(
     e: React.ChangeEvent<HTMLInputElement>,
@@ -214,7 +196,7 @@ export function LaunchStudio({
       }
       notify(t.toastLogoUploaded, "ok");
     } catch (err: any) {
-      notify(friendlyError(err, lang === "zh"), "err");
+      issue(err);
     } finally {
       setBusy(false);
     }
@@ -242,10 +224,7 @@ export function LaunchStudio({
   async function handleBuildMerkle() {
     setBusy(true);
     try {
-      const res = await apiPost<{ merkleRoot: string; leafCount: number }>(
-        "/api/allowlist",
-        { entries: allowRaw },
-      );
+      const res = await verifiedList();
       setMerkleRoot(res.merkleRoot);
       setLeafCount(res.leafCount);
       notify(
@@ -253,115 +232,160 @@ export function LaunchStudio({
         "ok",
       );
     } catch (err: any) {
-      notify(friendlyError(err, lang === "zh"), "err");
+      issue(err);
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleDeploy() {
-    if (!health || econ.error) return;
+  async function confirmCreated(
+    item: NonNullable<typeof pending>,
+    provider: ethers.Provider,
+    wait: boolean,
+  ) {
+    if (!health) throw new LaunchMismatch();
+    const receipt = wait
+      ? await provider.waitForTransaction(item.hash, 1, 45000)
+      : await provider.getTransactionReceipt(item.hash);
+    if (receipt?.status === 0) {
+      setPending(null);
+      return notify(
+        l("Launch reverted. No token created.", "发射已回退，未创建代币。"),
+        "err",
+      );
+    }
+    const token = createdToken(
+      health,
+      item.req,
+      item.requestId,
+      receipt,
+      item.hash,
+    );
+    setPending(null);
+    notify(t.toastDeployed + " ($" + item.req.symbol + ")", "ok");
+    await onDeployed(token);
+  }
+  const unresolved = () =>
+    notify(
+      l(
+        "Launch not verified yet. Check this transaction before trying again.",
+        "暂未核实发射结果，请先核对交易，避免重复提交。",
+      ),
+      "err",
+    );
+  async function checkAgain() {
+    if (!pending || !health) return;
     setBusy(true);
+    const rpc = new ethers.JsonRpcProvider(health.rpcUrl, health.chainId);
     try {
-      const signer = await getSigner();
-      const caller = await signer.getAddress();
-
-      let root = ethers.ZeroHash;
-      if (zkEnabled) {
-        if (merkleRoot === ethers.ZeroHash) {
-          const built = await apiPost<{
-            merkleRoot: string;
-            leafCount: number;
-          }>("/api/allowlist", { entries: allowRaw });
-          root = built.merkleRoot;
-          setMerkleRoot(root);
-          setLeafCount(built.leafCount);
-        } else {
-          root = merkleRoot;
-        }
-      }
-
-      const metaRes = await apiPost<{ tokenUri: string }>("/api/metadata", {
-        name,
-        symbol,
-        description: desc,
+      await confirmCreated(pending, rpc, false);
+    } catch {
+      unresolved();
+    } finally {
+      rpc.destroy();
+      setBusy(false);
+    }
+  }
+  async function handleDeploy() {
+    if (!health || econ.error || pending || !checking || busy) return;
+    setBusy(true);
+    let sent = false;
+    try {
+      const caller = ethers.getAddress(walletAddr);
+      const root = zkEnabled
+        ? (await verifiedList()).merkleRoot
+        : ethers.ZeroHash;
+      if (zkEnabled && merkleRoot !== ethers.ZeroHash && root !== merkleRoot)
+        throw new LaunchMismatch();
+      const meta = {
+        name: name.trim(),
+        symbol: symbol.trim().toUpperCase(),
+        description: desc.trim(),
         image: logoUrl,
         cover,
         website: link(website, ""),
         twitter: link(twitter, "x.com/"),
         telegram: link(telegram, "t.me/"),
-      });
-
-      const signed = await apiPost<{
-        coreAddress: string;
-        createArgs: string;
-        signature: string;
-        value: string;
-      }>("/api/create-sign", {
+      };
+      const published = await apiPost<{
+        tokenUri: string;
+        metadata: Record<string, string>;
+      }>("/api/metadata", meta);
+      checkMetadata(API_BASE, published.tokenUri, meta, published.metadata);
+      const stored = await apiGet<Record<string, string>>(
+        published.tokenUri.slice(API_BASE.length),
+      );
+      checkMetadata(API_BASE, published.tokenUri, meta, stored);
+      const req = {
         caller,
-        name,
-        symbol,
-        tokenUri: metaRes.tokenUri,
+        name: meta.name,
+        symbol: meta.symbol,
+        tokenUri: published.tokenUri,
         maxSupply,
         saleAmount,
         raiseAmount,
-        sealedSupplyCap: String(econ.sealedSupply),
+        sealedSupplyCap: econ.sealedSupply,
         fairPrice,
         maxPurchase: saleAmount,
         maxBuyAmount: saleAmount,
         commitDuration: Number(commitSec),
         revealDuration: Number(revealSec),
         zkMerkleRoot: root,
-        maxPerParticipant: String(econ.maxPerParticipant),
-      });
-
+        maxPerParticipant: econ.maxPerParticipant,
+      };
+      const signed = await apiPost<SignedCreation>("/api/create-sign", req);
+      const signer = await getSigner();
+      const provider = signer.provider;
       if (
-        signed.coreAddress.toLowerCase() !== health.addresses.core.toLowerCase()
+        !provider ||
+        ethers.getAddress(await signer.getAddress()) !== caller ||
+        (await provider.getNetwork()).chainId !== BigInt(health.chainId)
       )
-        throw Error("Unexpected deployment address");
+        throw new LaunchMismatch();
       const core = new ethers.Contract(
-        signed.coreAddress,
-        OPENFOUR_CORE_ABI,
+        health.addresses.core,
+        [
+          ...OPENFOUR_CORE_ABI,
+          "function signer() view returns(address)",
+          "function wrappedNative() view returns(address)",
+        ],
         signer,
       );
+      const block = await provider.getBlock("latest");
+      if (!block) throw new LaunchMismatch();
+      const at = { blockTag: block.number };
+      const [authority, wrapped] = await Promise.all([
+        core.signer(at),
+        core.wrappedNative(at),
+      ]);
+      const requestId = checkCreation(
+        health,
+        req,
+        signed,
+        block.timestamp,
+        authority,
+        wrapped,
+      );
       const tx = await core.createToken(signed.createArgs, signed.signature, {
-        value: BigInt(signed.value),
+        value: 0n,
       });
-      const receipt = await tx.wait();
-      const topic = ethers.id(
-        "TokenCreated(uint256,uint256,address,address,string,string,uint256,uint256,uint256,uint256,address,address,address,address,address,address,address,string,uint256,bytes)",
-      );
-      const created = receipt.logs.find(
-        (v: ethers.Log) => v.topics[0] === topic,
-      )?.topics[3];
-      notify(`${t.toastDeployed} ($${symbol.toUpperCase()})`, "ok");
-      await onDeployed(
-        created ? ethers.getAddress(ethers.dataSlice(created, 12)) : undefined,
-      );
-    } catch (err: any) {
-      notify(friendlyError(err, lang === "zh"), "err");
+      sent = true;
+      const item = { hash: String(tx.hash), requestId, req };
+      setPending(item);
+      await confirmCreated(item, provider, true);
+    } catch (err) {
+      if (sent) unresolved();
+      else issue(err);
     } finally {
       setBusy(false);
     }
   }
-
-  function link(s: string, prefix: string) {
-    if (!s.trim()) return "";
-    const val = s
-      .trim()
-      .replace(/^https?:\/\//i, "")
-      .replace(/^@/, "");
-    const url = new URL(
-      "https://" + (val.startsWith(prefix) ? "" : prefix) + val,
-    );
-    if (
-      !url.hostname.includes(".") ||
-      url.username ||
-      url.password ||
-      (prefix && url.hostname !== prefix.slice(0, -1))
-    )
+  function link(raw: string, prefix: "" | "x.com/" | "t.me/") {
+    try {
+      return projectLinkInput(raw, prefix);
+    } catch {
       throw Error(l("Check social links", "请检查社交链接"));
-    return url.href;
+    }
   }
   const field = (
     label: string,
@@ -413,6 +437,11 @@ export function LaunchStudio({
     } catch (e: any) {
       return notify(e.message, "err");
     }
+    if (!name.trim() || !symbol.trim())
+      return notify(
+        l("Enter the name and symbol.", "请填写代币名称与代号。"),
+        "err",
+      );
     if (econ.error) return notify(econ.error, "err");
     if (
       ![
@@ -774,13 +803,13 @@ export function LaunchStudio({
               <Bnb>{fmtPrice(fairPrice)}</Bnb>
             </KV>
             <KV label={l("Fixed tranche", "固定价额度")}>
-              <Bnb>{fmtPrice(econ.sealedSupply * +fairPrice)}</Bnb>
+              <Bnb>{econ.fixedQuote}</Bnb>
             </KV>
             <KV label={l("Graduation", "毕业目标")}>
               <Bnb>{raiseAmount}</Bnb>
             </KV>
             <KV label={l("Personal limit", "个人上限")}>
-              {fmtCompactNum(econ.maxPerParticipant)} {symbol}
+              {econ.maxPerParticipant} {symbol}
             </KV>
             <KV label={l("Eligibility", "资格")}>
               {zkEnabled ? "ZK" : l("Public", "公开")}
@@ -790,17 +819,32 @@ export function LaunchStudio({
             <Allocation
               supply={+maxSupply}
               sale={+saleAmount}
-              fixed={econ.sealedSupply}
+              fixed={+econ.sealedSupply}
               zh={zh}
             />
           </div>
-          <button className="wide primary" disabled={busy} onClick={review}>
-            {busy
-              ? "…"
-              : walletAddr
-                ? l("Review launch", "核对发射")
-                : l("Connect to launch", "连接并发射")}
-          </button>
+          {econ.error && (
+            <p className="notice" role="status">
+              {econ.error}
+            </p>
+          )}
+          {pending ? (
+            <div className="panel stack" role="status">
+              <b>{l("Verifying launch", "核对发射结果")}</b>
+              <small style={{ overflowWrap: "anywhere" }}>{pending.hash}</small>
+              <button className="gray" disabled={busy} onClick={checkAgain}>
+                {l("Check receipt", "查询回执")}
+              </button>
+            </div>
+          ) : (
+            <button className="wide primary" disabled={busy} onClick={review}>
+              {busy
+                ? "…"
+                : walletAddr
+                  ? l("Review launch", "核对发射")
+                  : l("Connect to launch", "连接并发射")}
+            </button>
+          )}
         </aside>
       </div>
       {checking && (
@@ -813,6 +857,10 @@ export function LaunchStudio({
           </h3>
           <KV label={l("Creator", "发币人")}>{shortAddr(walletAddr)}</KV>
           <KV label={l("Network", "网络")}>{health?.network}</KV>
+          <KV label={l("Supply / sale", "总量 / 公售")}>
+            {maxSupply} / {saleAmount}
+          </KV>
+          <KV label={l("Launch fee / pre-buy", "发行费 / 预购")}>0 / 0 BNB</KV>
           <KV label={l("Target", "目标")}>
             <Bnb>{raiseAmount}</Bnb>
           </KV>
@@ -821,13 +869,13 @@ export function LaunchStudio({
           </KV>
           <KV label={l("Order / reveal", "认购 / 揭晓")}>{timeline}</KV>
           <KV label={l("Fixed-price supply", "固定价数量")}>
-            {fmtCompactNum(econ.sealedSupply)} {symbol}
+            {econ.sealedSupply} {symbol}
           </KV>
           <KV label={l("Starting price", "起始价")}>
             <Bnb>{fairPrice}</Bnb>
           </KV>
           <KV label={l("Participant cap", "个人累计上限")}>
-            {fmtCompactNum(econ.maxPerParticipant)} {symbol}
+            {econ.maxPerParticipant} {symbol}
           </KV>
           <p>
             {l(

@@ -4,6 +4,12 @@ See the [internal review](PROTOCOL_REVIEW.md) for sequential pricing, fallback r
 
 > **Private Moves, Public Memes** — A privacy-first token launchpad built natively on Four.meme's **OpenFour Hub** on BNB Chain.
 
+## Browser verification and demonstration boundaries
+
+Before requesting a wallet transaction, the app checks the published metadata against the form, recomputes any membership root and reconstructs the creation arguments. It checks the launch authority and wrapped native asset at the same block and verifies the authorization for this chain and creator. The current preset permits zero creation fee and zero pre-buy. A successful launch requires a matching receipt and a single matching Core creation event. This depends on the configured deployment, wallet and RPC. Reading metadata back cannot guarantee its future availability or immutability.
+
+The static launch exercise uses temporary browser state and a virtual 3 BNB balance. It models one order, sample membership, manual deadlines, a 0.5% trading fee and a 2% late fee, with no gas costs. Its commitment encoding and integer curve math are checked against a seeded fork. It does not model other revealers competing for fills, generate a membership proof or create an actual pool. The OBSD proof verifier separately checks a captured sample.
+
 ## 1. Design Goals & Alignment with Four.meme / OpenFour
 
 1. **Zero modification to `OpenFourCore` or custody vaults**:

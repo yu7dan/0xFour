@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { formatEther } from "ethers/utils";
+import { Exercise } from "./Exercise";
 import { Market } from "@/components/Market";
 import { PriceChart } from "@/components/PriceChart";
 import {
@@ -367,6 +368,7 @@ function Explorer({
     [stars, star] = useState<string[]>([]);
   const l = translate(zh),
     theme = dark ? "dark" : "light";
+  const practice = symbol === "LAUNCH";
   const current = markets.find((m) => m.token.symbol === symbol);
   const open = (address: string) => {
     location.hash =
@@ -426,7 +428,7 @@ function Explorer({
                 "搜索代币、创建者、地址",
               )}
               onChange={(e) => {
-                if (current) open("");
+                if (current || practice) open("");
                 search(e.target.value);
               }}
             />
@@ -435,9 +437,17 @@ function Explorer({
           <a className="btn desk" href="../proof/">
             {l("Verify proof", "验证实验")}
           </a>
-          <a className="btn primary desk" href={local}>
-            {l("Run locally", "本机运行")} <Icon name="arrow-up-right" />
-          </a>
+          {practice ? (
+            <a className="btn primary desk" href={local}>
+              {l("Run locally", "本机运行")}
+              <Icon name="arrow-up-right" />
+            </a>
+          ) : (
+            <a className="btn primary desk" href="#launch">
+              <Icon name="rocket" />
+              {l("Try a launch", "发币演练")}
+            </a>
+          )}
           <button
             className="ico"
             aria-label={l("Theme", "主题")}
@@ -449,66 +459,86 @@ function Explorer({
         </nav>
       </header>
       <main>
-        <div className="between snapshot">
-          <span className="inline">
-            <Icon name="history" />
-            {l("Read-only fork snapshot", "只读分叉快照")} · #{height}
-          </span>
-          <a href="../">{l("Watch demo", "观看演示")} ↗</a>
+        <div hidden={!practice}>
+          <Exercise zh={zh} />
         </div>
-        {current ? (
+        {!practice && (
           <>
-            <div className="between crumb">
-              <button className="gray" onClick={() => open("")}>
-                <Icon name="arrow-left" />
-                {l("Markets", "市场")}
-              </button>
-              <div className="row switcher">
-                {markets.map(({ token: t }) => (
-                  <button
-                    key={t.symbol}
-                    className={current.token === t ? "selected" : ""}
-                    onClick={() => open(t.address)}
-                  >
-                    {t.symbol}
-                  </button>
-                ))}
-                {favorite(current.token)}
-              </div>
+            <div className="between snapshot">
+              <span className="inline">
+                <Icon name="history" />
+                {l("Read-only fork snapshot", "只读分叉快照")} · #{height}
+              </span>
+              <a className="desk" href="../">
+                {l("Watch demo", "观看演示")} ↗
+              </a>
+              <a className="btn primary mobile-practice" href="#launch">
+                {l("Try a launch", "发币演练")} <Icon name="rocket" />
+              </a>
             </div>
-            <Detail key={symbol} data={current} ts={ts} theme={theme} zh={zh} />
+            {current ? (
+              <>
+                <div className="between crumb">
+                  <button className="gray" onClick={() => open("")}>
+                    <Icon name="arrow-left" />
+                    {l("Markets", "市场")}
+                  </button>
+                  <div className="row switcher">
+                    {markets.map(({ token: t }) => (
+                      <button
+                        key={t.symbol}
+                        className={current.token === t ? "selected" : ""}
+                        onClick={() => open(t.address)}
+                      >
+                        {t.symbol}
+                      </button>
+                    ))}
+                    {favorite(current.token)}
+                  </div>
+                </div>
+                <Detail
+                  key={symbol}
+                  data={current}
+                  ts={ts}
+                  theme={theme}
+                  zh={zh}
+                />
+              </>
+            ) : (
+              <Market
+                readOnly
+                {...{
+                  filter,
+                  setFilter,
+                  sort,
+                  setSort,
+                  zh,
+                  ts,
+                  query,
+                  open,
+                  favorite,
+                  stars,
+                  watch,
+                }}
+                tokens={markets.map((m) => m.token)}
+                toggle={() => watchOnly(!watch)}
+                loading={false}
+                offline={false}
+                retry={() => location.reload()}
+              />
+            )}
           </>
-        ) : (
-          <Market
-            readOnly
-            {...{
-              filter,
-              setFilter,
-              sort,
-              setSort,
-              zh,
-              ts,
-              query,
-              open,
-              favorite,
-              stars,
-              watch,
-            }}
-            tokens={markets.map((m) => m.token)}
-            toggle={() => watchOnly(!watch)}
-            loading={false}
-            offline={false}
-            retry={() => location.reload()}
-          />
         )}
       </main>
       <footer>
         <div className="between foot">
           <span>
-            {l(
-              "BSC testnet local fork · Frozen prices and clock · No transactions",
-              "BSC 测试网本地分叉 · 行情与时间已冻结 · 不发送交易",
-            )}
+            {practice
+              ? l("Practice only · No real assets", "仅供演练 · 未使用真实资产")
+              : l(
+                  "BSC testnet local fork · Frozen prices and clock · No transactions",
+                  "BSC 测试网本地分叉 · 行情与时间已冻结 · 不发送交易",
+                )}
           </span>
           <a href={local}>{l("Run the full app", "运行完整应用")} ↗</a>
           <a href="credits.txt">{l("Credits", "致谢")}</a>

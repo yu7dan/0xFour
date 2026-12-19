@@ -62,9 +62,13 @@ const write = (file, value) => fs.writeFileSync(path.join(out, file), value);
     "scheduler/LICENSE",
     "lightweight-charts/LICENSE",
     "ethers/LICENSE.md",
+    "@noble/hashes/LICENSE",
   ];
   const credits = licenses.map(
-    (name) => name.split("/")[0] + "\n" + read("node_modules/" + name),
+    (name) =>
+      name.slice(0, name.lastIndexOf("/")) +
+      "\n" +
+      read("node_modules/" + name),
   );
   write(
     "credits.txt",
@@ -78,6 +82,18 @@ const write = (file, value) => fs.writeFileSync(path.join(out, file), value);
       .join("\n\n")
       .replace(/[ \t]+$/gm, "")
       .trim() + "\n",
+  );
+  const html = fs.readFileSync(path.join(out, "index.html"), "utf8");
+  write(
+    "index.html",
+    html.replace(/market\.(js|css)(?:\?v=[a-f0-9]+)?/g, (_, ext) => {
+      const asset = "market." + ext;
+      const digest = require("node:crypto")
+        .createHash("sha256")
+        .update(fs.readFileSync(path.join(out, asset)))
+        .digest("hex");
+      return asset + "?v=" + digest.slice(0, 12);
+    }),
   );
   const packages = new Set(
     Object.keys(result.metafile.outputs["market.js"].inputs).map(

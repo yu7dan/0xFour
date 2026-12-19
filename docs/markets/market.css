@@ -1922,3 +1922,173 @@ dialog::backdrop {
     white-space: nowrap;
   }
 }
+.mobile-practice {
+  display: none;
+}
+.exercise {
+  max-width: 1160px;
+  margin: 0 auto;
+}
+.exercise .grid {
+  grid-template-columns: minmax(0, 1fr) minmax(340px, 36%);
+  gap: 20px;
+}
+.exercise .panel {
+  padding: 22px;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.exercise .panel h3,
+.exercise .panel h2 {
+  letter-spacing: -0.025em;
+}
+.exercise label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  font-weight: 580;
+}
+.exercise label :is(input, select, textarea) {
+  font-size: 14px;
+  font-weight: 500;
+}
+.exercise .kv {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.exercise .kv b {
+  min-width: 0;
+  max-width: 100%;
+}
+.exercise .kv .inline {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.exercise .btn,
+.exercise button {
+  min-height: 36px;
+}
+.exercise .wide {
+  height: auto;
+  min-height: 44px;
+}
+.exercise .notice {
+  line-height: 1.7;
+}
+.exercise .lab-logo {
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  padding: 6px;
+  cursor: pointer;
+  justify-items: center;
+  gap: 3px;
+}
+.lab-project,
+.lab-links,
+.lab-fields,
+.lab-choice,
+.lab-steps {
+  display: grid;
+  gap: 12px;
+  align-items: center;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.lab-project {
+  grid-template-columns: 92px minmax(0, 1.4fr) minmax(0, 1fr);
+}
+.lab-links {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.lab-choice {
+  padding: 4px;
+  background: var(--soft);
+  border-radius: 12px;
+  gap: 4px;
+}
+.lab-choice button[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--accent);
+  box-shadow: 0 1px 4px #18153114;
+}
+.lab-steps {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+.lab-steps span {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 0;
+  color: var(--muted);
+  font-weight: 640;
+  border-bottom: 3px solid var(--line);
+}
+.lab-steps b {
+  font-size: 12px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--soft);
+}
+.lab-steps [aria-current="step"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.lab-steps [aria-current="step"] b {
+  background: var(--accent);
+  color: white;
+}
+.lab-steps .done {
+  color: var(--good);
+  border-color: var(--good);
+}
+.lab-plot {
+  background: var(--bg);
+  padding: 14px 12px;
+  border-radius: 12px;
+}
+.lab-plot svg {
+  width: 100%;
+  display: block;
+}
+.lab-plot small {
+  font-size: 11px;
+}
+@media (max-width: 850px) {
+  .exercise .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .snapshot .mobile-practice {
+    display: inline-flex;
+    color: white;
+  }
+  .exercise .panel {
+    padding: 16px;
+  }
+}
+@media (max-width: 560px) {
+  .lab-steps span {
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12px;
+  }
+  .lab-links,
+  .lab-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .lab-project {
+    grid-template-columns: 84px minmax(0, 1fr);
+  }
+  .lab-logo {
+    grid-row: span 2;
+  }
+  .exercise .panel {
+    gap: 12px;
+  }
+  .exercise label :is(input, select, textarea) {
+    font-size: 16px;
+  }
+}

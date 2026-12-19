@@ -4,6 +4,8 @@ A sealed-order token launchpad built on [Four.meme OpenFour](https://github.com/
 
 **Local demo by default.** The app uses an isolated Hardhat fork of BSC testnet. Use the local test wallet. Never deposit real funds or import a personal key. The contracts have not been independently audited.
 
+[Try a launch without a wallet](https://yu7dan.github.io/0xFour/markets/#launch). Create a project, seal an order, inspect the public view, then reveal or claim a late refund. Buy and sell on the curve and advance to graduation. This browser simulation uses a practice balance and manual time controls. Reload to start again.
+
 [Open the interactive markets](https://yu7dan.github.io/0xFour/markets/). Compare the buyer and public views of an ORBT order, explore the SHDW chart and follow the OBSD migration to its pool and reveal proof. These are read-only local fork snapshots. Prices and deadlines are frozen at capture.
 
 [Explore the walkthrough by chapter](https://yu7dan.github.io/0xFour/) · [Download the 2 min 25 sec video](https://yu7dan.github.io/0xFour/0xFour.mp4) · English and Chinese captions. The walkthrough uses screenshots captured on local forks. The public site cannot sign or submit transactions.
@@ -32,6 +34,10 @@ node scripts/setup.mjs
 ```
 
 Setup checks out pinned upstream sources, installs locked dependencies, generates **demo-only** proving material and compiles the contracts. The launcher builds the app, forks block 148973271, deploys on chain 31337 and seeds sample markets. Open [127.0.0.1:3000](http://127.0.0.1:3000). Ports 3000, 4000 and 8545 must be free. Keep the services on loopback. Ctrl+C stops the demo. Relaunching creates a new chain with fresh state.
+
+## Verify launch behavior
+
+After installing dependencies, run `node --test scripts/check-launch.cjs scripts/check-exercise.cjs`. On a seeded local fork, run `node scripts/check-curve.cjs` to compare the practice commitment, prices and curve quotes against deployed contracts. The GitHub workflow runs offline tests, type checks, proof verification and demo and production builds. It does not deploy contracts or exercise the live fork.
 
 ## Testnet readiness
 
