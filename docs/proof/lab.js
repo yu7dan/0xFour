@@ -109,13 +109,20 @@ byId("run").onclick = () => {
     done(null);
   }
 };
-fetch("sample.json")
+const expectedTx = new URLSearchParams(location.search).get("reveal");
+const sampleUrl =
+  expectedTx && /^0x[0-9a-f]{64}$/.test(expectedTx)
+    ? "sample.json?v=" + expectedTx.slice(2, 14)
+    : "sample.json";
+byId("download").hidden = true;
+fetch(sampleUrl, { cache: "no-cache" })
   .then((r) => {
     if (!r.ok) throw Error();
     return r.json();
   })
   .then((data) => {
     if (
+      (expectedTx !== null && data.txHash !== expectedTx) ||
       data.chainId !== 31337 ||
       data.symbol !== "OBSD" ||
       data.signals?.length !== 4 ||
@@ -123,6 +130,8 @@ fetch("sample.json")
     )
       throw Error();
     sample = data;
+    byId("download").href = sampleUrl;
+    byId("download").hidden = false;
     byId("tx").textContent = sample.txHash;
     choose(-1);
   })

@@ -16,6 +16,7 @@ import {
   group,
 } from "./UI";
 interface Props {
+  readOnly?: boolean;
   filter: number;
   setFilter: (n: number) => void;
   sort: string;
@@ -34,6 +35,7 @@ interface Props {
   retry: () => void;
 }
 export function Market({
+  readOnly = false,
   filter,
   setFilter,
   sort,
@@ -314,14 +316,14 @@ export function Market({
                   </td>
                   <td>
                     <button className={"mini " + (n ? "gray" : "selected")}>
-                      {
-                        [
-                          l("Join", "参与"),
-                          l("View", "查看"),
-                          l("Trade", "交易"),
-                          l("Swap", "兑换"),
-                        ][a.privacy?.lifecyclePhase ?? 2]
-                      }
+                      {readOnly
+                        ? l("Inspect", "详情")
+                        : [
+                            l("Join", "参与"),
+                            l("View", "查看"),
+                            l("Trade", "交易"),
+                            l("Swap", "兑换"),
+                          ][a.privacy?.lifecyclePhase ?? 2]}
                     </button>
                   </td>
                 </tr>

@@ -4,6 +4,8 @@ A sealed-order token launchpad built on [Four.meme OpenFour](https://github.com/
 
 **Local demo by default.** The app uses an isolated Hardhat fork of BSC testnet. Use the local test wallet. Never deposit real funds or import a personal key. The contracts have not been independently audited.
 
+[Open the interactive markets](https://yu7dan.github.io/0xFour/markets/). Compare the buyer and public views of an ORBT order, explore the SHDW chart and follow the OBSD migration to its pool and reveal proof. These are read-only local fork snapshots. Prices and deadlines are frozen at capture.
+
 [Explore the walkthrough by chapter](https://yu7dan.github.io/0xFour/) · [Download the 2 min 25 sec video](https://yu7dan.github.io/0xFour/0xFour.mp4) · English and Chinese captions. The walkthrough uses screenshots captured on local forks. The public site cannot sign or submit transactions.
 
 [Verify a reveal in your browser](https://yu7dan.github.io/0xFour/proof/). Try the captured OBSD membership proof, then change the recipient. The verifier checks a local fork sample under the included demo key. No RPC or wallet is needed. Run `node scripts/check-public-proof.cjs` after setup to repeat the check offline.
@@ -71,6 +73,8 @@ node scripts/check-records.cjs   # read-only, requires the running local demo
 node scripts/check-backup.cjs
 node scripts/check-wallet.cjs
 node scripts/check-public-proof.cjs
+node scripts/export-markets.cjs  # check the tracked snapshot offline
+node scripts/check-web.cjs       # isolated build, safe while a demo is running
 node --test scripts/check-testnet.cjs scripts/check-monitor.cjs scripts/check-state.cjs scripts/check-recovery.cjs
 node --test scripts/check-gateway.cjs   # optional, requires Caddy 2 and OpenSSL
 npm --prefix web run typecheck

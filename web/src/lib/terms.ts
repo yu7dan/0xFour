@@ -1,4 +1,4 @@
-import { ethers } from "ethers";
+import { formatEther, parseEther } from "ethers/utils";
 import type { TokenItem } from "./api";
 
 function units(value: string) {
@@ -9,7 +9,7 @@ function units(value: string) {
   )
     return 0n;
   try {
-    return ethers.parseEther(value);
+    return parseEther(value);
   } catch {
     return 0n;
   }
@@ -45,7 +45,7 @@ export function sealedTerms(
     tooHigh: min > ceiling,
     low: min > 0n && min * 2n < ceiling,
     valid: !!bucket && !tooSmall && min > 0n && min <= ceiling,
-    change: bucket ? ethers.formatEther(units(bucket) - spend) : "",
+    change: bucket ? formatEther(units(bucket) - spend) : "",
   };
 }
 
