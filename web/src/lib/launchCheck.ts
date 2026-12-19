@@ -151,9 +151,101 @@ export function checkCreation(
   );
   return requestId as bigint;
 }
+type EventFields = Pick<
+  Creation,
+  | "caller"
+  | "name"
+  | "symbol"
+  | "tokenUri"
+  | "maxSupply"
+  | "saleAmount"
+  | "raiseAmount"
+  | "fairPrice"
+>;
+export type PendingLaunch = {
+  hash: string;
+  requestId: bigint;
+  req: EventFields;
+};
+
+export function launchScope(h: HealthInfo, caller: string) {
+  return [
+    "four-launch-v1",
+    h.chainId,
+    h.deployedAt ?? h.deployBlock,
+    h.addresses.core.toLowerCase(),
+    caller.toLowerCase(),
+  ].join(":");
+}
+
+// Persist only public creation event fields needed to recheck the receipt.
+// No signature, form, eligibility entries, buyer record or wallet secret.
+export function packLaunch({ hash, requestId, req }: PendingLaunch) {
+  const {
+    caller,
+    name,
+    symbol,
+    tokenUri,
+    maxSupply,
+    saleAmount,
+    raiseAmount,
+    fairPrice,
+  } = req;
+  return JSON.stringify({
+    hash,
+    requestId: String(requestId),
+    req: {
+      caller,
+      name,
+      symbol,
+      tokenUri,
+      maxSupply,
+      saleAmount,
+      raiseAmount,
+      fairPrice,
+    },
+  });
+}
+export function readLaunch(
+  raw: string | null,
+  caller: string,
+): PendingLaunch | null {
+  if (!raw || raw.length > 16384) return null;
+  try {
+    const { hash, requestId, req } = JSON.parse(raw);
+    check(
+      ethers.isHexString(hash, 32) &&
+        typeof requestId === "string" &&
+        /^\d{1,78}$/.test(requestId) &&
+        BigInt(requestId) <= ethers.MaxUint256,
+    );
+    check(ethers.getAddress(req.caller) === ethers.getAddress(caller));
+    check(
+      [req.name, req.symbol, req.tokenUri].every(
+        (x) => typeof x === "string" && x.length > 0,
+      ),
+    );
+    for (const amount of [
+      req.maxSupply,
+      req.saleAmount,
+      req.raiseAmount,
+      req.fairPrice,
+    ]) {
+      check(
+        typeof amount === "string" &&
+          amount.length <= 96 &&
+          ethers.parseEther(amount) > 0n,
+      );
+    }
+    return { hash, requestId: BigInt(requestId), req };
+  } catch {
+    return null;
+  }
+}
+
 export function createdToken(
   h: HealthInfo,
-  req: Creation,
+  req: EventFields,
   requestId: bigint,
   receipt: ethers.TransactionReceipt | null,
   hash: string,

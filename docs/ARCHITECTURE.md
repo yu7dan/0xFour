@@ -8,6 +8,8 @@ See the [internal review](PROTOCOL_REVIEW.md) for sequential pricing, fallback r
 
 Before requesting a wallet transaction, the app checks the published metadata against the form, recomputes any membership root and reconstructs the creation arguments. It checks the launch authority and wrapped native asset at the same block and verifies the authorization for this chain and creator. The current preset permits zero creation fee and zero pre-buy. A successful launch requires a matching receipt and a single matching Core creation event. This depends on the configured deployment, wallet and RPC. Reading metadata back cannot guarantee its future availability or immutability.
 
+After broadcast the app keeps the hash, request ID and expected public event fields in session storage scoped to the deployment and creator. Reconnecting the same account on the same tab lets the creator recheck a pending transaction after a reload. Only a matching chain receipt can complete recovery. Closing the tab or disabling browser storage can lose the reminder. Dismissing it does not cancel the transaction.
+
 The static launch exercise uses temporary browser state and a virtual 3 BNB balance. It models one order, sample membership, manual deadlines, a 0.5% trading fee and a 2% late fee, with no gas costs. Its commitment encoding and integer curve math are checked against a seeded fork. It does not model other revealers competing for fills, generate a membership proof or create an actual pool. The OBSD proof verifier separately checks a captured sample.
 
 ## 1. Design Goals & Alignment with Four.meme / OpenFour

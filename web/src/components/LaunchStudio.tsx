@@ -6,7 +6,10 @@ import {
   createdToken,
   LaunchMismatch,
   normalizedEntries,
-  type Creation,
+  launchScope,
+  packLaunch,
+  readLaunch,
+  type PendingLaunch,
   type SignedCreation,
 } from "@/lib/launchCheck";
 import { fieldModulus } from "@/lib/vaultBackup";
@@ -58,11 +61,37 @@ export function LaunchStudio({
   const [reviewWallet, reviewFor] = useState("");
   const checking = !!reviewWallet && reviewWallet === walletAddr;
   React.useEffect(() => reviewFor(""), [walletAddr]);
-  const [pending, setPending] = useState<{
-    hash: string;
-    requestId: bigint;
-    req: Creation;
-  } | null>(null);
+  const scope = walletAddr && health ? launchScope(health, walletAddr) : "";
+  const activeScope = useRef("");
+  const [pending, setPending] = useState<PendingLaunch | null>(null);
+  const [remembered, setRemembered] = useState(false);
+  React.useEffect(() => {
+    activeScope.current = scope;
+    let item: PendingLaunch | null = null;
+    try {
+      if (scope) item = readLaunch(sessionStorage.getItem(scope), walletAddr);
+    } catch {
+      /* Storage can be disabled. Still allow in-memory verification. */
+    }
+    setPending(item);
+    setRemembered(!!item);
+    return () => {
+      activeScope.current = "";
+    };
+  }, [scope, walletAddr]);
+
+  function forgetLaunch(item: PendingLaunch) {
+    try {
+      if (
+        readLaunch(sessionStorage.getItem(scope), walletAddr)?.hash ===
+        item.hash
+      )
+        sessionStorage.removeItem(scope);
+    } catch {
+      /* Storage unavailable. */
+    }
+    setPending((previous) => (previous?.hash === item.hash ? null : previous));
+  }
   const setChecking = (show: boolean) => reviewFor(show ? walletAddr : "");
   const zh = lang === "zh",
     l = (en: string, cn: string) => (zh ? cn : en);
@@ -247,8 +276,9 @@ export function LaunchStudio({
     const receipt = wait
       ? await provider.waitForTransaction(item.hash, 1, 45000)
       : await provider.getTransactionReceipt(item.hash);
-    if (receipt?.status === 0) {
-      setPending(null);
+    if (activeScope.current !== scope) return;
+    if (receipt?.status === 0 && receipt.hash === item.hash) {
+      forgetLaunch(item);
       return notify(
         l("Launch reverted. No token created.", "发射已回退，未创建代币。"),
         "err",
@@ -261,7 +291,7 @@ export function LaunchStudio({
       receipt,
       item.hash,
     );
-    setPending(null);
+    forgetLaunch(item);
     notify(t.toastDeployed + " ($" + item.req.symbol + ")", "ok");
     await onDeployed(token);
   }
@@ -366,11 +396,21 @@ export function LaunchStudio({
         authority,
         wrapped,
       );
+      if (!scope || activeScope.current !== scope) return;
       const tx = await core.createToken(signed.createArgs, signed.signature, {
         value: 0n,
       });
       sent = true;
       const item = { hash: String(tx.hash), requestId, req };
+      let saved = false;
+      try {
+        sessionStorage.setItem(scope, packLaunch(item));
+        saved = true;
+      } catch {
+        /* Show the hash even if session storage is unavailable. */
+      }
+      if (activeScope.current !== scope) return;
+      setRemembered(saved);
       setPending(item);
       await confirmCreated(item, provider, true);
     } catch (err) {
@@ -474,6 +514,56 @@ export function LaunchStudio({
       chain
     />
   );
+  if (pending)
+    return (
+      <div className="create" style={{ maxWidth: 540 }}>
+        <section className="panel stack section" role="status">
+          <h2>{l("Verify launch", "核对发射结果")}</h2>
+          <h3 style={{ overflowWrap: "anywhere" }}>
+            {pending.req.name} · {pending.req.symbol}
+          </h3>
+          <KV label={l("Creator", "发币人")}>
+            {shortAddr(pending.req.caller)}
+          </KV>
+          <KV label={l("Network", "网络")}>{health?.network}</KV>
+          <small>{l("Transaction hash", "交易哈希")}</small>
+          <code style={{ overflowWrap: "anywhere" }}>{pending.hash}</code>
+          <p>
+            {remembered
+              ? l(
+                  "Reconnect the same account on this tab to check again after a refresh. Save the hash before closing.",
+                  "刷新后在此标签页重新连接同一钱包，回到发币页即可查询。关闭前请保存交易哈希。",
+                )
+              : l(
+                  "Save the hash now. This browser cannot remember it after refresh.",
+                  "请立即保存交易哈希。当前浏览器刷新后无法找回。",
+                )}
+          </p>
+          <button className="primary wide" disabled={busy} onClick={checkAgain}>
+            {busy
+              ? l("Waiting for receipt…", "等待链上确认…")
+              : l("Check receipt", "查询回执")}
+          </button>
+          <button
+            className="gray"
+            disabled={busy}
+            onClick={() => {
+              if (
+                window.confirm(
+                  l(
+                    "This only removes the reminder. It cannot cancel a transaction. Save the hash and check the result before submitting again. Remove reminder?",
+                    "移除提醒不会取消链上交易。请先保存哈希并核实结果，避免重复发射。确认移除提醒？",
+                  ),
+                )
+              )
+                forgetLaunch(pending);
+            }}
+          >
+            {l("Dismiss reminder", "移除提醒")}
+          </button>
+        </section>
+      </div>
+    );
   return (
     <div className="create">
       <div className="center">
@@ -828,23 +918,13 @@ export function LaunchStudio({
               {econ.error}
             </p>
           )}
-          {pending ? (
-            <div className="panel stack" role="status">
-              <b>{l("Verifying launch", "核对发射结果")}</b>
-              <small style={{ overflowWrap: "anywhere" }}>{pending.hash}</small>
-              <button className="gray" disabled={busy} onClick={checkAgain}>
-                {l("Check receipt", "查询回执")}
-              </button>
-            </div>
-          ) : (
-            <button className="wide primary" disabled={busy} onClick={review}>
-              {busy
-                ? "…"
-                : walletAddr
-                  ? l("Review launch", "核对发射")
-                  : l("Connect to launch", "连接并发射")}
-            </button>
-          )}
+          <button className="wide primary" disabled={busy} onClick={review}>
+            {busy
+              ? "…"
+              : walletAddr
+                ? l("Review launch", "核对发射")
+                : l("Connect to launch", "连接并发射")}
+          </button>
         </aside>
       </div>
       {checking && (

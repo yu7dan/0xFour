@@ -252,3 +252,47 @@ test("a successful receipt must contain a single matching creation from Core", (
     );
   assert.throws(() => createdToken(h, req, 12n, receipt, hash));
 });
+
+test("launch recovery is scoped to the deployment and creator and only stores public receipt fields", () => {
+  const {
+    launchScope,
+    packLaunch,
+    readLaunch,
+  } = require("../web/src/lib/launchCheck.ts");
+  const scope = launchScope(h, req.caller);
+  assert.notEqual(
+    launchScope({ ...h, deployedAt: "fresh-fork" }, req.caller),
+    scope,
+  );
+  assert.notEqual(launchScope({ ...h, chainId: 97 }, req.caller), scope);
+  assert.notEqual(
+    launchScope({ ...h, addresses: { ...a, core: id(11) } }, req.caller),
+    scope,
+  );
+  assert.notEqual(launchScope(h, id(7)), scope);
+  const hash = e.id("test");
+  const raw = packLaunch({
+    hash,
+    requestId: e.MaxUint256,
+    req: { ...req, signature: "sensitive", leaves: ["sensitive"] },
+  });
+  assert.doesNotMatch(
+    raw,
+    /signature|leaves|sensitive|zkMerkleRoot|commitDuration/,
+  );
+  const item = readLaunch(raw, req.caller);
+  assert.equal(item.requestId, e.MaxUint256);
+  assert.equal(item.hash, hash);
+  assert.equal(item.req.tokenUri, uri);
+  assert.equal(readLaunch(raw, id(7)), null);
+  for (const bad of [
+    null,
+    "{}",
+    raw.slice(0, -1),
+    raw.replace(hash, "bad"),
+    raw.replace("DEMO", ""),
+    raw.replace("1000000", "x"),
+    raw.replace(String(e.MaxUint256), "-1"),
+  ])
+    assert.equal(readLaunch(bad, req.caller), null);
+});
