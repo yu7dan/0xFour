@@ -5,32 +5,7 @@ const path = require("node:path");
 const { execFileSync, spawn } = require("node:child_process");
 const root = path.resolve(__dirname, "..");
 const backend = path.join(root, "backend");
-const source = path.join(root, "web");
-function stageWeb() {
-  // Keep a running demo's build, .env files and local wallet settings out of beta.
-  const web = fs.mkdtempSync(
-    path.join(require("node:os").tmpdir(), "four-beta-web-"),
-  );
-  process.on("exit", () => fs.rmSync(web, { recursive: true, force: true }));
-  for (const name of [
-    "src",
-    "public",
-    "preview",
-    "package.json",
-    "package-lock.json",
-    "next.config.ts",
-    "tsconfig.json",
-  ])
-    fs.cpSync(path.join(source, name), path.join(web, name), {
-      recursive: true,
-    });
-  fs.symlinkSync(
-    path.join(source, "node_modules"),
-    path.join(web, "node_modules"),
-    "dir",
-  );
-  return web;
-}
+const { binding, loadRelease, stageWeb } = require("./beta-web.cjs");
 require("node:module").createRequire(path.join(backend, "package.json"))(
   "tsx/cjs",
 );
@@ -87,13 +62,27 @@ async function main() {
     NEXT_PUBLIC_ZEROXFOUR_CORE: m.addresses.core,
     NEXT_PUBLIC_ZEROXFOUR_ROUTER: m.addresses.router,
   };
-  const web = stageWeb();
-  const next = path.join(web, "node_modules/next/dist/bin/next");
-  execFileSync(process.execPath, [next, "build"], {
-    cwd: web,
-    env: publicEnv,
-    stdio: "inherit",
-  });
+  const release = process.env.ZEROXFOUR_WEB_RELEASE;
+  const sha = process.env.ZEROXFOUR_WEB_SHA256;
+  let startFrontend;
+  if (release !== undefined || sha !== undefined) {
+    // Fail closed before starting the signer. The web child verifies again
+    // and serves only those bytes, even if the release directory changes.
+    loadRelease(release, sha, binding(origin, m.addresses));
+    startFrontend = () =>
+      serve(root, ["scripts/beta-web.cjs", "serve", release, sha], publicEnv);
+  } else {
+    const web = stageWeb();
+    process.on("exit", () => fs.rmSync(web, { recursive: true, force: true }));
+    const next = path.join(web, "node_modules/next/dist/bin/next");
+    execFileSync(process.execPath, [next, "build"], {
+      cwd: web,
+      env: publicEnv,
+      stdio: "inherit",
+    });
+    startFrontend = () =>
+      serve(web, [next, "start", "-H", "127.0.0.1", "-p", "3100"], publicEnv);
+  }
   if (stopped) return;
   serve(backend, ["--import", "tsx", "src/index.ts"], {
     ...common,
@@ -125,7 +114,7 @@ async function main() {
       h.addresses?.core === m.addresses.core &&
       h.addresses.router === m.addresses.router
     ) {
-      serve(web, [next, "start", "-H", "127.0.0.1", "-p", "3100"], publicEnv);
+      startFrontend();
       return;
     }
   }

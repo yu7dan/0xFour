@@ -21,6 +21,9 @@ if (profile === "testnet") {
 }
 
 const nextConfig: NextConfig = {
+  ...(profile === "testnet" && process.env.ZEROXFOUR_STATIC_BUILD === "1"
+    ? { output: "export" as const }
+    : {}),
   devIndicators: false,
   webpack: (config) => {
     config.resolve.fallback = {

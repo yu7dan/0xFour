@@ -134,3 +134,31 @@ node scripts/check-deployment.cjs testnet
 ```
 
 备份包含正式清单、匹配的 WASM 与 zkey、上传图片、元数据、白名单和中继日志。部署中断材料、签名密钥和用户浏览器保险库另行保管。快照未加密，放入受控加密存储，并将输出的 SHA-256 单独保存比对。校验只用于检查数据一致性，不能认证备份来源。恢复时保留旧卷，核查快照之后的交易和文件变化，尤其是未决中继交易。只在确认后从新卷启动单个实例。启动器和监控需使用同一个卷。禁止并行运行新旧实例。
+
+## 在独立构建机生成公测包
+
+如果运行主机只有 Node.js 24 和持久卷，可以预先导出网页，省去启动时安装 Next.js 和现场编译。此路径保留同域网关、认证和端口约定。前端部署包绑定 HTTPS 来源、链号、Core 和 Router，换域名或合约时重新构建。构建和打包使用干净的已提交版本及已核对的部署清单，环境里不要设置密钥或网关口令。使用恢复卷时先配置 ZEROXFOUR_STATE_DIR。
+
+```sh
+export ZEROXFOUR_WEB_ORIGIN=https://beta.example.org
+node scripts/beta-web.cjs build /srv/builds/web-001
+# 将构建机打印的 SHA-256 独立保存，以下变量使用该值
+node scripts/beta-web.cjs check /srv/builds/web-001 "$ZEROXFOUR_WEB_SHA256"
+node scripts/package-beta.cjs /srv/builds/app-001 /srv/builds/web-001 "$ZEROXFOUR_WEB_SHA256"
+```
+
+两个目标目录均须是新路径，父目录已存在。只传输 app-001 目录。它包含已提交的运行源码、后端依赖锁、网关配置、静态发布文件和 SHA256SUMS。部署状态、证明材料、上传数据和凭据单独恢复。先对照可信构建机另存的摘要核对 SHA256SUMS，再逐文件验证。仅解包到空目录，避免混入旧文件。不要让服务把部署包根目录作为网站根目录。
+
+```sh
+cd /srv/builds/app-001
+shasum -a 256 SHA256SUMS
+shasum -a 256 -c SHA256SUMS
+npm --prefix backend ci --ignore-scripts --no-audit --no-fund
+export ZEROXFOUR_WEB_ORIGIN=https://beta.example.org
+export ZEROXFOUR_STATE_DIR=/srv/volumes/restore-001
+export ZEROXFOUR_WEB_RELEASE="$PWD/release"
+node scripts/beta-web.cjs check "$ZEROXFOUR_WEB_RELEASE" "$ZEROXFOUR_WEB_SHA256"
+node scripts/check-deployment.cjs testnet
+```
+
+随后单独给启动器注入两把测试专用密钥，运行上文的 start-testnet.cjs。网页进程只收到公开字段，内存中只保留核对过的资源，重启时重新核验。只设置发布目录或只设置摘要时会拒绝启动。两者都未设置时，完整仓库仍可使用原有的临时 Next.js 构建模式。回滚前先停旧实例，保持持久卷、域名和链上部署不变，切换到已验证的兼容版本和对应的独立摘要后再启动。
