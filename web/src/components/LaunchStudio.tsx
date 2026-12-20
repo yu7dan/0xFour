@@ -34,6 +34,9 @@ import {
 
 import { Allocation, Avatar, Bnb, Dialog, Icon, KV } from "./UI";
 interface Props {
+  visible: boolean;
+  keepDraft: (dirty: boolean) => void;
+  clearDraft: () => void;
   walletAddr: string;
   onConnect: () => void;
   openVault: () => void;
@@ -46,6 +49,9 @@ interface Props {
 }
 
 export function LaunchStudio({
+  visible,
+  keepDraft,
+  clearDraft,
   walletAddr,
   onConnect,
   openVault,
@@ -60,7 +66,14 @@ export function LaunchStudio({
   const [cover, setCover] = useState("");
   const [reviewWallet, reviewFor] = useState("");
   const checking = !!reviewWallet && reviewWallet === walletAddr;
-  React.useEffect(() => reviewFor(""), [walletAddr]);
+  const [discard, setDiscard] = useState(false);
+  const editing = useRef(visible);
+  React.useEffect(() => {
+    editing.current = visible;
+    reviewFor("");
+    setDiscard(false);
+    return () => { editing.current = false; };
+  }, [walletAddr, visible]);
   const scope = walletAddr && health ? launchScope(health, walletAddr) : "";
   const activeScope = useRef("");
   const [pending, setPending] = useState<PendingLaunch | null>(null);
@@ -168,6 +181,29 @@ export function LaunchStudio({
   const [allowRaw, setAllowRaw] = useState("");
   const [merkleRoot, setMerkleRoot] = useState<string>(ethers.ZeroHash);
   const [leafCount, setLeafCount] = useState(0);
+
+  // Only keep React state within the existing wallet and vault session.
+  // Never serialize draft text, uploaded image data or private allowlist entries.
+  const dirty = !!(
+    name || symbol || desc || website || twitter || telegram || cover ||
+    logoPreview || logoUrl || windows || zkEnabled || allowRaw ||
+    maxSupply !== "1000000" || saleAmount !== "800000" ||
+    raiseAmount !== "1" || fairPrice !== "0.000001" ||
+    sealedPct !== "40" || maxPerUserPct !== "50"
+  );
+  const protect = pending ? !remembered : dirty || busy;
+  React.useEffect(() => {
+    keepDraft(protect);
+    if (!protect) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [protect, keepDraft]);
+
+  if (!visible) return null;
 
   const econ = launchRules(
     { maxSupply, saleAmount, raiseAmount, fairPrice, sealedPct, maxPerUserPct },
@@ -363,7 +399,9 @@ export function LaunchStudio({
         zkMerkleRoot: root,
         maxPerParticipant: econ.maxPerParticipant,
       };
+      if (!editing.current || activeScope.current !== scope) return;
       const signed = await apiPost<SignedCreation>("/api/create-sign", req);
+      if (!editing.current || activeScope.current !== scope) return;
       const signer = await getSigner();
       const provider = signer.provider;
       if (
@@ -396,7 +434,7 @@ export function LaunchStudio({
         authority,
         wrapped,
       );
-      if (!scope || activeScope.current !== scope) return;
+      if (!editing.current || !scope || activeScope.current !== scope) return;
       const tx = await core.createToken(signed.createArgs, signed.signature, {
         value: 0n,
       });
@@ -580,7 +618,30 @@ export function LaunchStudio({
       </div>
       <div className="grid">
         <div className="stack">
-          <h3>{l("Project", "项目资料")}</h3>
+          <div className="between">
+            <h3>{l("Project", "项目资料")}</h3>
+            {dirty && (
+              <button className="mini gray" disabled={busy} onClick={() => setDiscard(true)}>
+                {l("Clear draft", "清空草稿")}
+              </button>
+            )}
+          </div>
+          {discard && (
+            <Dialog title={l("Clear draft?", "清空草稿？")} close={() => setDiscard(false)}>
+              <p>{l(
+                "This clears your project details, launch settings and allowlist from this page.",
+                "将清空本页的项目资料、发行参数和白名单。",
+              )}</p>
+              <div className="row">
+                <button className="gray expand" onClick={() => setDiscard(false)}>
+                  {l("Keep editing", "继续编辑")}
+                </button>
+                <button className="primary expand" onClick={clearDraft}>
+                  {l("Clear draft", "确认清空")}
+                </button>
+              </div>
+            </Dialog>
+          )}
           <div className="row">
             <label className="upload">
               {logoPreview ? image : <Icon name="upload" size={23} />}

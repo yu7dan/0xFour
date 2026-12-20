@@ -68,6 +68,12 @@ export default function ZeroXFourApp() {
   const selected = React.useRef("");
   // Match a single receipt without putting a private order reference in a URL.
   const [focusOrder, setFocusOrder] = useState("");
+  const [hasDraft, keepDraft] = useState(false);
+  const [draftVersion, setDraftVersion] = useState(0);
+  function clearDraft() {
+    keepDraft(false);
+    setDraftVersion((n) => n + 1);
+  }
 
   const [providers, setProviders] = useState<{ name: string; provider: any }[]>(
     [],
@@ -750,12 +756,17 @@ export default function ZeroXFourApp() {
               </button>
             </div>
           ))}
-        {view === "launch" && (
+        {(view === "launch" || hasDraft) && (
           <LaunchStudio
-            key={epoch + "-" + walletEpoch}
+            key={[epoch, walletEpoch, draftVersion].join("-")}
             {...common}
+            visible={view === "launch"}
+            keepDraft={keepDraft}
+            clearDraft={clearDraft}
             onDeployed={async (addr) => {
+              clearDraft();
               await refreshChain();
+              if (parseRoute(window.location.hash).view !== "launch") return;
               if (addr) openToken(addr);
               else navigate("markets");
             }}

@@ -108,6 +108,40 @@ async function exercise(browser, width) {
     .last()
     .click();
   await page.waitForURL("**/#/create");
+  const name = page.getByPlaceholder("代币名称", { exact: true });
+  const symbol = page.getByPlaceholder("代号", { exact: true });
+  const warns = () =>
+    page.evaluate(
+      () =>
+        !window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+    );
+  const clear = page.getByRole("button", { name: "清空草稿", exact: true });
+  assert.equal(await warns(), false);
+  await name.fill("OrbitDraftQA");
+  await symbol.fill("QA9");
+  await clear.waitFor();
+  await checkWidth();
+  assert.equal(await warns(), true);
+  await page.goto(origin + "/#/markets");
+  await page.getByText("当前还没有发行项目。").waitFor();
+  assert.equal(await name.count(), 0);
+  assert.equal(await warns(), true);
+  await page.goto(origin + "/#/create");
+  assert.equal(await name.inputValue(), "OrbitDraftQA");
+  assert.equal(await symbol.inputValue(), "QA9");
+  const stored = await page.evaluate(() =>
+    JSON.stringify([localStorage, sessionStorage]),
+  );
+  assert(!stored.includes("OrbitDraftQA"));
+  await clear.click();
+  await page.getByRole("button", { name: "继续编辑", exact: true }).click();
+  assert.equal(await name.inputValue(), "OrbitDraftQA");
+  await clear.click();
+  await page.getByRole("button", { name: "确认清空", exact: true }).click();
+  await clear.waitFor({ state: "hidden" });
+  assert.equal(await name.inputValue(), "");
+  assert.equal(await symbol.inputValue(), "");
+  assert.equal(await warns(), false);
   fault = "";
   await page.goto(project(2));
   await input.fill("0.042");
