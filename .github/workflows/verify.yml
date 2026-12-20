@@ -31,7 +31,7 @@ jobs:
         run: |
           npm --prefix backend run typecheck
           npm --prefix web run typecheck
-          node --test scripts/check-{backend,backup,orders,product,wallet,testnet,recovery,state,monitor,launch,exercise}.cjs
+          node --test scripts/check-{backend,orders,product,wallet,testnet,recovery,state,monitor,launch,exercise}.cjs
       - name: Verify proof and rebuild public demo
         run: |
           node scripts/check-public-proof.cjs
@@ -39,3 +39,23 @@ jobs:
           git diff --exit-code --stat -- docs/markets/{market.js,market.css,index.html,credits.txt}
       - name: Build production app
         run: node scripts/check-web.cjs
+
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Prepare isolated proof fixtures for restored orders
+        run: |
+          for package in backend web circuits; do
+            npm --prefix "$package" ci --ignore-scripts --no-audit --no-fund
+          done
+          node circuits/build.mjs
+      - name: Restore backups and regenerate proofs
+        run: node --test scripts/check-backup.cjs
