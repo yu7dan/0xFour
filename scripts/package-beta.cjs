@@ -15,6 +15,7 @@ const sources = [
     "deployment",
     "history",
     "index",
+    "markets",
     "relay",
     "relayJournal",
     "runtime",

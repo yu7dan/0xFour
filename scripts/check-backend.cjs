@@ -380,3 +380,43 @@ test("queued replacement branch discards the just-finished backfill", async () =
   const [, replaced] = await Promise.all([read(10, "a"), read(11, "b")]);
   assert.deepEqual(replaced, [1, 6, 11].map(n => row(n, 0, "b")));
 });
+
+test("market-only handlers distinguish an empty chain from an RPC failure and expose no writes", async () => {
+  const { Hono } = fromBackend("hono");
+  const { createMarketApi } = require("../backend/src/markets.ts");
+  const deployment = fixture();
+  const block = {
+    number: 145,
+    timestamp: 1_800_000_000,
+    hash: "0x" + "7".repeat(64),
+    parentHash: "0x" + "6".repeat(64),
+  };
+  let online = false;
+  const rpc = {
+    get provider() { return this; },
+    async getBlock() { return { ...block }; },
+    async getLogs() {
+      if (!online) throw Error("Blocked RPC");
+      return [];
+    },
+  };
+  const { app } = createMarketApi(deployment, rpc, "https://example.test", ".");
+  const mounted = new Hono().route("/", app);
+  const get = () => mounted.request("/api/tokens");
+  assert.equal((await get()).status, 503);
+  online = true;
+  const ready = await get();
+  assert.equal(ready.status, 200);
+  assert.deepEqual(await ready.json(), { tokens: [], blockTimestamp: block.timestamp });
+  assert.equal((await mounted.request("/api/tokens/nope")).status, 400);
+  assert.equal((await mounted.request("/api/tokens/" + deployment.addresses.core)).status, 404);
+  for (const route of ["tokens", "create-sign", "metadata", "upload", "relay/reveal", "dev/advance-time"]) {
+    const res = await mounted.request("/api/" + route, { method: "POST" });
+    assert.equal(res.status, 404);
+  }
+  block.number++;
+  block.parentHash = block.hash;
+  block.hash = "0x" + "8".repeat(64);
+  online = false;
+  assert.equal((await get()).status, 503);
+});

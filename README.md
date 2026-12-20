@@ -83,7 +83,7 @@ If a relay reply is lost, the app checks the router before showing success or of
 
 ```sh
 node scripts/check-local.cjs --fresh   # immediately after launch, omit --fresh as windows expire
-node scripts/check-deployment.cjs local
+node scripts/check-deployment.cjs local --markets
 node scripts/check-backend.cjs
 node scripts/check-orders.cjs
 node scripts/check-product.cjs

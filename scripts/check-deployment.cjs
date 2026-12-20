@@ -14,14 +14,89 @@ const {
   verifyProofFiles,
 } = require("../backend/src/deployment.ts");
 
+// Exercise the production handlers in memory without starting a listener,
+// accepting writes, loading accounts or requiring a funded relayer.
+async function checkMarkets(m, profile, data) {
+  const {
+    createMarketApi,
+    historyEndpoint,
+  } = require("../backend/src/markets.ts");
+  const { configuration } = require("../backend/src/runtime.ts");
+  const { checkVolume } = require("../backend/src/state.ts");
+  const testnet = profile === "testnet";
+  const origin = process.env.ZEROXFOUR_WEB_ORIGIN;
+  const { api } = configuration({
+    ZEROXFOUR_PROFILE: profile,
+    ZEROXFOUR_WEB_ORIGIN: origin,
+    PUBLIC_BASE_URL: testnet ? origin : undefined,
+  });
+  if (testnet && process.env.ZEROXFOUR_STATE_DIR)
+    checkVolume(process.env.ZEROXFOUR_STATE_DIR, api);
+  const provider = new JsonRpcProvider(
+    testnet ? historyEndpoint : m.rpcUrl,
+    undefined,
+    {
+      cacheTimeout: -1,
+    },
+  );
+  try {
+    await inspectDeployment(m, profile, provider);
+    const { app } = createMarketApi(
+      m,
+      provider,
+      api,
+      path.join(data, "metadata"),
+    );
+    const start = performance.now();
+    const list = await app.request("/api/tokens");
+    if (!list.ok) throw new ConfigError("Could not load market data");
+    const { tokens, blockTimestamp } = await list.json();
+    if (
+      !Array.isArray(tokens) ||
+      !Number.isSafeInteger(blockTimestamp) ||
+      blockTimestamp <= 0
+    )
+      throw new ConfigError("Incomplete market response");
+    const listMs = Math.round(performance.now() - start);
+    // Limit full detail probes to one project per visible phase.
+    const phases = new Set();
+    for (const token of tokens) {
+      const phase = token.privacy?.lifecyclePhase ?? 2;
+      const stage = phase < 2 ? "sealed" : phase === 2 ? "curve" : "pool";
+      if (phases.has(stage)) continue;
+      const detail = await app.request("/api/tokens/" + token.address);
+      if (!detail.ok) throw new ConfigError("Project data unavailable");
+      const body = await detail.json();
+      if (
+        body.token?.address !== token.address ||
+        !Array.isArray(body.activity)
+      )
+        throw new ConfigError("Project data mismatch");
+      phases.add(stage);
+    }
+    console.log("Market checks passed", {
+      chainId: m.chainId,
+      launches: tokens.length,
+      listMs,
+      checkedStages: [...phases],
+    });
+  } finally {
+    provider.destroy();
+  }
+}
+
 async function main() {
   const profile = process.argv[2] || "local";
-  if (!["local", "testnet"].includes(profile) || process.argv.length > 3)
+  const markets = process.argv[3] === "--markets";
+  if (
+    !["local", "testnet"].includes(profile) ||
+    process.argv.length > (markets ? 4 : 3)
+  )
     throw new ConfigError(
-      "Usage: node scripts/check-deployment.cjs [local|testnet]",
+      "Usage: node scripts/check-deployment.cjs [local|testnet] [--markets]",
     );
   const file = profile === "local" ? "local-fork.json" : "bsc-testnet.json";
-  const { manifest, proof } = statePaths(
+  const { manifest, proof, data } = statePaths(
     path.resolve(__dirname, ".."),
     profile,
     process.env.ZEROXFOUR_STATE_DIR,
@@ -42,6 +117,7 @@ async function main() {
   } finally {
     provider.destroy();
   }
+  if (markets) await checkMarkets(m, profile, data);
 }
 main().catch((err) => {
   console.error(
