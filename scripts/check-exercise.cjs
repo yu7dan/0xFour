@@ -11,6 +11,8 @@ const {
   fee,
   decimal,
   startingBalance,
+  poolQuote,
+  initialLiquidity,
 } = require("../web/preview/engine.ts");
 const c = {
   sale: u("800000"),
@@ -122,4 +124,54 @@ test("integer curve includes tier caps, minimum and the final partial purchase",
         b = quote(c, start, end, false);
       assert.ok(a >= b && a - b <= 2n);
     }
+});
+
+function graduated() {
+  const opened = action(action(action(sealed(), "advance"), "reveal"), "open");
+  return action(opened, "community");
+}
+function swap(book, sell, input) {
+  const q = poolQuote(book.pool, sell, input);
+  return action(book, "swap", { sell, input, expected: q?.output });
+}
+test("graduation seeds reserves once, pool buys and sales preserve the completed curve and conserve assets", () => {
+  const start = graduated();
+  assert.deepEqual(start.pool, { tokens: initialLiquidity, bnb: start.raised });
+  let b = start;
+  for (let i = 0; i < 20; i++) {
+    const previous = b;
+    b = swap(b, i % 2 === 1, i % 2 === 1 ? u("10") : u("0.005"));
+    assert.equal(b.balance + b.pool.bnb, start.balance + start.pool.bnb);
+    assert.equal(b.holding + b.pool.tokens, start.holding + start.pool.tokens);
+    assert(
+      b.pool.bnb * b.pool.tokens >= previous.pool.bnb * previous.pool.tokens,
+    );
+    assert.equal(b.sold, c.sale);
+    assert.equal(b.raised, start.raised);
+    assert.equal(b.phase, "graduated");
+  }
+  const roundtrip = swap(start, false, u("0.05"));
+  const back = swap(roundtrip, true, roundtrip.holding - start.holding);
+  assert.equal(back.holding, start.holding);
+  assert(back.balance < start.balance);
+  assert.equal(roundtrip.fills[0].kind, "poolBuy");
+  assert.equal(back.fills[0].kind, "poolSell");
+  assert.equal(swap(start, true, start.holding).holding, 0n);
+});
+test("a pool swap requires a graduated token, positive output, sufficient funds and a current quote", () => {
+  const b = graduated(),
+    input = u("0.02"),
+    { output: expected } = poolQuote(b.pool, false, input);
+  assert.throws(() =>
+    action(sealed(), "swap", { sell: false, input, expected }),
+  );
+  assert.throws(() =>
+    action(swap(b, false, input), "swap", { sell: false, input, expected }),
+  );
+  for (const bad of [0n, -1n, b.balance + 1n])
+    assert.throws(() => swap(b, false, bad));
+  for (const bad of [0n, 1n, b.holding + 1n])
+    assert.throws(() => swap(b, true, bad));
+  assert.equal(poolQuote({ ...b.pool, tokens: 0n }, false, input), null);
+  assert.throws(() => action(b, "community"));
 });

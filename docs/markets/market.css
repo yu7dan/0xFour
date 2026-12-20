@@ -2172,3 +2172,38 @@ fieldset.trade-input {
     font-size: 16px;
   }
 }
+.pool-head,
+.pool-head h2 {
+  flex-wrap: wrap;
+}
+.pool-head h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pool-prices {
+  display: flex;
+  justify-content: space-between;
+  background: var(--soft);
+  border-radius: 12px;
+  padding: 16px;
+  gap: 12px;
+}
+.pool-prices > :last-child {
+  text-align: right;
+  flex: none;
+}
+.pool-prices strong {
+  display: block;
+  margin-top: 4px;
+  font-size: clamp(17px, 2vw, 23px);
+  letter-spacing: -0.03em;
+}
+.pool-pct {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.exercise .pool-pct button {
+  min-height: 32px;
+}

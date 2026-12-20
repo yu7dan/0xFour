@@ -1,7 +1,13 @@
 // Read-only parity against an already running seeded local fork.
 const assert = require("node:assert/strict");
 const { ethers: e } = require("../web/node_modules/ethers");
-const { spot, quote, commitHash, seal } = require("../web/preview/engine.ts");
+const {
+  spot,
+  quote,
+  commitHash,
+  seal,
+  poolQuote,
+} = require("../web/preview/engine.ts");
 const u = e.parseEther;
 const read = async (route) => {
   const res = await fetch("http://127.0.0.1:4000/api/" + route, {
@@ -90,6 +96,25 @@ const read = async (route) => {
         }
       }
     }
+    const pool = { tokens: u(t.poolTokens), bnb: u(t.poolQuote) };
+    for (const sell of [true, false]) {
+      for (const input of [u("0.01"), u("1"), u(sell ? "1000" : "0.037")]) {
+        const actual = await read(
+          "pcs-quote?token=" +
+            t.address +
+            "&side=" +
+            (sell ? "sell" : "buy") +
+            "&amountIn=" +
+            input,
+        );
+        assert.equal(actual.pcsRouter, h.pcsRouter);
+        assert.equal(
+          BigInt(actual.amountOut),
+          poolQuote(pool, sell, input).output,
+        );
+      }
+    }
+    console.log("Verified 6 V2 buy and sell quotes against the seeded pool.");
     console.log(
       "Verified commitment, " +
         points.length +

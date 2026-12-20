@@ -4,7 +4,7 @@ A sealed-order token launchpad built on [Four.meme OpenFour](https://github.com/
 
 **Local demo by default.** The app uses an isolated Hardhat fork of BSC testnet. Use the local test wallet. Never deposit real funds or import a personal key. The contracts have not been independently audited.
 
-[Try a launch without a wallet](https://yu7dan.github.io/0xFour/markets/#launch). Create a project, seal an order, inspect the public view, then reveal or claim a late refund. Buy and sell on the curve and advance to graduation. This browser simulation uses a practice balance and manual time controls. Reload to start again.
+[Try a launch without a wallet](https://yu7dan.github.io/0xFour/markets/#launch). Create a project, seal an order, inspect the public view, then reveal or claim a late refund. Buy and sell on the curve, graduate the token and try a pool swap. Compare the quoted and final price, then inspect the updated reserves. This browser simulation uses a practice balance and manual time controls. Reload to start again.
 
 [Open the interactive markets](https://yu7dan.github.io/0xFour/markets/). Compare the buyer and public views of an ORBT order, explore the SHDW chart and follow the OBSD migration to its pool and reveal proof. These are read-only local fork snapshots. Prices and deadlines are frozen at capture.
 

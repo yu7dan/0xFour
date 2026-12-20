@@ -12,8 +12,11 @@ import {
   quote,
   seal,
   spot,
+  initialLiquidity,
+  poolQuote,
   tiers,
   type Book,
+  type Fill,
   type Action,
   type Curve,
 } from "./engine";
@@ -37,7 +40,22 @@ const initial = {
 const f = (x: bigint) => formatEther(x).replace(/\.0$/, "");
 const qty = (x: bigint) =>
   Number(f(x)).toLocaleString("en-US", { maximumFractionDigits: 6 });
-const coin = (x: bigint) => <Bnb>{f(x)}</Bnb>;
+const readable = (x: bigint) => {
+  const raw = f(x);
+  if (!raw.includes(".") || raw.split(".")[1].length <= 8) return raw;
+  return (
+    "≈ " +
+    Number(raw).toLocaleString("en-US", {
+      maximumSignificantDigits: 7,
+      maximumFractionDigits: 18,
+    })
+  );
+};
+const coin = (x: bigint) => (
+  <span title={f(x)}>
+    <Bnb>{readable(x)}</Bnb>
+  </span>
+);
 const text = (zh: boolean) => (en: string, cn: string) => (zh ? cn : en);
 
 function CurvePlot({ c, sold, zh }: { c: Curve; sold: bigint; zh: boolean }) {
@@ -100,10 +118,179 @@ function CurvePlot({ c, sold, zh }: { c: Curve; sold: bigint; zh: boolean }) {
           {l("Floor", "固定价")} {fmtPrice(f(c.floor))}
         </small>
         <small>
-          {l("End", "终点")} {f(c.end)}
+          {l("End", "终点")} <span title={f(c.end)}>{readable(c.end)}</span>
         </small>
       </div>
     </div>
+  );
+}
+
+const poolPrice = (bnb: bigint, tokens: bigint) => (bnb * 10n ** 18n) / tokens;
+function PracticePool({
+  book,
+  label,
+  zh,
+  act,
+}: {
+  book: Book;
+  label: string;
+  zh: boolean;
+  act: (a: Action) => void;
+}) {
+  const l = text(zh);
+  const [sell, side] = useState(false),
+    [value, enter] = useState("0.01");
+  const pool = book.pool!;
+  const available = sell ? book.holding : book.balance;
+  const input = decimal(value);
+  const q = poolQuote(pool, sell, input);
+  const last = book.fills[0];
+  const canSwap = !!q && input <= available;
+  const unit = sell ? label : "BNB";
+  const current = poolPrice(pool.bnb, pool.tokens);
+  const initial = poolPrice(book.raised, initialLiquidity);
+  const delta =
+    initial > 0n ? Number(((current - initial) * 10000n) / initial) / 100 : 0;
+  return (
+    <>
+      <div className="between pool-head">
+        <h2>
+          <Icon name="pcs" size={24} />
+          {l("Graduated", "已毕业")} · PancakeSwap V2
+        </h2>
+        <span className="pill">{l("Practice pool", "模拟池")}</span>
+      </div>
+      <div className="pool-prices">
+        <div>
+          <small>
+            {l("Pool price", "池内现价")} · BNB / {label}
+          </small>
+          <strong title={f(current)}>{readable(current)}</strong>
+        </div>
+        <div>
+          <small>{l("Since migration", "较组池时")}</small>
+          <strong
+            style={{
+              color:
+                delta > 0
+                  ? "var(--good)"
+                  : delta < 0
+                    ? "var(--bad)"
+                    : "var(--ink)",
+            }}
+          >
+            {delta > 0 ? "+" : ""}
+            {delta.toFixed(2)}%
+          </strong>
+        </div>
+      </div>
+      <p className="hint">
+        {l(
+          "Curve sale closed. Simulated swaps move pool reserves. No real token or pair was created.",
+          "曲线已售罄。下方兑换会改变模拟池的储备和价格，不会创建真实代币或交易对。",
+        )}
+      </p>
+      <div className="lab-choice">
+        {[false, true].map((v) => (
+          <button
+            key={String(v)}
+            aria-pressed={sell === v}
+            onClick={() => {
+              side(v);
+              enter(v ? f(book.holding) : "0.01");
+            }}
+          >
+            {v ? l("Sell", "卖出") : l("Buy", "买入")}
+          </button>
+        ))}
+      </div>
+      <label>
+        <span className="between">
+          <span>
+            {l("You pay", "支付")} · {unit}
+          </span>
+          <small>
+            {l("Available", "可用")}{" "}
+            {sell ? qty(available) : readable(available)}
+          </small>
+        </span>
+        <input
+          inputMode="decimal"
+          autoComplete="off"
+          maxLength={40}
+          value={value}
+          onChange={(e) => enter(e.target.value)}
+        />
+      </label>
+      <div className="pool-pct">
+        {[10, 25, 50, 100].map((p) => (
+          <button
+            key={p}
+            className="gray mini"
+            disabled={!available}
+            onClick={() => enter(f((available * BigInt(p)) / 100n))}
+          >
+            {p === 100 ? l("Max", "全部") : p + "%"}
+          </button>
+        ))}
+      </div>
+      <section className="note">
+        <KV label={l("You receive", "预计获得")}>
+          {q ? (
+            sell ? (
+              coin(q.output)
+            ) : (
+              <span title={f(q.output)}>
+                {readable(q.output)} {label}
+              </span>
+            )
+          ) : (
+            "—"
+          )}
+        </KV>
+        <KV label={l("Price after swap", "兑换后池价")}>
+          {q ? coin(poolPrice(q.after.bnb, q.after.tokens)) : "—"}
+        </KV>
+        <KV label={l("Fee included", "已含模拟手续费")}>0.2%</KV>
+      </section>
+      {value && !canSwap && (
+        <small role="status">
+          {input > available
+            ? l("Insufficient practice balance.", "模拟余额不足。")
+            : l(
+                "Enter a positive amount with nonzero output.",
+                "请输入可以获得代币或 BNB 的有效数量。",
+              )}
+        </small>
+      )}
+      <button
+        className="primary wide"
+        disabled={!canSwap}
+        onClick={() => {
+          if (canSwap) {
+            act({ kind: "swap", sell, input, expected: q.output });
+            enter("");
+          }
+        }}
+      >
+        {sell
+          ? l("Simulate pool sale", "模拟池内卖出")
+          : l("Simulate pool buy", "模拟池内买入")}
+      </button>
+      {(last?.kind === "poolBuy" || last?.kind === "poolSell") && (
+        <div className="notice" role="status">
+          <Icon name="circle-check" />{" "}
+          {last.kind === "poolSell"
+            ? l("Last sale", "上笔卖出")
+            : l("Last buy", "上笔买入")}{" "}
+          · {qty(last.tokens)} {label} · {coin(last.paid)}
+        </div>
+      )}
+      <a href="#OBSD" className="btn gray wide">
+        {l("Inspect a fork migration", "查看分叉迁移凭证")}
+        <Icon name="arrow-right" />
+      </a>
+    </>
   );
 }
 
@@ -224,13 +411,17 @@ export function Exercise({ zh }: { zh: boolean }) {
   const purchase =
     phase === "trading" ? buy(c, book!.sold, sizeWei, false) : null;
   const sale =
-    book && sell && sizeWei > 0n && sizeWei <= book.holding
+    book &&
+    phase === "trading" &&
+    sell &&
+    sizeWei > 0n &&
+    sizeWei <= book.holding
       ? quote(c, book.sold - sizeWei, book.sold, false)
       : 0n;
   const canTrade = sell
     ? sale > 0n
     : !!purchase && purchase.paid <= (book?.balance || 0n);
-  const fill = book?.fills.find((x) => x.kind === "reveal");
+  const fill = book?.fills.find((x): x is Fill => x.kind === "reveal");
   const feeLost = o ? (o.bucket * 200n) / 10000n : 0n;
   const steps = zh
     ? ["发币", "认购", "揭晓", "交易", "毕业"]
@@ -477,8 +668,8 @@ export function Exercise({ zh }: { zh: boolean }) {
               <KV label={l("Creator pre-buy", "创建者预购")}>0 BNB</KV>
               <p className="notice">
                 {l(
-                  "Orders fill in reveal order. The price rises after the fixed tranche. This example uses a 0.5% trade fee, 2% timeout fee and no gas.",
-                  "按揭晓顺序成交。固定额度用完后价格上涨。演练按 0.5% 交易费、2% 逾期费计算，忽略网络费。",
+                  "Orders fill in reveal order. The price rises after the fixed tranche. This example uses a 0.5% curve fee, 0.2% pool fee, 2% timeout fee and no gas.",
+                  "按揭晓顺序成交。固定额度用完后价格上涨。演练按 0.5% 曲线交易费、0.2% 池内交易费和 2% 逾期费计算，忽略网络费。",
                 )}
               </p>
               <div className="between">
@@ -764,28 +955,8 @@ export function Exercise({ zh }: { zh: boolean }) {
                   )}
                 </>
               )}
-              {phase === "graduated" && (
-                <>
-                  <h2>
-                    <Icon name="pcs" size={26} /> {l("Graduated", "已毕业")} ·
-                    PancakeSwap V2
-                  </h2>
-                  <p className="notice">
-                    {l(
-                      "Sold out. This shows the simulated starting reserves. No pair or token was deployed.",
-                      "已售罄。下方展示模拟组池时的初始储备。未实际创建代币或交易对。",
-                    )}
-                  </p>
-                  <KV label={l("Pool tokens", "代币储备")}>200,000 {label}</KV>
-                  <KV label={l("Pool BNB", "BNB 储备")}>{coin(book.raised)}</KV>
-                  <KV label={l("Initial pool price", "池内起价")}>
-                    {coin(book.raised / 200000n)}
-                  </KV>
-                  <a href="#OBSD" className="btn primary wide">
-                    {l("Inspect a fork migration", "查看分叉迁移凭证")}{" "}
-                    <Icon name="arrow-right" />
-                  </a>
-                </>
+              {phase === "graduated" && book.pool && (
+                <PracticePool book={book} label={label} zh={zh} act={act} />
               )}
               {fail && (
                 <p role="alert">
@@ -808,6 +979,8 @@ export function Exercise({ zh }: { zh: boolean }) {
                   key={i}
                   label={
                     {
+                      poolBuy: l("Pool buy", "池内买入"),
+                      poolSell: l("Pool sale", "池内卖出"),
                       community: l("Other buyers", "其他买家"),
                       buy: l("Buy", "买入"),
                       sell: l("Sell", "卖出"),
@@ -829,7 +1002,15 @@ export function Exercise({ zh }: { zh: boolean }) {
               <KV label={l("Holdings", "持仓")}>
                 {qty(book.holding)} {label}
               </KV>
-              <KV label={l("Raised", "已募集")}>{coin(book.raised)}</KV>
+              <KV
+                label={
+                  book.pool
+                    ? l("Raised on curve", "曲线募集")
+                    : l("Raised", "已募集")
+                }
+              >
+                {coin(book.raised)}
+              </KV>
               <KV label={l("Sold", "售出比例")}>
                 {((100 * Number(book.sold)) / Number(c.sale)).toFixed(2)}%
               </KV>
@@ -838,7 +1019,25 @@ export function Exercise({ zh }: { zh: boolean }) {
           )}
           <section className="panel stack">
             {!book && !review && summary}
-            {problem ? (
+            {book?.pool ? (
+              <>
+                <h3>{l("Pool reserves", "池内储备")}</h3>
+                <KV label={l("Tokens", "代币")}>
+                  {qty(book.pool.tokens)} {label}
+                </KV>
+                <KV label="BNB">{coin(book.pool.bnb)}</KV>
+                <KV label={l("Initial pool price", "池内起价")}>
+                  {coin(poolPrice(book.raised, initialLiquidity))}
+                </KV>
+                <details>
+                  <summary>{l("Exact reserves", "查看精确储备")}</summary>
+                  <p>
+                    {f(book.pool.tokens)} {label}
+                  </p>
+                  <p>{f(book.pool.bnb)} BNB</p>
+                </details>
+              </>
+            ) : problem ? (
               <p className="notice" role="status">
                 {problem}
               </p>

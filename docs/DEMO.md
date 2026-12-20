@@ -6,7 +6,7 @@ An early buyer wants to join a launch without broadcasting an exact budget befor
 
 ## Try both order outcomes
 
-Open [the launch exercise](https://yu7dan.github.io/0xFour/markets/#launch). Keep the defaults or change the project details, review and launch. Submit the default 0.037 BNB order. Switch to the public view to see the 0.05 BNB deposit and commitment. Advance to reveal and check the returned 0.013 BNB. Enter curve trading, try a buy and a sale, then simulate the remaining purchases to see the initial pool reserves.
+Open [the launch exercise](https://yu7dan.github.io/0xFour/markets/#launch). Keep the defaults or change the project details, review and launch. Submit the default 0.037 BNB order. Switch to the public view to see the 0.05 BNB deposit and commitment. Advance to reveal and check the returned 0.013 BNB. Enter curve trading, try a buy and a sale, then simulate the remaining purchases to graduate. Try a 0.01 BNB practice pool buy. Compare the projected price with the new pool price. Sell 25% of the holding, then expand **Exact reserves**. The pool changes while the curve total stays fixed.
 
 Reload and skip the reveal. Claim 0.049 BNB after the 0.001 BNB timeout fee. The exact order stays sealed. Time advances manually and membership is simulated. For a real proof check use the separate OBSD sample below.
 

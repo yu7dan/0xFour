@@ -91,6 +91,26 @@ export type Fill = {
   fee: bigint;
   paid: bigint;
 };
+export type Pool = { tokens: bigint; bnb: bigint };
+export type PoolFill = {
+  kind: "poolBuy" | "poolSell";
+  tokens: bigint;
+  paid: bigint;
+};
+// Practice supply is fixed at 1M with 800K for sale. The testnet fork's
+// seeded V2 router retains 20 bps of the input in the pool.
+export const initialLiquidity = 200_000n * one;
+export function poolQuote(pool: Pool, sell: boolean, input: bigint) {
+  if (input <= 0n || pool.tokens <= 0n || pool.bnb <= 0n) return null;
+  const [from, to] = sell ? [pool.tokens, pool.bnb] : [pool.bnb, pool.tokens];
+  const net = input * 9980n;
+  const output = (net * to) / (from * 10000n + net);
+  if (output <= 0n || output >= to) return null;
+  const after = sell
+    ? { bnb: pool.bnb - output, tokens: pool.tokens + input }
+    : { bnb: pool.bnb + input, tokens: pool.tokens - output };
+  return { output, after };
+}
 export type Book = {
   phase:
     | "commit"
@@ -107,7 +127,8 @@ export type Book = {
   raised: bigint;
   sold: bigint;
   order?: Order;
-  fills: Fill[];
+  pool?: Pool;
+  fills: (Fill | PoolFill)[];
   gated: boolean;
   eligible: boolean;
 };
@@ -128,6 +149,7 @@ export type Action =
   | { kind: "seal"; order: Order }
   | { kind: "buy"; budget: bigint }
   | { kind: "sell"; tokens: bigint }
+  | { kind: "swap"; sell: boolean; input: bigint; expected: bigint }
   | {
       kind:
         | "community"
@@ -145,6 +167,7 @@ export function next(c: Curve, b: Book, action: Action): Book {
     const sold = b.sold + sign * fill.tokens;
     const mine = fill.kind !== "community";
     const deposit = fill.kind === "reveal" ? o!.bucket : 0n;
+    const raised = b.raised + sign * fill.cost;
     return {
       ...b,
       phase:
@@ -156,7 +179,9 @@ export function next(c: Curve, b: Book, action: Action): Book {
       balance: b.balance + deposit - (mine ? sign * fill.paid : 0n),
       holding: b.holding + (mine ? sign * fill.tokens : 0n),
       sold,
-      raised: b.raised + sign * fill.cost,
+      raised,
+      pool:
+        sold === c.sale ? { tokens: initialLiquidity, bnb: raised } : undefined,
       fills: [fill, ...b.fills],
     };
   };
@@ -204,6 +229,24 @@ export function next(c: Curve, b: Book, action: Action): Book {
     (b.phase === "settled" || b.phase === "refunded")
   )
     return { ...b, phase: "trading" };
+  if (b.phase === "graduated" && b.pool && action.kind === "swap") {
+    const { sell, input, expected } = action;
+    if (input > (sell ? b.holding : b.balance)) throw Error("Balance");
+    const q = poolQuote(b.pool, sell, input);
+    if (!q || q.output !== expected) throw Error("Refresh quote");
+    const tokens = sell ? input : q.output,
+      paid = sell ? q.output : input;
+    return {
+      ...b,
+      pool: q.after,
+      balance: b.balance + (sell ? paid : -paid),
+      holding: b.holding + (sell ? -tokens : tokens),
+      fills: [
+        { kind: sell ? "poolSell" : "poolBuy", tokens, paid },
+        ...b.fills,
+      ],
+    };
+  }
   if (b.phase === "trading") {
     if (action.kind === "buy" && action.budget <= b.balance) {
       const fill = buy(c, b.sold, action.budget, false);
