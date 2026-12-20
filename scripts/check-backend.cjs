@@ -203,3 +203,24 @@ test("recheck the live RPC chain before writing, even after a correct response",
   for (chain of ["0x38", "0x61", "0x1237", null])
     await assert.rejects(assertChain(provider, 31337), /mismatch/);
 });
+
+test("only a split testnet deployment can pin a separate owner", () => {
+  const local = fixture();
+  const ownerAddress = "0x" + "a".repeat(40);
+  assert.throws(() => validateManifest({ ...local, ownerAddress }, "local"));
+  const live = {
+    ...local,
+    chainId: 97,
+    rpcUrl: "https://bsc-testnet.publicnode.com",
+    ownerAddress,
+    treasury: ownerAddress,
+  };
+  validateManifest(live, "testnet");
+  for (const patch of [
+    { ownerAddress: null },
+    { ownerAddress: live.signerAddress },
+    { ownerAddress: "0x" + "0".repeat(40) },
+    { treasury: live.signerAddress },
+    { deployer: live.signerAddress },
+  ]) assert.throws(() => validateManifest({ ...live, ...patch }, "testnet"));
+});

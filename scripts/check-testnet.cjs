@@ -110,22 +110,33 @@ test("testnet needs HTTPS origins, dedicated settings and loopback binding", () 
   ])
     assert.throws(() => configuration({ ...env, ...patch }));
 });
-test("testnet cannot fall back to demo credentials or use the same account twice", () => {
+test("hosted signing keeps owner, treasury and deployment keys offline", () => {
   const a = ethers.Wallet.createRandom(),
     b = ethers.Wallet.createRandom();
   const keys = {
+    ...env,
     ZEROXFOUR_TESTNET_SIGNER_KEY: a.privateKey,
     ZEROXFOUR_TESTNET_RELAYER_KEY: b.privateKey,
   };
-  testnetKeys(keys, a.address);
-  assert.throws(() => testnetKeys({}, a.address));
-  assert.throws(() => testnetKeys(keys, b.address));
+  const m = { signerAddress: a.address, ownerAddress: addr(9) };
+  testnetKeys(keys, m);
+  assert.throws(() => testnetKeys({}, m));
+  assert.throws(() => testnetKeys(keys, { ...m, signerAddress: b.address }));
   assert.throws(() =>
-    testnetKeys(
-      { ...keys, ZEROXFOUR_TESTNET_RELAYER_KEY: a.privateKey },
-      a.address,
-    ),
+    testnetKeys({ ...keys, ZEROXFOUR_TESTNET_RELAYER_KEY: a.privateKey }, m),
   );
+  for (const role of ["ownerAddress", "treasury", "deployer"]) {
+    for (const account of [a, b])
+      assert.throws(() => testnetKeys(keys, { ...m, [role]: account.address }));
+  }
+  const shared = { signerAddress: a.address };
+  assert.throws(() => testnetKeys(keys, shared));
+  const isolated = { ...keys, ZEROXFOUR_WEB_ORIGIN: "https://four.localhost.test:4443" };
+  assert.throws(() => testnetKeys(isolated, shared));
+  testnetKeys({ ...isolated, PUBLIC_BASE_URL: isolated.ZEROXFOUR_WEB_ORIGIN }, shared);
+  assert.throws(() => testnetKeys({
+    ...keys, ZEROXFOUR_WEB_ORIGIN: "https://four.test.example.org", PUBLIC_BASE_URL: undefined,
+  }, shared));
 });
 test("mismatched proof files stop startup", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "four-fixture-"));

@@ -51,7 +51,15 @@ export function validateManifest(m: any, profile: Profile) {
     "Invalid deployBlock",
   );
   requireCheck(String(m.presetId) === "900040001", "Wrong preset");
-  address(m.signerAddress, "signer");
+  const signer = address(m.signerAddress, "signer");
+  if (m.ownerAddress !== undefined) {
+    const owner = address(m.ownerAddress, "owner");
+    requireCheck(!local && owner !== signer, "Expected independent testnet signer");
+    for (const role of ["deployer", "treasury"]) {
+      if (m[role] !== undefined)
+        requireCheck(address(m[role], role) !== signer, "Signer role conflict");
+    }
+  }
   const fields = [
     "registry",
     "core",
@@ -123,7 +131,7 @@ export async function inspectDeployment(
   const registry = new ethers.Contract(a.registry, registryAbi, provider);
   const core = new ethers.Contract(
     a.core,
-    ["signer", "registry", "wrappedNative", "feeRouter"].map(
+    ["signer", "registry", "wrappedNative", "feeRouter", "owner"].map(
       (name) => "function " + name + "() view returns (address)",
     ),
     provider,
@@ -180,6 +188,7 @@ export async function inspectDeployment(
   }
   const [
     owner,
+    coreOwner,
     signer,
     reg,
     linkedCore,
@@ -192,6 +201,7 @@ export async function inspectDeployment(
     feeRouter,
   ] = await Promise.all([
     registry.owner(opts),
+    core.owner(opts),
     core.signer(opts),
     core.registry(opts),
     registry.openFourCore(opts),
@@ -204,7 +214,9 @@ export async function inspectDeployment(
     core.feeRouter(opts),
   ]);
   requireCheck(
-    owner === signer && signer === ethers.getAddress(m.signerAddress),
+    owner === coreOwner &&
+      owner === ethers.getAddress(m.ownerAddress ?? m.signerAddress) &&
+      signer === ethers.getAddress(m.signerAddress),
     "Owner or signer mismatch",
   );
   requireCheck(
@@ -242,6 +254,7 @@ export async function inspectDeployment(
   return {
     chainId: m.chainId,
     blockNumber: blockTag,
+    independentSigner: owner !== signer,
     presetId: String(m.presetId),
     feeSource: fee[5] ? "preset" : "global",
     protocolFeeBps: Number(rates[0]),

@@ -322,6 +322,21 @@ test("5. Enforces independent relayer account (distinct from signer, treasury, c
     "signer",
   );
 
+  const split = makeFixture();
+  split.manifest.deployer = split.manifest.treasury;
+  split.manifest.ownerAddress = split.health.relayerAddress;
+  await expectFail(
+    () => runMonitor({
+      ...split,
+      healthUrl: DEFAULT_HEALTH_URL,
+      minBalanceWei: 1n,
+      nowSec: NOW_SEC,
+      fetchHealth: async () => split.health,
+    }),
+    "relayer_account",
+    "owner",
+  );
+
   const f2 = makeFixture();
   f2.health.relayerAddress = f2.manifest.treasury;
   await expectFail(

@@ -53,15 +53,37 @@ export function configuration(env: NodeJS.ProcessEnv) {
   };
 }
 
-export function testnetKeys(env: NodeJS.ProcessEnv, signer: string) {
+export function testnetKeys(
+  env: NodeJS.ProcessEnv,
+  manifest: {
+    signerAddress: string;
+    ownerAddress?: string;
+    treasury?: string;
+    deployer?: string;
+  },
+) {
   const core = env.ZEROXFOUR_TESTNET_SIGNER_KEY;
   const relay = env.ZEROXFOUR_TESTNET_RELAYER_KEY;
   if (!core || !relay) throw Error("Dedicated testnet credentials required");
   try {
-    const owner = new ethers.Wallet(core).address;
+    const signer = new ethers.Wallet(core).address;
+    const relayer = new ethers.Wallet(relay).address;
+    const owner = ethers.getAddress(manifest.ownerAddress ?? manifest.signerAddress);
+    const offline = new Set([owner]);
+    for (const role of [manifest.treasury, manifest.deployer]) {
+      if (role !== undefined) offline.add(ethers.getAddress(role));
+    }
+    // Only allow the original shared-role deployment for local .test rehearsals.
+    const web = origin(env.ZEROXFOUR_WEB_ORIGIN);
+    const rehearsal =
+      !manifest.ownerAddress &&
+      new URL(web).hostname.endsWith(".test") &&
+      (env.PUBLIC_BASE_URL ?? web) === web;
     if (
-      owner === ethers.getAddress(signer) &&
-      new ethers.Wallet(relay).address !== owner
+      signer === ethers.getAddress(manifest.signerAddress) &&
+      (rehearsal || !offline.has(signer)) &&
+      relayer !== signer &&
+      !offline.has(relayer)
     )
       return { core, relay };
   } catch {}

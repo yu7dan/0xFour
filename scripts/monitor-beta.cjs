@@ -422,6 +422,12 @@ async function runMonitor(options) {
       "Relayer account must be independent from Core signer",
     );
   }
+  if (
+    manifest.ownerAddress &&
+    relayerAddress === normalizeNonZeroAddress(manifest.ownerAddress, "manifest.ownerAddress")
+  ) {
+    throw new MonitorError("relayer_account", "Relayer cannot be the owner");
+  }
   if (deployerAddress && relayerAddress === deployerAddress) {
     throw new MonitorError(
       "relayer_account",

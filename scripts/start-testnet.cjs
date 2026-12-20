@@ -49,7 +49,7 @@ async function main() {
     ZEROXFOUR_PROFILE: "testnet",
   });
   if (volume) checkVolume(volume, config.api);
-  const keys = testnetKeys(process.env, m.signerAddress);
+  const keys = testnetKeys(process.env, m);
   execFileSync(process.execPath, ["scripts/check-deployment.cjs", "testnet"], {
     cwd: root,
     env: { ...common, ZEROXFOUR_STATE_DIR: volume },

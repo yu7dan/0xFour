@@ -50,7 +50,7 @@ function signerKey(env: string, index: number) {
   return ethers.HDNodeWallet.fromPhrase(HARDHAT_NETWORK_MNEMONIC, undefined, "m/44'/60'/0'/0/"+index).privateKey;
 }
 const {core: CORE_SIGNER_PK, relay: RELAYER_PK} = runtime.testnet
-  ? testnetKeys(process.env, deployment.signerAddress)
+  ? testnetKeys(process.env, deployment)
   : {core: signerKey("CORE_SIGNER_PRIVATE_KEY",0), relay: signerKey("RELAYER_PRIVATE_KEY",9)};
 
 if (new ethers.Wallet(CORE_SIGNER_PK).address !== ethers.getAddress(deployment.signerAddress)) throw Error("Core signer mismatch");
