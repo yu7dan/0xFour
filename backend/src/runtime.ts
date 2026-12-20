@@ -37,10 +37,12 @@ export function configuration(env: NodeJS.ProcessEnv) {
     (env.CORE_SIGNER_PRIVATE_KEY ||
       env.RELAYER_PRIVATE_KEY ||
       env.DEPLOYER_PRIVATE_KEY ||
-      env.ZEROXFOUR_TESTNET_DEPLOYER_KEY)
+      env.ZEROXFOUR_TESTNET_DEPLOYER_KEY ||
+      env.ZEROXFOUR_TESTNET_OWNER_KEY ||
+      env.ZEROXFOUR_ACCESS_HASH)
   )
     throw Error(
-      "Remove development and deployment keys from testnet API environment",
+      "Remove development, administrator and gateway credentials from testnet API environment",
     );
   return {
     profile: profile as Profile,

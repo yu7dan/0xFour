@@ -104,6 +104,8 @@ test("testnet needs HTTPS origins, dedicated settings and loopback binding", () 
     { HOST: "0.0.0.0" },
     { ZEROXFOUR_PROFILE: "mainnet" },
     { CORE_SIGNER_PRIVATE_KEY: "dummy" },
+    { ZEROXFOUR_TESTNET_OWNER_KEY: "dummy" },
+    { ZEROXFOUR_ACCESS_HASH: "dummy" },
     { PUBLIC_BASE_URL: undefined },
     { ZEROXFOUR_WEB_ORIGIN: "http://localhost:3000" },
     { PUBLIC_BASE_URL: "https://api.example.org/?token=example" },
@@ -305,4 +307,30 @@ test("public receipt check refuses a wrong chain, failed receipt, wrong link or 
   assert.equal(await run("0x61", { ...receipt, status: "0x0" }), false);
   assert.equal(await run("0x61", receipt, r.core), false);
   assert.equal(await run("0x61", receipt), false);
+});
+
+test("launch signing checks both owners and the signer on the deadline block", async () => {
+  const { checkLaunchRoles } = require("../backend/src/deployment.ts");
+  const m = { ownerAddress: addr(8), signerAddress: addr(7), addresses };
+  const roles = { registry: addr(8), core: addr(8), signer: addr(7) };
+  const provider = {
+    async call({ to, data, blockTag }) {
+      assert.equal(blockTag, 123);
+      const key = ethers.id("signer()").slice(0, 10) === data
+        ? "signer"
+        : to === addresses.core ? "core" : "registry";
+      return ethers.AbiCoder.defaultAbiCoder().encode(["address"], [roles[key]]);
+    },
+  };
+  await checkLaunchRoles(m, provider, 123);
+  for (const role of Object.keys(roles)) {
+    const saved = roles[role];
+    roles[role] = addr(9);
+    await assert.rejects(checkLaunchRoles(m, provider, 123), /Owner or signer/);
+    roles[role] = saved;
+  }
+  roles.signer = m.ownerAddress;
+  await assert.rejects(checkLaunchRoles(m, provider, 123), /Owner or signer/);
+  await checkLaunchRoles({ signerAddress: m.ownerAddress, addresses }, provider, 123);
+  await assert.rejects(checkLaunchRoles(m, { call: async () => { throw Error("offline"); } }, 123), /offline/);
 });

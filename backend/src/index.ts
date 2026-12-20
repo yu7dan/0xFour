@@ -3,7 +3,7 @@ import { snapshot, TOKEN_CREATED } from "./history";
 import { statePaths, atomicWrite, checkVolume, lockTestnet } from "./state";
 import { RelayJournal, RelayPending } from "./relayJournal";
 import { RelayQueue, QueueFull } from "./relay";
-import { assertChain, inspectDeployment, validateManifest, verifyProofFiles } from "./deployment";
+import { assertChain, checkLaunchRoles, inspectDeployment, validateManifest, verifyProofFiles } from "./deployment";
 import { bodyLimit } from "hono/body-limit";
 import {createRequire} from "node:module";
 import {fileURLToPath} from "node:url";
@@ -546,6 +546,13 @@ app.post("/api/create-sign", async (c) => {
     );
     const digest = ethers.keccak256(payload);
     await assertChain(provider, chainId);
+    if (runtime.testnet) {
+      try {
+        await checkLaunchRoles(m, provider, latestBlock.number);
+      } catch {
+        return c.json({ error: "Launch authority unavailable" }, 503);
+      }
+    }
     const signature = await signer.signMessage(ethers.getBytes(digest));
 
     return c.json({

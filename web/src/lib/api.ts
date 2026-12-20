@@ -616,6 +616,10 @@ export function friendlyError(err: any, zh = false): string {
   const msg = String(
     err?.shortMessage || err?.reason || err?.message || "Transaction failed",
   );
+  if (msg === "Launch authority unavailable")
+    return zh
+      ? "暂时无法核实发币权限，未发起钱包交易。请稍后重试。"
+      : "Could not verify launch permissions. No wallet transaction was requested. Try again later.";
   if (msg.includes("0x4Router: reveal window closed"))
     return zh
       ? "揭晓已截止，请前往资产页核对退款金额与逾期费。"

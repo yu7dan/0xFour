@@ -75,7 +75,9 @@ node scripts/check-deployment.cjs testnet
 | ZEROXFOUR_TESTNET_SIGNER_KEY | 测试网 Core.signer 的专用签名密钥 |
 | ZEROXFOUR_TESTNET_RELAYER_KEY | 独立、限额充值的中继账户密钥 |
 
-启动前撤下部署阶段的环境变量和本地开发用密钥。原始开发部署由同一账户兼任管理员和发币签名者。旧清单仍可只读核验，检查结果中的 `independentSigner: false` 表示尚未拆分。共用权限的签名服务仅限前端和 API 同源的本机 `.test` 演练。域名检查无法保证网络隔离，禁止转发到公网。
+启动前撤下部署阶段的环境变量和本地开发用密钥。测试网 API 和启动器会拒绝包含管理凭据 `ZEROXFOUR_TESTNET_OWNER_KEY` 或网关哈希 `ZEROXFOUR_ACCESS_HASH` 的环境。发币签名前，API 在计算签名有效期所用的同一区块重新核对两个合约的所有者和 Core 签名者。角色不匹配或读取权限失败时，接口返回 503 并停止本次签名。
+
+原始开发部署由同一账户兼任管理员和发币签名者。旧清单仍可只读核验，检查结果中的 `independentSigner: false` 表示尚未拆分。共用权限的签名服务仅限前端和 API 同源的本机 `.test` 演练。域名检查无法保证网络隔离，禁止转发到公网。
 
 受邀托管前，离线管理账户须同时匹配 `Registry.owner()` 和 `Core.owner()`。在隔离分叉先验证 `Core.setSigner(address)`、发币和回滚流程。停用旧服务，核对未完成的发币请求，在测试网完成权限变更并核对回执后，另存新清单。用 `ownerAddress` 固定原管理员，`signerAddress` 固定独立的 `Core.signer()`。不要改写原始部署记录。保留 Treasury 及部署者信息，两个在线账户都不能复用管理员、部署者或金库。新卷重新核验链上权限、证明材料和服务，旧签名可能失效。若需回滚，先停服、核实当前链上状态并恢复对应权限，再恢复匹配的清单和数据。
 

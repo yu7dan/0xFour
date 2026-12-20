@@ -118,6 +118,41 @@ export function verifyProofFiles(dir: string, proof: any) {
   return loaded;
 }
 
+type Issuer = {
+  signerAddress: string;
+  ownerAddress?: string;
+  addresses: { registry: string; core: string };
+};
+
+function verifyRoles(m: Issuer, owner: string, coreOwner: string, signer: string) {
+  requireCheck(
+    owner === coreOwner &&
+      owner === ethers.getAddress(m.ownerAddress ?? m.signerAddress) &&
+      signer === ethers.getAddress(m.signerAddress),
+    "Owner or signer mismatch",
+  );
+}
+
+// The service can outlive a signer rotation or rollback. Check both owners
+// and the authorized signer at the same block used for the launch deadline.
+export async function checkLaunchRoles(
+  m: Issuer,
+  provider: ethers.ContractRunner,
+  blockTag: number,
+) {
+  const ownerView = "function owner() view returns (address)";
+  const registry = new ethers.Contract(m.addresses.registry, [ownerView], provider);
+  const core = new ethers.Contract(m.addresses.core, [
+    ownerView, "function signer() view returns (address)",
+  ], provider);
+  const [owner, coreOwner, signer] = await Promise.all([
+    registry.owner({ blockTag }),
+    core.owner({ blockTag }),
+    core.signer({ blockTag }),
+  ]);
+  verifyRoles(m, owner, coreOwner, signer);
+}
+
 export async function inspectDeployment(
   m: any,
   profile: Profile,
@@ -213,12 +248,7 @@ export async function inspectDeployment(
     fees.presetFeeConfig(m.presetId, opts),
     core.feeRouter(opts),
   ]);
-  requireCheck(
-    owner === coreOwner &&
-      owner === ethers.getAddress(m.ownerAddress ?? m.signerAddress) &&
-      signer === ethers.getAddress(m.signerAddress),
-    "Owner or signer mismatch",
-  );
+  verifyRoles(m, owner, coreOwner, signer);
   requireCheck(
     reg === a.registry &&
       linkedCore === a.core &&
