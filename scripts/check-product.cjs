@@ -712,3 +712,26 @@ test("stalled market reads time out, release paired requests and allow recovery"
   assert.equal(abandoned.signal.aborted, true);
   abandoned.finish();
 });
+
+test("only matching, renderable project snapshots can resume the trading form", () => {
+  const { validMarketPage, validProject } = require("../web/src/lib/marketRead.ts");
+  const { ts, markets } = require("../docs/markets/fork.json");
+  const page = { tokens: markets.map((m) => m.token), blockTimestamp: ts };
+  assert.equal(validMarketPage(page), true);
+  assert.equal(validMarketPage({ ...page, tokens: [] }), true);
+  for (const tokens of [null, {}, [null], [{ address: page.tokens[0].address }]])
+    assert.equal(validMarketPage({ ...page, tokens }), false);
+  for (const market of markets) {
+    const snapshot = { ...market, blockTimestamp: ts, activity: [] };
+    const addr = market.token.address.toLowerCase();
+    assert.equal(validProject(snapshot, addr), true);
+    assert.equal(validProject(snapshot, "0x" + "f".repeat(40)), false);
+    for (const patch of [
+      { token: null },
+      { token: { ...market.token, privacy: { lifecyclePhase: 10 } } },
+      { blockTimestamp: 0 },
+      { activity: null },
+      { candles: {} },
+    ]) assert.equal(validProject({ ...snapshot, ...patch }, addr), false);
+  }
+});

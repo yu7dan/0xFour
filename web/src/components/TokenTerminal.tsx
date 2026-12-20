@@ -82,6 +82,7 @@ interface Props {
   lang: Lang;
   health: HealthInfo | null;
   detail: TokenDetailResponse;
+  paused: boolean;
   blockTs: number;
   liveNowTs: number;
   wallOffset: number;
@@ -143,6 +144,7 @@ function TerminalStage({
   lang,
   health,
   detail,
+  paused,
   blockTs,
   liveNowTs,
   wallOffset,
@@ -169,7 +171,8 @@ function TerminalStage({
   const [resultId, showResult] = useState("");
   const settled = receipts.find((r) => r.commitId === resultId);
   const [refundReview, reviewRefund] = useState<RefundReview>();
-  const [busy, setBusy] = useState(false);
+  const [submitting, setBusy] = useState(false);
+  const busy = paused || submitting;
   const [provingStep, setProvingStep] = useState<string | null>(null);
 
   // Commit state
@@ -251,6 +254,7 @@ function TerminalStage({
     stealthOn,
   ].join("/");
   const latest =
+    !paused &&
     quote?.key === quoteKey &&
     fresh(quote, Date.now()) &&
     quote.output * (10000n - slippageBps) >= 10000n
@@ -402,9 +406,22 @@ function TerminalStage({
     loadBalances();
   }, [loadBalances, detail.blockTimestamp]);
 
+  // Keep the form mounted through transient read failures. A prior quote
+  // or confirmation must never become actionable after reconnecting.
+  useEffect(() => {
+    if (!paused) return;
+    setQuote(undefined);
+    setQuoteFailed("");
+    setReview(undefined);
+    setExitReview(undefined);
+    reviewRefund(undefined);
+    setModal(null);
+  }, [paused]);
+
   // Live Quotes: OpenFourTools (Phase 2) OR PancakeSwap V2 Router (Phase 3)
   useEffect(() => {
     let cancelled = false;
+    if (paused) return;
     async function runQuote() {
       if (
         !health ||
@@ -470,7 +487,7 @@ function TerminalStage({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [health?.blockNumber, health?.rpcUrl, quoteKey, tk.pcsPair]);
+  }, [health?.blockNumber, health?.rpcUrl, quoteKey, tk.pcsPair, paused]);
 
   const stateOf = (r: LocalReceipt) =>
     orderStatus(commitStatuses[r.commitId], p, blockTs);
@@ -1260,7 +1277,7 @@ function TerminalStage({
   }
 
   async function handleTestSniper() {
-    if (!health) return;
+    if (paused || !health) return;
     setBusy(true);
     try {
       const sniper = await localSigner(health, 4);
@@ -1302,7 +1319,7 @@ function TerminalStage({
   }
 
   async function handleAdvanceWindow() {
-    if (!p) return;
+    if (paused || !p) return;
     setBusy(true);
     try {
       let delta = 305;
@@ -1678,7 +1695,7 @@ function TerminalStage({
                 "暂无可用报价，请检查数量或等待下一区块。",
               )}
             </p>
-          ) : valid ? (
+          ) : valid && !paused ? (
             <p>{l("Waiting for a valid quote", "等待有效报价")}</p>
           ) : null}
         </>
@@ -1701,17 +1718,19 @@ function TerminalStage({
                 : latest && (setReview(latest), setModal("swap"))
         }
       >
-        {busy
-          ? "…"
-          : !walletAddr
-            ? l("Connect wallet", "连接钱包")
-            : needsVault
-              ? l("Open vault", "打开保险库")
-              : sealed
-                ? penaltyBps === undefined
-                  ? l("Checking late fee…", "正在核对逾期费率…")
-                  : l("Review order", "核对认购")
-                : l("Review swap", "核对交易")}
+        {paused
+          ? l("Trading paused", "暂停交易")
+          : busy
+            ? "…"
+            : !walletAddr
+              ? l("Connect wallet", "连接钱包")
+              : needsVault
+                ? l("Open vault", "打开保险库")
+                : sealed
+                  ? penaltyBps === undefined
+                    ? l("Checking late fee…", "正在核对逾期费率…")
+                    : l("Review order", "核对认购")
+                  : l("Review swap", "核对交易")}
       </button>
       <div className="hint">
         {sealed
@@ -1849,6 +1868,17 @@ function TerminalStage({
   ];
   return (
     <>
+      {paused && (
+        <div className="notice between" role="status">
+          <span>
+            {l(
+              "Updates paused. Showing the last available data. Your input is preserved.",
+              "行情更新中断，当前显示上次数据。已保留输入，恢复后请重新核对。",
+            )}
+          </span>
+          <button className="mini gray" onClick={onRefresh}>{l("Retry", "重试")}</button>
+        </div>
+      )}
       {health && settled && vault && (
         <OrderResult
           key={settled.commitId}
@@ -2516,7 +2546,7 @@ function TerminalStage({
           </section>
         </aside>
       </div>
-      {mobile &&
+      {mobile && !paused &&
         createPortal(
           <div className="cta row">
             {sealed ? (

@@ -14,7 +14,7 @@ import {
   shortAddr,
 } from "@/lib/api";
 import { DeviceLock, useDeviceLock } from "@/components/DeviceLock";
-import { marketReader } from "@/lib/marketRead";
+import { marketReader, validMarketPage, validProject } from "@/lib/marketRead";
 import { verifyMarket } from "@/lib/network";
 import { useWallet } from "@/lib/useWallet";
 import { Market } from "@/components/Market";
@@ -189,6 +189,7 @@ export default function ZeroXFourApp() {
         process.env.NEXT_PUBLIC_ZEROXFOUR_CORE,
         process.env.NEXT_PUBLIC_ZEROXFOUR_ROUTER,
       );
+      if (!validMarketPage(r)) throw Error("Invalid market response");
       if (!read.current()) return;
       setHealth(h);
       setTokens(r.tokens);
@@ -217,6 +218,7 @@ export default function ZeroXFourApp() {
     const request = detailReads.begin();
     try {
       const d = await apiGet<TokenDetailResponse>("/api/tokens/" + addr, request.signal);
+      if (!validProject(d, addr)) throw Error("Invalid project response");
       if (request.current() && selected.current === addr) {
         setDetail(d);
         setDetailError(false);
@@ -699,7 +701,7 @@ export default function ZeroXFourApp() {
           />
         )}
         {view === "token" &&
-          (detail && !detailError && health ? (
+          (detail && health ? (
             <TokenTerminal
               key={[
                 selectedAddr,
@@ -710,6 +712,7 @@ export default function ZeroXFourApp() {
               ].join(":")}
               {...common}
               detail={detail}
+              paused={offline || detailError}
               blockTs={blockTs}
               liveNowTs={liveNowTs}
               wallOffset={health?.chainId === 31337 ? wallOffset : 0}

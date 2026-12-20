@@ -43,6 +43,15 @@ try {
   );
   if (!fs.statSync(path.join(temp, ".next/BUILD_ID")).size)
     throw Error("Missing build ID");
+  if (process.argv[2] === "--browser")
+    execFileSync(
+      process.execPath,
+      [path.join(__dirname, "check-market-browser.cjs"), temp],
+      {
+        stdio: "inherit",
+        timeout: 90000,
+      },
+    );
   console.log("Production build passed in an isolated directory.");
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });

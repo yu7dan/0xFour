@@ -101,6 +101,10 @@ npm --prefix backend run typecheck
 (cd openfour-docs/developer/startup && ../node_modules/.bin/hardhat test --network hardhat test/zeroxfour.test.js)
 ```
 
+### Browser recovery checks
+
+Run `node scripts/check-web.cjs --browser` with Playwright and its Chromium browser installed. The check uses an isolated production build and intercepts requests inside a fresh browser profile. It tests the market and three project stages at 375 and 1280 pixels, including lost connections, invalid responses, switching projects, automatic recovery and manual retries. It uses bundled samples without connecting to a wallet or a live node.
+
 For a separate, disposable fork run `./start-local.command --check-relay` with the demo ports free. It tests concurrent submissions and chain rollback, then stops. See [公测前的部署核对](docs/TESTNET.md) for the read-only deployment checks.
 
 Change contracts and tests in `protocol/`. Run `node scripts/setup.mjs --sync` to copy changes into the local toolkit before testing. The setup script guards against overwriting independent edits. See [third-party notices](NOTICE.md).
