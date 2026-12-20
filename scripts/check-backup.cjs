@@ -391,3 +391,53 @@ test("merge a saved order path without replacing another browser identity and re
     await globalThis.curve_bn128?.terminate();
   }
 });
+
+test("wallet callbacks racing chain recovery cannot downgrade an order or erase its key", async () => {
+  const store = new Store(),
+    v = await open(store);
+  const draft = { ...order, commitId: order.commitHash };
+  const depositTx = random();
+  await v.saveReceipt(draft, account);
+  await v.recordSubmission(draft, { declined: true });
+  assert.equal(v.snapshot().orders[0].declined, true);
+  await v.saveReceipt(order);
+  await v.recordSubmission(draft, { depositTx });
+  await v.recordSubmission(draft, { declined: true });
+  const saved = (await open(store)).snapshot();
+  assert.deepEqual(saved.orders, [{ ...order, depositTx, declined: false }]);
+  assert.deepEqual(saved.positions, [account]);
+  await assert.rejects(v.recordSubmission(draft, { depositTx: random() }));
+});
+test("vault imports preserve submission evidence through older drafts, confirmations and refusals", async () => {
+  const draft = { ...order, commitId: order.commitHash },
+    depositTx = random();
+  const pack = (r) => ({ ...data, orders: [r] });
+  const combine = (a, b) =>
+    mergeVault(pack(a), pack(b), data.identity.commitmentDec, false).orders[0];
+  const sent = { ...draft, depositTx };
+  const restored = await decryptVault(
+    await encryptVault(pack(sent), password),
+    password,
+    scope,
+    commit,
+  );
+  assert.equal(restored.orders[0].depositTx, depositTx);
+  const declined = { ...draft, declined: true };
+  for (const [a, b] of [
+    [draft, declined],
+    [declined, draft],
+  ])
+    assert.equal(combine(a, b).declined, true);
+  for (const [a, b] of [
+    [sent, order],
+    [order, sent],
+  ])
+    assert.deepEqual(combine(a, b), { ...order, depositTx, declined: false });
+  for (const invalid of [
+    { ...draft, depositTx: "bad" },
+    { ...sent, declined: true },
+    { ...order, declined: true },
+    { ...draft, declined: "yes" },
+  ])
+    await assert.rejects(validateVault(pack(invalid), scope, commit));
+});

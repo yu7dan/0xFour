@@ -4,6 +4,7 @@ import type { publicRecord } from "./disclosure";
 
 type PublicOrder = NonNullable<ReturnType<typeof publicRecord>>;
 const abi = [
+  "function commitOrder(address token,bytes32 commitHash) payable returns (bytes32)",
   "event StealthExited(address indexed token,address indexed stealthOwner,address indexed payoutRecipient,uint256 tokenAmount,uint256 bnbOut,uint256 relayerFee,bool withdrewRawTokens)",
   "event RefundWrapped(address indexed token,bytes32 indexed commitId,address indexed recipient,address wrappedNative,uint256 amount,bool isPenalty)",
   "event SealedCommitted(address indexed token,bytes32 indexed commitId,bytes32 commitHash,uint256 bucketAmount)",
@@ -62,6 +63,59 @@ export function checkDeposit(
       ev.commitId !== ethers.ZeroHash,
   );
   return String(ev.commitId);
+}
+
+// A speed-up can leave the original hash without a receipt. The project
+// index is only a source of candidate hashes. Resolve them against the RPC.
+export async function recoverDeposit(
+  router: string,
+  draft: LocalReceipt,
+  rpc: Pick<ethers.Provider, "getTransactionReceipt" | "getTransaction">,
+  lookup: () => Promise<string | undefined>,
+) {
+  const original = draft.depositTx;
+  let hash = original;
+  let receipt = hash ? await rpc.getTransactionReceipt(hash) : null;
+  if (!receipt) {
+    hash = await lookup();
+    if (!hash || hash === original) return { state: "pending" } as const;
+    receipt = await rpc.getTransactionReceipt(hash);
+  }
+  if (!hash || !receipt) return { state: "pending" } as const;
+  if (receipt.status === 0) {
+    // A reverted transaction has no SealedCommitted log. Verify the input
+    // before allowing a retry without the possible-duplicate warning.
+    expect(
+      original &&
+        eq(hash, original) &&
+        eq(receipt.hash, hash) &&
+        receipt.to &&
+        eq(receipt.to, router) &&
+        eq(receipt.from, draft.committer),
+    );
+    const tx = await rpc.getTransaction(hash);
+    expect(
+      tx &&
+        eq(tx.hash, hash) &&
+        tx.to &&
+        eq(tx.to, router) &&
+        eq(tx.from, draft.committer) &&
+        tx.value === ethers.parseEther(draft.bucketBnb) &&
+        eq(
+          tx.data,
+          events.encodeFunctionData("commitOrder", [
+            draft.tokenAddress,
+            draft.commitHash,
+          ]),
+        ),
+    );
+    return { state: "reverted" } as const;
+  }
+  return {
+    state: "confirmed",
+    id: checkDeposit(router, draft, hash, receipt),
+    hash,
+  } as const;
 }
 
 type RefundTarget = Pick<

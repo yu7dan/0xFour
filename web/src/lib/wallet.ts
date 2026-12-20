@@ -65,3 +65,113 @@ export async function addTestnet(
   });
   return checkedAccount(provider, 97, account, zh);
 }
+
+export function networkNumber(chain: unknown) {
+  if (
+    typeof chain !== "string" ||
+    !/^0x[0-9a-f]+$/i.test(chain) ||
+    !Number.isSafeInteger(Number(chain)) ||
+    Number(chain) <= 0
+  )
+    throw Error("Invalid wallet network");
+  return Number(chain);
+}
+export function selectedAccount(accounts: unknown) {
+  return Array.isArray(accounts) &&
+    typeof accounts[0] === "string" &&
+    ethers.isAddress(accounts[0]) &&
+    ethers.getAddress(accounts[0]) !== ethers.ZeroAddress
+    ? ethers.getAddress(accounts[0])
+    : "";
+}
+
+function staleWallet(zh: boolean) {
+  return Error(
+    zh
+      ? "钱包状态已改变，请重新核对账户和网络。"
+      : "Wallet changed. Review your account and network again.",
+  );
+}
+
+export async function connectAccount(
+  provider: ethers.Eip1193Provider,
+  active: () => boolean,
+  zh = false,
+) {
+  const account = selectedAccount(
+    await provider.request({ method: "eth_requestAccounts" }),
+  );
+  if (!active() || !account) throw staleWallet(zh);
+  const network = networkNumber(
+    await provider.request({ method: "eth_chainId" }),
+  );
+  const current = selectedAccount(
+    await provider.request({ method: "eth_accounts" }),
+  );
+  if (!active() || current !== account) throw staleWallet(zh);
+  return { account, network };
+}
+
+// Bind every signature to the session which displayed the review. A chain
+// switch or reconnect can happen between approval and a second transaction.
+// Never ask for permission again as a side-effect of ethers.getSigner().
+export function guardedWallet(
+  provider: ethers.Eip1193Provider,
+  chainId: number,
+  account: string,
+  active: () => boolean,
+  zh = false,
+): ethers.Eip1193Provider {
+  if (![31337, 97].includes(chainId)) throw Error("Unsupported market network");
+  const expected = ethers.getAddress(account);
+  const check = () => {
+    if (!active()) throw staleWallet(zh);
+  };
+  const verify = async () => {
+    check();
+    const selected = selectedAccount(
+      await provider.request({ method: "eth_accounts" }),
+    );
+    check();
+    if (selected !== expected) throw staleWallet(zh);
+    const network = networkNumber(
+      await provider.request({ method: "eth_chainId" }),
+    );
+    check();
+    if (network !== chainId) throw staleWallet(zh);
+  };
+  return {
+    async request({ method, params }) {
+      if (method === "eth_requestAccounts" || method.startsWith("wallet_"))
+        throw staleWallet(zh);
+      const transaction =
+        method === "eth_sendTransaction" || method === "eth_signTransaction";
+      const signature =
+        method === "personal_sign" ||
+        method === "eth_sign" ||
+        method.startsWith("eth_signTypedData");
+      if (!transaction && !signature)
+        return provider.request({ method, params });
+      const args = Array.isArray(params) ? params : [];
+      const tx = transaction ? args[0] : undefined;
+      const owner = transaction
+        ? tx?.from
+        : method === "personal_sign"
+          ? args[1]
+          : args[0];
+      if (
+        !owner ||
+        ethers.getAddress(owner) !== expected ||
+        (tx?.chainId != null && BigInt(tx.chainId) !== BigInt(chainId))
+      )
+        throw staleWallet(zh);
+      await verify();
+      check();
+      // A returned transaction hash is always preserved for reconciliation,
+      // even when the wallet changes during the approval dialog.
+      const value = await provider.request({ method, params });
+      if (method !== "eth_sendTransaction") await verify();
+      return value;
+    },
+  };
+}

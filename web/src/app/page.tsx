@@ -1,23 +1,21 @@
 "use client";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { ethers } from "ethers";
+
 import { DICT, Lang } from "@/lib/i18n";
 import {
   HealthInfo,
-  localSigner,
   LocalReceipt,
   StealthPosition,
   TokenDetailResponse,
   TokenItem,
   apiGet,
-  friendlyError,
   fmtCountdown,
   fmtPrice,
   shortAddr,
 } from "@/lib/api";
 import { DeviceLock, useDeviceLock } from "@/components/DeviceLock";
 import { verifyMarket } from "@/lib/network";
-import { checkedAccount, addTestnet } from "@/lib/wallet";
+import { useWallet } from "@/lib/useWallet";
 import { Market } from "@/components/Market";
 import {
   Icon,
@@ -60,9 +58,6 @@ export default function ZeroXFourApp() {
 
   const [search, setSearch] = useState("");
 
-  const [walletMenuOpen, setWalletMenuOpen] = useState(false);
-  const [walletAddr, setWalletAddr] = useState("");
-  const [local, setLocal] = useState(false);
   const [loading, setLoading] = useState(true),
     [offline, setOffline] = useState(false);
   const [stars, setStars] = useState<string[]>([]),
@@ -72,7 +67,6 @@ export default function ZeroXFourApp() {
   // Match a single receipt without putting a private order reference in a URL.
   const [focusOrder, setFocusOrder] = useState("");
 
-  const eth = React.useRef<any>(null);
   const [providers, setProviders] = useState<{ name: string; provider: any }[]>(
     [],
   );
@@ -96,29 +90,18 @@ export default function ZeroXFourApp() {
     legacy,
     hasVault,
   } = useDeviceLock();
-  useEffect(() => {
-    if (!vault || view !== "token") setFocusOrder("");
-  }, [view, vault]);
   const zkPass = data?.identity ?? null;
   const receipts = useMemo<LocalReceipt[]>(() => data?.orders ?? [], [data]);
   const stealthPositions = useMemo<StealthPosition[]>(
     () => data?.positions ?? [],
     [data],
   );
-  const [network, setNetwork] = useState<number | null>(null);
   const [epoch, setEpoch] = useState(0);
   const wasOpen = React.useRef(false);
   useEffect(() => {
     if (wasOpen.current && !vault) setEpoch((x) => x + 1);
     wasOpen.current = !!vault;
   }, [vault]);
-  const wrongNetwork =
-    !!walletAddr &&
-    !local &&
-    network !== null &&
-    !!health &&
-    network !== health.chainId;
-
   const [toast, setToast] = useState<{
     msg: string;
     tone: "ok" | "err";
@@ -326,86 +309,23 @@ export default function ZeroXFourApp() {
   function openToken(addr: string) {
     go(projectLink(addr));
   }
-  function disconnect() {
-    lock();
-    setEpoch((x) => x + 1);
-    setNetwork(null);
-    eth.current = null;
-    setWalletAddr("");
-    setLocal(false);
-    setWalletMenuOpen(false);
-  }
-  async function connect(provider?: any) {
-    try {
-      if (!provider) {
-        if (health?.chainId !== 31337) return;
-        const account = await localSigner(health);
-        eth.current = null;
-        setLocal(true);
-        setWalletAddr(account.address);
-      } else {
-        const [address] = await provider.request({
-          method: "eth_requestAccounts",
-        });
-        const chain = await provider.request({ method: "eth_chainId" });
-        setNetwork(Number(chain));
-        eth.current = provider;
-        setLocal(false);
-        setWalletAddr(ethers.getAddress(address));
-      }
-      setWalletMenuOpen(false);
-    } catch (e: any) {
-      notify(friendlyError(e, zh), "err");
-    }
-  }
+  const {
+    walletAddr,
+    wrongNetwork,
+    connect,
+    disconnect,
+    walletMenuOpen,
+    setWalletMenuOpen,
+    walletError,
+    pendingWallet,
+    getSigner,
+    switchMarket,
+    walletEpoch,
+    active,
+  } = useWallet(health, offline, zh, lock, notify);
   useEffect(() => {
-    const p = eth.current;
-    if (!p || local) return;
-    const changed = (accounts: string[]) => {
-      if (p !== eth.current) return;
-      if (!accounts?.length || !ethers.isAddress(accounts[0])) {
-        disconnect();
-        return;
-      }
-      const address = ethers.getAddress(accounts[0]);
-      if (address === walletAddr) return;
-      lock();
-      setEpoch((x) => x + 1);
-      setWalletMenuOpen(false);
-      setWalletAddr(address);
-    };
-    const chainChanged = (chain: string) => {
-      if (p === eth.current) setNetwork(Number(chain));
-    };
-    const gone = () => {
-      if (p === eth.current) disconnect();
-    };
-    p.on?.("accountsChanged", changed);
-    p.on?.("chainChanged", chainChanged);
-    p.on?.("disconnect", gone);
-    return () => {
-      p.removeListener?.("accountsChanged", changed);
-      p.removeListener?.("chainChanged", chainChanged);
-      p.removeListener?.("disconnect", gone);
-    };
-  }, [walletAddr, local, lock]);
-  async function getSigner(): Promise<ethers.Signer> {
-    if (!health || offline || !walletAddr)
-      throw Error(l("Connect to the market first", "请先连接市场和钱包"));
-    if (local) {
-      const signer = await localSigner(health);
-      if (signer.address.toLowerCase() !== walletAddr.toLowerCase())
-        throw Error("Reconnect wallet");
-      return signer;
-    }
-    if (!eth.current) throw Error("Wallet disconnected");
-    const provider = eth.current;
-    await checkedAccount(provider, health.chainId, walletAddr, zh);
-    if (provider !== eth.current)
-      throw Error(l("Reconnect wallet", "请重新连接钱包"));
-    setNetwork(health.chainId);
-    return new ethers.BrowserProvider(provider).getSigner(walletAddr);
-  }
+    if (!vault || view !== "token") setFocusOrder("");
+  }, [view, vault]);
   const showWallet = () => {
     setMenu(false);
     setWalletMenuOpen(true);
@@ -494,7 +414,9 @@ export default function ZeroXFourApp() {
     health,
     lang,
     getSigner,
-    notify,
+    notify: (message: string, tone?: "ok" | "err") => {
+      if (active()) notify(message, tone);
+    },
     zkPass,
     walletAddr,
     onConnect: showWallet,
@@ -655,19 +577,7 @@ export default function ZeroXFourApp() {
               )}
             </span>
             {wrongNetwork && (
-              <button
-                className="gray mini"
-                onClick={async () => {
-                  const provider = eth.current;
-                  if (!provider) return;
-                  try {
-                    await addTestnet(provider, walletAddr, zh);
-                    if (provider === eth.current) setNetwork(97);
-                  } catch (e) {
-                    notify(friendlyError(e, zh), "err");
-                  }
-                }}
-              >
+              <button className="gray mini" onClick={() => switchMarket(true)}>
                 {l("Add BSC Testnet", "添加 BSC 测试网")}
               </button>
             )}
@@ -679,12 +589,7 @@ export default function ZeroXFourApp() {
               "Wallet network differs from this market.",
               "钱包网络与当前市场不一致。",
             )}
-            <button
-              className="gray mini"
-              onClick={() =>
-                getSigner().catch((e) => notify(friendlyError(e, zh), "err"))
-              }
-            >
+            <button className="gray mini" onClick={() => switchMarket()}>
               {l("Switch network", "切换网络")}
             </button>
           </div>
@@ -769,6 +674,7 @@ export default function ZeroXFourApp() {
                 selectedAddr,
                 detail.token.privacy?.lifecyclePhase,
                 epoch,
+                walletEpoch,
               ].join(":")}
               {...common}
               detail={detail}
@@ -811,7 +717,7 @@ export default function ZeroXFourApp() {
           ))}
         {view === "launch" && (
           <LaunchStudio
-            key={epoch}
+            key={epoch + "-" + walletEpoch}
             {...common}
             onDeployed={async (addr) => {
               await refreshChain();
@@ -853,7 +759,7 @@ export default function ZeroXFourApp() {
         )}
         {view === "creator" && (
           <CreatorView
-            key={walletAddr}
+            key={walletAddr + "-" + walletEpoch}
             tokens={tokens}
             wallet={walletAddr}
             open={openToken}
@@ -868,7 +774,7 @@ export default function ZeroXFourApp() {
         )}
         {view === "lookup" && (
           <RecoverOrder
-            key={health?.addresses.router}
+            key={[health?.addresses.router, walletAddr, walletEpoch].join(":")}
             health={health}
             zh={zh}
             account={walletAddr}
@@ -885,7 +791,7 @@ export default function ZeroXFourApp() {
           (walletAddr && vault ? (
             <VaultView
               lock={lock}
-              key={walletAddr}
+              key={walletAddr + "-" + walletEpoch}
               showOrders={view === "orders"}
               showCreated={() => navigate("creator")}
               onOrders={(open) => navigate(open ? "orders" : "vault")}
@@ -968,9 +874,10 @@ export default function ZeroXFourApp() {
       </div>
       {prompt && (
         <DeviceLock
-          key={walletAddr}
+          key={walletAddr + "-" + walletEpoch}
           zh={zh}
           onOpen={(next) => {
+            if (!active()) return next.lock();
             if (!walletAddr) {
               next.lock();
               notify(
@@ -1015,7 +922,16 @@ export default function ZeroXFourApp() {
             </>
           ) : (
             <>
-              <p>{l("Choose an installed wallet.", "选择已安装的钱包。")}</p>
+              <p role="status">
+                {pendingWallet
+                  ? l("Waiting for wallet approval…", "等待钱包确认…")
+                  : l("Choose an installed wallet.", "选择已安装的钱包。")}
+              </p>
+              {walletError && (
+                <p className="notice" role="alert">
+                  {walletError}
+                </p>
+              )}
               {(providers.length
                 ? providers
                 : injected
@@ -1025,6 +941,7 @@ export default function ZeroXFourApp() {
                 <button
                   key={i}
                   className="choice"
+                  disabled={pendingWallet}
                   onClick={() => connect(provider)}
                 >
                   <Icon
@@ -1048,7 +965,11 @@ export default function ZeroXFourApp() {
                 </p>
               )}
               {health?.chainId === 31337 && (
-                <button className="choice" onClick={() => connect()}>
+                <button
+                  className="choice"
+                  disabled={pendingWallet}
+                  onClick={() => connect()}
+                >
                   <Icon name="bnb" size={26} />
                   <span>
                     {l("Local test wallet", "本地测试钱包")}

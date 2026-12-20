@@ -283,14 +283,25 @@ export function VaultView({
                   <div className="note section" key={r.commitId}>
                     <div className="between">
                       {a ? <Coin token={a} /> : r.tokenSymbol}
-                      <Bnb>{r.bucketBnb}</Bnb>
+                      {state === "declined" || state === "reverted" ? (
+                        <small>{l("No fill", "未成交")}</small>
+                      ) : (
+                        <Bnb>{r.bucketBnb}</Bnb>
+                      )}
                     </div>
                     <KV label={l("Private budget", "个人预算")}>
                       <Bnb>{r.actualSpendBnb}</Bnb>
                     </KV>
-                    <KV label={l("Order", "订单")}>
-                      <Copy value={r.commitId} />
-                    </KV>
+                    {r.commitId !== r.commitHash && (
+                      <KV label={l("Order", "订单")}>
+                        <Copy value={r.commitId} />
+                      </KV>
+                    )}
+                    {r.depositTx && (
+                      <KV label={l("Deposit transaction", "押金交易")}>
+                        <Copy value={r.depositTx} />
+                      </KV>
+                    )}
                     <OrderInfo
                       state={state}
                       receipt={r}

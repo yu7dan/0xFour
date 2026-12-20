@@ -8,6 +8,7 @@ import {
   apiGet,
 } from "./api";
 import type { DeviceVault } from "./deviceVault";
+import { recoverDeposit } from "./orderCheck";
 import { StatusMap, verifiedStatus } from "./lifecycle";
 
 interface Book {
@@ -40,7 +41,7 @@ export function useOrders(
       return;
     }
     let cancelled = false;
-    const provider = new ethers.JsonRpcProvider(rpc, undefined, {
+    const provider = new ethers.JsonRpcProvider(rpc, health?.chainId, {
       cacheTimeout: -1,
     });
     const router = new ethers.Contract(
@@ -57,23 +58,38 @@ export function useOrders(
         receipts.map(async (r) => {
           try {
             let id = r.commitId;
+            let tx = r.depositTx;
             if (id === r.commitHash) {
               if (!ethers.isAddress(r.tokenAddress))
                 throw Error("Invalid token");
-              if (!drafts.has(r.tokenAddress))
-                drafts.set(
-                  r.tokenAddress,
-                  apiGet<TokenDetailResponse>("/api/tokens/" + r.tokenAddress),
-                );
-              const detail = await drafts.get(r.tokenAddress)!;
-              const event = detail.commits.find(
-                (c) => c.commitHash === r.commitHash,
-              );
-              if (!event) {
-                statuses[id] = 0;
+              if (r.declined && !r.depositTx) {
+                statuses[id] = -3;
                 return;
               }
-              id = event.commitId;
+              const result = await recoverDeposit(
+                routerAddress!,
+                r,
+                provider,
+                async () => {
+                  if (!drafts.has(r.tokenAddress))
+                    drafts.set(
+                      r.tokenAddress,
+                      apiGet<TokenDetailResponse>(
+                        "/api/tokens/" + r.tokenAddress,
+                      ),
+                    );
+                  const detail = await drafts.get(r.tokenAddress)!;
+                  return detail.commits.find(
+                    (c) => c.commitHash === r.commitHash,
+                  )?.txHash;
+                },
+              );
+              if (result.state !== "confirmed") {
+                statuses[id] = result.state === "reverted" ? -2 : 0;
+                return;
+              }
+              id = result.id;
+              tx = result.hash;
             }
             const c = await router.commitments(id);
             const status =
@@ -84,7 +100,7 @@ export function useOrders(
             statuses[r.commitId] = status;
             if (id !== r.commitId && status > 0) {
               statuses[id] = status;
-              recovered.push({ ...r, commitId: id });
+              recovered.push({ ...r, commitId: id, depositTx: tx });
             }
           } catch {
             statuses[r.commitId] = -1;

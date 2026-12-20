@@ -51,7 +51,7 @@ Run `node scripts/check-testnet.cjs` for offline guard checks and `node scripts/
 
 Public markets and public event records work without a password. Connect the local test wallet, go to **Portfolio → Open vault** and choose a separate vault password of at least 12 characters. Do not enter a wallet password, recovery phrase or private key. If you used an older build, close older tabs and select **Protect records** to encrypt the existing identity, receipts and one-time keys. A single vault covers all wallets on this browser origin. Migration verifies the saved ciphertext before removing the old entries.
 
-Refresh, disconnect, account switching and 15 minutes of inactivity lock the vault. The browser cannot reset a lost password. Anyone with access to the unlocked page can see sensitive data. Use a separate encrypted backup and keep its password safe.
+Refresh, disconnect, account or network changes and 15 minutes of inactivity lock the vault. The browser cannot reset a lost password. Anyone with access to the unlocked page can see sensitive data. Use a separate encrypted backup and keep its password safe.
 
 ## Back up a sealed order
 
@@ -62,6 +62,8 @@ Open **Portfolio → Encrypted backup**. Save the encrypted JSON and keep the pa
 Use **Portfolio → My launches** with the creator wallet to view each project's deadlines, orders and migration details. The default local windows are 10 minutes for orders and 5 minutes to reveal. On testnet the defaults are 24 hours and 2 hours. Custom windows accept whole seconds, minutes, hours or days up to 365 days each.
 
 During ordering, enter a budget and set a minimum quantity. The browser estimates an upper bound locally before fees. Fills execute in reveal order. Save the encrypted backup and optionally download a calendar reminder. Changing the fork clock can invalidate the reminder.
+
+If a wallet reply is interrupted, check wallet activity and **Portfolio → History** before retrying. Keep the original vault. The app checks the saved transaction hash and looks for a matching indexed deposit if the reply was lost or the transaction was replaced. It never automatically resubmits a deposit.
 
 If you lose the local receipt, open **Portfolio → Find an order** and enter the deposit transaction hash. An expired pending deposit can be returned to the original wallet without opening the vault. This cannot recover a reveal secret or a lost signing key. The timeout fee can change before execution. Wallets that reject native change or refunds receive WBNB in the new router. See the [internal review](docs/PROTOCOL_REVIEW.md).
 

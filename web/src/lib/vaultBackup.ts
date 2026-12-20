@@ -200,6 +200,11 @@ export async function validateVault(
       typeof r.revealed === "boolean" &&
         (r.refunded === undefined || typeof r.refunded === "boolean"),
     );
+    check(
+      (r.depositTx === undefined || ethers.isHexString(r.depositTx, 32)) &&
+        (r.declined === undefined || typeof r.declined === "boolean") &&
+        !(r.declined && (r.depositTx || r.commitId !== r.commitHash)),
+    );
     check(decimal(r.minTokensOutWei) && BigInt(r.minTokensOutWei) > 0n);
     const spend = ethers.parseEther(r.actualSpendBnb);
     check(spend > 0n && spend <= ethers.parseEther(r.bucketBnb));
@@ -253,9 +258,19 @@ export function mergeVault(
     if (found < 0) receipts.unshift(r);
     else {
       const local = receipts[found];
-      const merged = local.commitId === r.commitHash ? r : local;
+      const merged =
+        local.commitId === r.commitHash && r.commitId !== r.commitHash
+          ? r
+          : local;
+      const tx = merged.depositTx ?? local.depositTx ?? r.depositTx;
+      const combined = tx
+        ? { ...merged, depositTx: tx, declined: false }
+        : merged.commitId === merged.commitHash &&
+            (local.declined || r.declined)
+          ? { ...merged, declined: true }
+          : merged;
       const witness = local.witness ?? r.witness;
-      receipts[found] = witness ? { ...merged, witness } : merged;
+      receipts[found] = witness ? { ...combined, witness } : combined;
     }
   }
   for (const p of data.positions) {

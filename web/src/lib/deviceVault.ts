@@ -222,6 +222,31 @@ export class DeviceVault {
       positions: addPosition(data.positions, position),
     }));
   }
+  // A chain read can promote the draft while a wallet response is in flight.
+  // A late wallet response must never regress the order or overwrite its key.
+  recordSubmission(
+    draft: LocalReceipt,
+    result: { depositTx: string } | { declined: true },
+  ) {
+    return this.update((data) => {
+      const orders = data.orders.map((r) => {
+        if (
+          r.commitHash !== draft.commitHash ||
+          r.committer.toLowerCase() !== draft.committer.toLowerCase()
+        )
+          return r;
+        if ("depositTx" in result) {
+          requireValid(ethers.isHexString(result.depositTx, 32));
+          requireValid(!r.depositTx || r.depositTx === result.depositTx);
+          return { ...r, depositTx: result.depositTx, declined: false };
+        }
+        return r.commitId === r.commitHash && !r.depositTx
+          ? { ...r, declined: true }
+          : r;
+      });
+      return { ...data, orders };
+    });
+  }
   saveReceipt(r: LocalReceipt, position?: StealthPosition) {
     return this.update((data) => {
       const orders = [...data.orders];
@@ -239,6 +264,9 @@ export class DeviceVault {
         orders[i] = {
           ...old,
           ...r,
+          ...(r.commitId !== r.commitHash && old.declined
+            ? { declined: false }
+            : {}),
           revealed: old.revealed || r.revealed,
           refunded: old.refunded || r.refunded,
         };

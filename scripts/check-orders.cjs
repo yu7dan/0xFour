@@ -6,6 +6,7 @@ const {
   projectLink,
   verifiedStatus,
   orderStatus,
+  unresolvedDeposits,
   refundBreakdown,
   getOrderTasks,
 } = require("../web/src/lib/lifecycle.ts");
@@ -230,4 +231,24 @@ test("calendar projection stays stable between polls and adjusts immediately aft
   assert.equal(next.offset, 1000);
   assert.equal(clockProjection(next, 1810, 120).offset, 1690);
   assert.equal(clockProjection(next, 1100, 111).offset, 989);
+});
+
+test("ambiguous deposits require review while rejected and reverted attempts do not", () => {
+  assert.equal(orderStatus(-3, p, 120), "declined");
+  assert.equal(orderStatus(-2, p, 120), "reverted");
+  const draft = (id) => ({ commitId: id, commitHash: id });
+  const unknown = draft("a"),
+    sent = { ...draft("b"), depositTx: "test" };
+  const receipts = [
+    unknown,
+    sent,
+    { ...draft("c"), declined: true },
+    draft("d"),
+    { ...draft("e"), commitId: "confirmed" },
+  ];
+  assert.deepEqual(unresolvedDeposits(receipts, { a: -1, b: 0, d: -2 }), [
+    unknown,
+    sent,
+  ]);
+  assert.deepEqual(unresolvedDeposits(receipts, { a: 1, b: 2, d: 3 }), []);
 });

@@ -34,6 +34,8 @@ export function projectLink(address: string) {
 export type OrderStatus =
   | "checking"
   | "unconfirmed"
+  | "declined"
+  | "reverted"
   | "unavailable"
   | "waiting"
   | "reveal"
@@ -65,6 +67,8 @@ export function orderStatus(
 ): OrderStatus {
   if (status === undefined) return "checking";
   if (status === 0) return "unconfirmed";
+  if (status === -2) return "reverted";
+  if (status === -3) return "declined";
   if (status === 2) return "revealed";
   if (status === 3) return "refunded";
   if (status !== 1 || !privacy || !block) return "unavailable";
@@ -186,4 +190,18 @@ export async function reconcileReveal(
     error = e;
   }
   return { state: await inspect(), attempted: true, error };
+}
+
+// An unresolved draft may have reached the router even if the wallet
+// disconnected before returning a hash. Don't silently place a replacement.
+export function unresolvedDeposits(
+  receipts: LocalReceipt[],
+  statuses: StatusMap,
+) {
+  return receipts.filter(
+    (r) =>
+      r.commitId === r.commitHash &&
+      !r.declined &&
+      ![1, 2, 3, -2].includes(statuses[r.commitId] ?? 0),
+  );
 }

@@ -247,6 +247,9 @@ export interface TokenDetailResponse {
 
 // P0-5 Fix: Multi-receipt storage keyed by commitId (never overwrites!)
 export interface LocalReceipt {
+  // Encrypted alongside the draft. Only a verified router event makes an order.
+  depositTx?: string;
+  declined?: boolean;
   // Private, kept with the receipt. Never spread a receipt into an API call.
   witness?: OrderWitness;
   tokenAddress: string;
@@ -594,6 +597,14 @@ export function fmtCountdown(targetUnix: number, nowUnix: number): string {
 export function friendlyError(err: any, zh = false): string {
   if (walletRejected(err))
     return zh ? "已取消钱包请求。" : "Wallet request declined.";
+  if ([4900, 4901].includes(Number(err?.code ?? err?.info?.error?.code)))
+    return zh
+      ? "钱包连接已断开，请重新连接并先核对交易记录。"
+      : "Wallet disconnected. Reconnect and check your activity before retrying.";
+  if (Number(err?.code) === -32002)
+    return zh
+      ? "钱包中已有待处理请求，请先前往钱包确认或取消。"
+      : "Another wallet request is pending. Confirm or cancel it in your wallet.";
   if (err?.name === "QuotaExceededError")
     return zh
       ? "保险库存储空间不足，请检查浏览器空间。"
@@ -606,9 +617,13 @@ export function friendlyError(err: any, zh = false): string {
     err?.shortMessage || err?.reason || err?.message || "Transaction failed",
   );
   if (msg.includes("0x4Router: reveal window closed"))
-    return "Reveal window has closed. Check your refund and late fee in Portfolio.";
+    return zh
+      ? "揭晓已截止，请前往资产页核对退款金额与逾期费。"
+      : "Reveal window has closed. Check your refund and late fee in Portfolio.";
   if (msg.includes("0x4Router: commit closed"))
-    return "Commit window has closed for this token.";
+    return zh
+      ? "该项目的认购已截止。"
+      : "Commit window has closed for this token.";
   if (msg.includes("0x4Router: non-standard bucket"))
     return "Use a standardized BNB bucket (0.01 / 0.05 / 0.1 / 0.5 / 1.0 / 2.0 BNB).";
   if (msg.includes("0x4Router: hash mismatch"))

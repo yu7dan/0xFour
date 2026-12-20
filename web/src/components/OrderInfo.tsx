@@ -8,6 +8,8 @@ import { Bnb, Icon, KV } from "./UI";
 export const orderLabel = (state: OrderStatus, zh: boolean) =>
   ({
     checking: ["Checking on-chain status", "正在核对链上状态"],
+    declined: ["Wallet request declined", "已取消钱包请求"],
+    reverted: ["Deposit reverted", "押金交易已回退"],
     unconfirmed: ["Not confirmed on chain", "链上尚未确认"],
     unavailable: ["Status unavailable · retrying", "暂时无法核实，正在重试"],
     waiting: ["Waiting for reveal", "等待揭晓"],

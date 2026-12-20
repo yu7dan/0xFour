@@ -57,6 +57,7 @@ import {
   StatusMap,
   orderStatus,
   verifiedStatus,
+  unresolvedDeposits,
   reconcileReveal,
   projectLink,
   scheduleTime,
@@ -164,8 +165,19 @@ export function TokenTerminal({
   const [modal, setModal] = useState<
     "order" | "swap" | "privacy" | "clock" | null
   >(null);
-  const [saved, setSaved] = useState<{ id: string; hash: string }>();
+  const [saved, setSaved] = useState<{
+    id: string;
+    hash: string;
+    recovered?: boolean;
+  }>();
+  const [interrupted, setInterrupted] = useState<{
+    hash: string;
+    spend: string;
+    minimum: string;
+  }>();
   const [depositTx, setDepositTx] = useState("");
+  const [reviewedDrafts, reviewDrafts] = useState("");
+  const depositLock = React.useRef(false);
   const [stealthOn, setStealthOn] = useState(false);
 
   // Reveal state
@@ -208,6 +220,7 @@ export function TokenTerminal({
 
     setModal(null);
     setSaved(undefined);
+    setInterrupted(undefined);
     showResult("");
     setDepositTx("");
     reviewRefund(undefined);
@@ -404,6 +417,8 @@ export function TokenTerminal({
 
   const stateOf = (r: LocalReceipt) =>
     orderStatus(commitStatuses[r.commitId], p, blockTs);
+  const drafts = unresolvedDeposits(tokenReceipts, commitStatuses);
+  const draftKey = drafts.map((r) => r.commitHash).join("/");
   const pendingReceipts = tokenReceipts.filter(
     (r) => commitStatuses[r.commitId] === 1,
   );
@@ -411,6 +426,64 @@ export function TokenTerminal({
     ["refund", "soldOut"].includes(stateOf(r)),
   );
   const confirmed = tokenReceipts.find((r) => r.commitId === saved?.id);
+  const reverted = interrupted && commitStatuses[interrupted.hash] === -2;
+  useEffect(() => {
+    if (!reverted || busy || !vault) return;
+    setInterrupted(undefined);
+    setDepositTx("");
+    notify(
+      lang === "zh"
+        ? "链上交易已回退，押金未扣除。请在钱包中核对网络费。"
+        : "Transaction reverted. No deposit was taken. Check the network fee in your wallet.",
+      "err",
+    );
+  }, [reverted, busy, vault, notify, lang]);
+  const recovered = pendingReceipts.find(
+    (r) => r.commitHash === interrupted?.hash && r.commitId !== r.commitHash,
+  );
+  useEffect(() => {
+    if (
+      !interrupted ||
+      !recovered?.depositTx ||
+      !vault ||
+      busy ||
+      phase !== 0 ||
+      (modal && modal !== "order")
+    )
+      return;
+    setSaved({
+      id: recovered.commitId,
+      hash: recovered.depositTx,
+      recovered: true,
+    });
+    setInterrupted(undefined);
+    setDepositTx("");
+    setModal(null);
+    if (
+      actualSpend === interrupted.spend &&
+      minTokens === interrupted.minimum
+    ) {
+      setActualSpend("");
+      setMin("");
+    }
+    notify(
+      lang === "zh"
+        ? "已核实押金，请勿重复提交。"
+        : "Deposit verified. No need to resubmit.",
+      "ok",
+    );
+  }, [
+    interrupted,
+    recovered,
+    vault,
+    busy,
+    phase,
+    modal,
+    actualSpend,
+    minTokens,
+    notify,
+    lang,
+  ]);
   const focusReady =
     !!focusOrder && pendingReceipts.some((r) => r.commitId === focusOrder);
   useEffect(() => {
@@ -427,8 +500,19 @@ export function TokenTerminal({
   );
 
   async function handleCommit() {
-    if (!health || !vault || !canOrder || busy) return;
-    let broadcast = false;
+    if (
+      !health ||
+      !vault ||
+      !canOrder ||
+      busy ||
+      depositLock.current ||
+      (draftKey && reviewedDrafts !== draftKey)
+    )
+      return;
+    depositLock.current = true;
+    let staged = "";
+    setInterrupted(undefined);
+    setDepositTx("");
     setBusy(true);
     try {
       const signer = await getSigner();
@@ -519,21 +603,44 @@ export function TokenTerminal({
       await vault.saveReceipt(draft, position);
       vault.assertOpen();
 
-      const tx = await router.commitOrder(tk.address, commitHash, {
-        value: bucketWei,
-      });
-      broadcast = true;
-      setDepositTx(tx.hash);
-      const rec = await tx.wait();
-      const commitId = checkDeposit(
-        health.addresses.router,
-        draft,
-        tx.hash,
-        rec,
+      if (!(signer instanceof ethers.JsonRpcSigner))
+        throw Error("Unsupported wallet");
+      const request = await router.commitOrder.populateTransaction(
+        tk.address,
+        commitHash,
+        { value: bucketWei },
       );
-      await vault.saveReceipt({ ...draft, commitId });
       vault.assertOpen();
-      setSaved({ id: commitId, hash: tx.hash });
+      let hash: string;
+      staged = commitHash;
+      try {
+        // Get the hash immediately. ethers.sendTransaction would poll the
+        // wallet for the transaction before handing that hash back to us.
+        hash = await signer.sendUncheckedTransaction(request);
+      } catch (e) {
+        if (walletRejected(e)) {
+          await vault.recordSubmission(draft, { declined: true });
+          staged = "";
+        }
+        throw e;
+      }
+      if (!ethers.isHexString(hash, 32)) throw Error("Missing deposit hash");
+      setDepositTx(hash);
+      await vault.recordSubmission(draft, { depositTx: hash });
+      const rpc = new ethers.JsonRpcProvider(health.rpcUrl, health.chainId, {
+        cacheTimeout: -1,
+      });
+      let commitId: string;
+      try {
+        const rec = await rpc.waitForTransaction(hash, 1, 45000);
+        commitId = checkDeposit(health.addresses.router, draft, hash, rec);
+      } finally {
+        rpc.destroy();
+      }
+      await vault.saveReceipt({ ...draft, depositTx: hash, commitId });
+      vault.assertOpen();
+      staged = "";
+      setSaved({ id: commitId, hash });
       setDepositTx("");
       setActualSpend("");
       setMin("");
@@ -541,16 +648,22 @@ export function TokenTerminal({
       await onRefresh();
       await loadBalances();
     } catch (err: any) {
-      if (broadcast)
+      if (staged) {
+        setInterrupted({
+          hash: staged,
+          spend: actualSpend,
+          minimum: minTokens,
+        });
         notify(
           l(
-            "Check the deposit transaction and order history before retrying.",
-            "请先核对押金交易和订单历史，避免重复提交。",
+            "Deposit not yet verified. Check wallet activity and History before retrying.",
+            "押金尚未核实，请先核对钱包交易和订单历史，避免重复提交。",
           ),
           "err",
         );
-      else notify(friendlyError(err, lang === "zh"), "err");
+      } else notify(friendlyError(err, lang === "zh"), "err");
     } finally {
+      depositLock.current = false;
       setBusy(false);
     }
   }
@@ -1448,7 +1561,7 @@ export function TokenTerminal({
             ? onConnect()
             : needsVault
               ? openVault()
-              : setModal(sealed ? "order" : "swap")
+              : (reviewDrafts(""), setModal(sealed ? "order" : "swap"))
         }
       >
         {busy
@@ -1971,16 +2084,38 @@ export function TokenTerminal({
                   </h2>
                   {phase === 0 ? (
                     <>
-                      {depositTx && (
+                      {busy && depositTx && (
                         <p role="status" className="notice">
-                          {busy
-                            ? l("Confirming deposit", "正在核对押金")
-                            : l(
-                                "Check transaction before retrying",
-                                "重试前请核对交易",
-                              )}{" "}
+                          {l("Confirming deposit", "正在核对押金")}{" "}
                           <Copy value={depositTx} />
                         </p>
+                      )}
+                      {!busy && drafts.length > 0 && (
+                        <div className="notice section">
+                          <b>
+                            {l(
+                              "Previous deposit not verified",
+                              "有押金尚未核实",
+                            )}
+                          </b>
+                          <p>
+                            {l(
+                              "Check your wallet and History before placing another order.",
+                              "再次认购前请核对钱包交易和资产历史。",
+                            )}
+                          </p>
+                          {drafts.map(
+                            (d) =>
+                              d.depositTx && (
+                                <KV
+                                  key={d.commitHash}
+                                  label={l("Deposit transaction", "押金交易")}
+                                >
+                                  <Copy value={d.depositTx} />
+                                </KV>
+                              ),
+                          )}
+                        </div>
                       )}
                       {pendingReceipts.length > 0 && (
                         <div className="order-saved">
@@ -2264,7 +2399,11 @@ export function TokenTerminal({
         )}
       {saved && confirmed && vault && p && (
         <Dialog
-          title={l("Deposit confirmed", "押金已确认")}
+          title={
+            saved.recovered
+              ? l("Order recovered", "已找回认购回执")
+              : l("Deposit confirmed", "押金已确认")
+          }
           close={() => setSaved(undefined)}
         >
           <div className="receipt-hero">
@@ -2428,6 +2567,21 @@ export function TokenTerminal({
           ) : (
             <>
               {summary}
+              {sealed && draftKey && (
+                <label className="notice row">
+                  <input
+                    type="checkbox"
+                    checked={reviewedDrafts === draftKey}
+                    onChange={(e) =>
+                      reviewDrafts(e.target.checked ? draftKey : "")
+                    }
+                  />
+                  {l(
+                    "I checked the previous unverified deposit and intend to place a separate order.",
+                    "我已核对上笔未确认的押金，确定要另下一单。",
+                  )}
+                </label>
+              )}
               {sealed && (
                 <p className="notice">
                   {l(
@@ -2446,7 +2600,9 @@ export function TokenTerminal({
                 disabled={
                   busy ||
                   (modal === "order"
-                    ? !sealed || !canOrder
+                    ? !sealed ||
+                      !canOrder ||
+                      (!!draftKey && draftKey !== reviewedDrafts)
                     : sealed || !quoteOutWei)
                 }
                 onClick={() => {

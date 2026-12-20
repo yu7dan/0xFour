@@ -9,6 +9,7 @@ const {
 } = require("../web/src/lib/terms.ts");
 const {
   checkDeposit,
+  recoverDeposit,
   checkRefundTerms,
   checkedRefund,
   checkedEvent,
@@ -395,4 +396,88 @@ test("a result must match the saved order, budget, minimum, recipient and a uniq
     ].map((x) => ({ ...shown, reveal: { ...reveal, ...x } })),
   ])
     assert.throws(() => checkSavedRecord(r, bad));
+});
+
+test("recover a mined replacement or a missing wallet reply only from a matching router receipt", async () => {
+  const replaced = e.id("original");
+  const receipt = {
+    status: 1,
+    from: committer,
+    to: router,
+    hash: depositHash,
+    logs: [log("SealedCommitted", hash, amount)],
+  };
+  const rpc = {
+    getTransactionReceipt: async (tx) => (tx === depositHash ? receipt : null),
+  };
+  const found = { state: "confirmed", id, hash: depositHash };
+  for (const original of [undefined, replaced])
+    assert.deepEqual(
+      await recoverDeposit(
+        router,
+        { ...savedOrder, depositTx: original },
+        rpc,
+        async () => depositHash,
+      ),
+      found,
+    );
+  assert.deepEqual(
+    await recoverDeposit(
+      router,
+      { ...savedOrder, depositTx: depositHash },
+      rpc,
+      async () => assert.fail(),
+    ),
+    found,
+  );
+  assert.deepEqual(
+    await recoverDeposit(
+      router,
+      { ...savedOrder, depositTx: replaced },
+      rpc,
+      async () => undefined,
+    ),
+    { state: "pending" },
+  );
+  receipt.from = recipient;
+  await assert.rejects(
+    recoverDeposit(router, savedOrder, rpc, async () => depositHash),
+  );
+});
+test("reverted status requires the original transaction, amount and exact deposit call", async () => {
+  const draft = { ...savedOrder, depositTx: depositHash };
+  const receipt = {
+    status: 0,
+    from: committer,
+    to: router,
+    hash: depositHash,
+    logs: [],
+  };
+  const tx = {
+    ...receipt,
+    value: amount,
+    data: new e.Interface([
+      "function commitOrder(address,bytes32)",
+    ]).encodeFunctionData("commitOrder", [token, hash]),
+  };
+  const read = (patch = {}, r = draft) =>
+    recoverDeposit(
+      router,
+      r,
+      {
+        getTransactionReceipt: async () => receipt,
+        getTransaction: async () => ({ ...tx, ...patch }),
+      },
+      async () => depositHash,
+    );
+  assert.deepEqual(await read(), { state: "reverted" });
+  for (const bad of [
+    { from: recipient },
+    { value: 0n },
+    { hash: id },
+    { to: token },
+    { data: "0x" },
+  ])
+    await assert.rejects(read(bad));
+  await assert.rejects(read({}, savedOrder));
 });

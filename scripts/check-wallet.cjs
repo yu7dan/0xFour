@@ -1,6 +1,13 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { checkedAccount, walletRejected } = require("../web/src/lib/wallet.ts");
+const {
+  checkedAccount,
+  walletRejected,
+  guardedWallet,
+  connectAccount,
+  networkNumber,
+  selectedAccount,
+} = require("../web/src/lib/wallet.ts");
 const account = "0x" + "11".repeat(20);
 function injected(chain, switchTo, selected = account) {
   const methods = [];
@@ -59,4 +66,102 @@ test("wallet refusal stops requests and nested provider error codes are recogniz
   ])
     assert(walletRejected(e));
   assert.equal(walletRejected({ code: 4902 }), false);
+});
+
+const second = "0x" + "22".repeat(20);
+test("connection checks the live selection and ignores dismissed prompts", async () => {
+  for (const value of [
+    null,
+    ["0x"],
+    [account.replaceAll("1", "0")],
+    { 0: account },
+  ])
+    assert.equal(selectedAccount(value), "");
+  for (const value of ["0", "0x0", "97", "0x20000000000000", null])
+    assert.throws(() => networkNumber(value));
+  let active = true,
+    selected = account;
+  const methods = [];
+  const p = {
+    async request({ method }) {
+      methods.push(method);
+      if (method === "eth_requestAccounts") return [account];
+      if (method === "eth_accounts") return [selected];
+      if (method === "eth_chainId") return "0x61";
+      throw Error(method);
+    },
+  };
+  assert.deepEqual(await connectAccount(p, () => active), {
+    account,
+    network: 97,
+  });
+  selected = second;
+  await assert.rejects(
+    connectAccount(p, () => active),
+    /changed/,
+  );
+  methods.length = 0;
+  const late = connectAccount(p, () => active);
+  active = false;
+  await assert.rejects(late, /changed/);
+  assert.deepEqual(methods, ["eth_requestAccounts"]);
+});
+const send = {
+  method: "eth_sendTransaction",
+  params: [{ from: account, chainId: "0x61" }],
+};
+const sign = { method: "personal_sign", params: ["0x00", account] };
+test("signers cannot silently reconnect, switch networks or authorize another account", async () => {
+  const p = injected("0x61");
+  const w = guardedWallet(p, 97, account, () => true);
+  for (const request of [
+    { method: "eth_requestAccounts" },
+    { method: "wallet_switchEthereumChain" },
+    { ...send, params: [{ from: second }] },
+    { ...send, params: [{ from: account, chainId: "0x1" }] },
+    { ...sign, params: ["0x00", second] },
+    { method: "eth_signTypedData_v4", params: [second, "{}"] },
+  ]) {
+    await assert.rejects(w.request(request), /changed/);
+  }
+  assert.deepEqual(p.methods, []);
+  for (const other of [injected("0x61", null, second), injected("0x1")]) {
+    await assert.rejects(
+      guardedWallet(other, 97, account, () => true).request(send),
+      /changed/,
+    );
+    assert(!other.methods.includes(send.method));
+  }
+});
+test("disconnect during verification blocks approval, late signatures are discarded but a sent hash survives", async () => {
+  let active = true,
+    stopAt = "eth_accounts";
+  const hash = "0x" + "ac".repeat(32),
+    methods = [];
+  const w = guardedWallet(
+    {
+      async request({ method }) {
+        methods.push(method);
+        if (method === stopAt) active = false;
+        if (method === "eth_accounts") return [account];
+        if (method === "eth_chainId") return "0x61";
+        return method === send.method ? hash : "signature";
+      },
+    },
+    97,
+    account,
+    () => active,
+  );
+  await assert.rejects(w.request(send), /changed/);
+  assert.deepEqual(methods, ["eth_accounts"]);
+  active = true;
+  stopAt = "";
+  assert.equal(await w.request(sign), "signature");
+  stopAt = sign.method;
+  await assert.rejects(w.request(sign), /changed/);
+  active = true;
+  stopAt = send.method;
+  assert.equal(await w.request(send), hash);
+  await assert.rejects(w.request(send), /changed/);
+  assert.equal(methods.filter((m) => m === send.method).length, 1);
 });
