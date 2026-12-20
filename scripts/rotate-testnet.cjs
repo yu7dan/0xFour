@@ -104,6 +104,10 @@ async function main() {
   const [, , mode, direction] = process.argv;
   check(process.argv.length === 4 && ["check", "send", "confirm"].includes(mode));
   check(["split", "rollback"].includes(direction));
+  if (mode !== "check") {
+    const { lockTestnet, statePaths } = require("../backend/src/state.ts");
+    process.once("exit", lockTestnet(statePaths(path.dirname(dir), "testnet").data));
+  }
   const rollback = direction === "rollback";
   const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
   const active = path.join(dir, "bsc-testnet.json");

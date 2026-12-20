@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -18,6 +19,24 @@ export function statePaths(root: string, profile: Profile, volume?: string) {
     proof: path.join(base, "circuits/build"),
     data: path.join(base, "backend/data", beta ? "testnet" : ""),
   };
+}
+
+// Local disk only. SQLite releases the exclusive lock on process death,
+// even after SIGKILL. Never unlink the file while the volume is in service.
+export function lockTestnet(data: string) {
+  fs.mkdirSync(data, { recursive: true, mode: 0o700 });
+  const file = path.join(data, ".instance.sqlite");
+  const existing = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (existing && (!existing.isFile() || existing.nlink !== 1))
+    throw Error("Unsafe instance lock");
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
+  } catch {
+    db.close();
+    throw Error("Cannot exclusively lock testnet data");
+  }
+  return () => db.close();
 }
 
 export function atomicWrite(file: string, data: string | Buffer) {

@@ -6,6 +6,8 @@ require("node:module").createRequire(
   require.resolve("../backend/package.json"),
 )("tsx/cjs");
 const {
+  lockTestnet,
+  statePaths,
   checkSnapshot,
   copyState,
   checkVolume,
@@ -32,6 +34,7 @@ try {
     if (!path.isAbsolute(volume)) throw Error("Path");
     checkVolume(volume, origin);
   }
+  if (op === "backup") process.once("exit", lockTestnet(statePaths(root, "testnet", volume).data));
   const result =
     op === "check"
       ? checkSnapshot(dir, origin)

@@ -147,3 +147,34 @@ test("CLI backup, check and restore select the explicit beta volume, never the l
   );
   assert.throws(() => statePaths(source, "testnet", "relative"));
 });
+
+test("testnet volume rejects another process and recovers after SIGKILL", { timeout: 10000 }, async t => {
+  const { spawn } = require("node:child_process");
+  const { once } = require("node:events");
+  const { lockTestnet } = require("../backend/src/state.ts");
+  const { data, source, dest } = sample(t);
+  const child = spawn(process.execPath, ["-e", `
+    require(${JSON.stringify(backend.resolve("tsx/cjs"))});
+    const { lockTestnet } = require(${JSON.stringify(require.resolve("../backend/src/state.ts"))});
+    process.once("exit", lockTestnet(process.argv[1]));
+    process.stdout.write("locked");
+    setInterval(() => {}, 1000);
+  `, data], { stdio: ["ignore", "pipe", "ignore"] });
+  t.after(() => child.kill("SIGKILL"));
+  const exited = once(child, "exit");
+  const ready = await Promise.race([once(child.stdout, "data"), exited]);
+  assert.equal(String(ready[0]), "locked");
+  assert.throws(() => lockTestnet(data), /exclusively/);
+  fs.writeFileSync(path.join(source, "origin.txt"), origin);
+  assert.throws(() => execFileSync(process.execPath, [require.resolve("./beta-state.cjs"), "backup", dest], {
+    env: { ZEROXFOUR_WEB_ORIGIN: origin, ZEROXFOUR_STATE_DIR: source },
+    stdio: "pipe",
+  }));
+  assert.equal(fs.existsSync(dest), false);
+  child.kill("SIGKILL");
+  await exited;
+  const release = lockTestnet(data);
+  release();
+  copyState(source, dest, origin, false);
+  assert.ok(!fs.readdirSync(dest, { recursive: true }).some(f => f.includes(".instance")));
+});

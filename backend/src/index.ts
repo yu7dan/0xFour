@@ -1,6 +1,6 @@
 import { configuration, testnetKeys, budget, imageExt } from "./runtime";
 import { snapshot } from "./history";
-import { statePaths, atomicWrite, checkVolume } from "./state";
+import { statePaths, atomicWrite, checkVolume, lockTestnet } from "./state";
 import { RelayJournal, RelayPending } from "./relayJournal";
 import { RelayQueue, QueueFull } from "./relay";
 import { assertChain, inspectDeployment, validateManifest, verifyProofFiles } from "./deployment";
@@ -21,6 +21,7 @@ const REPO_ROOT = path.resolve(ROOT, "..");
 const runtime = configuration(process.env);
 const {manifest: MANIFEST_PATH,data: DATA_DIR,proof: ZK_BUILD_DIR}=statePaths(REPO_ROOT,runtime.profile,process.env.ZEROXFOUR_STATE_DIR);
 if(runtime.testnet && process.env.ZEROXFOUR_STATE_DIR) checkVolume(process.env.ZEROXFOUR_STATE_DIR,runtime.api);
+if (runtime.testnet) process.once("exit", lockTestnet(DATA_DIR));
 const UPLOADS_DIR = path.join(DATA_DIR, "uploads");
 const META_DIR = path.join(DATA_DIR, "metadata");
 const ALLOWLIST_DIR = path.join(DATA_DIR, "allowlists");
