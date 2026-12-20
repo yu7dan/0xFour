@@ -1,4 +1,4 @@
-const publicRpc = "https://bsc-testnet-rpc.publicnode.com";
+const publicRpc = "https://bsc-testnet-dataseed.bnbchain.org";
 function assertRegistration(
   ethers,
   { chain, name, rpcUrl, fork, signer, treasury, expected, apply, source },

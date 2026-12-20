@@ -201,3 +201,97 @@ test("wallet approval to add 97 still requires a network and account recheck", a
   ]);
   await assert.rejects(addTestnet(wallet, addr(2)), /changed/);
 });
+
+test("deployment journal reserves each nonce before broadcast and fails closed on ambiguity", async (t) => {
+  const {
+    deploymentWallet,
+  } = require("../protocol/scripts/lib/deployment-wallet");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "four-journal-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const account = ethers.Wallet.createRandom();
+  const operator = account.address;
+  const env = { ZEROXFOUR_OPERATOR: operator, ZEROXFOUR_JOURNAL: dir };
+  fs.writeFileSync(
+    path.join(dir, "start.json"),
+    JSON.stringify({ startNonce: 1, operator }),
+  );
+  let nonce = 1,
+    sends = 0,
+    chain = "0x61",
+    price = "0x5f5e100";
+  const provider = {
+    _getConnection: () => ({ url: publicRpc }),
+    getTransactionCount: async () => nonce,
+    send: async (name) => (name === "eth_chainId" ? chain : price),
+    estimateGas: async () => 100000n,
+    getTransaction: async () => null,
+    broadcastTransaction: async (raw) => {
+      sends++;
+      const tx = ethers.Transaction.from(raw);
+      const record = fs.readFileSync(path.join(dir, nonce + ".json"), "utf8");
+      assert.equal(tx.from, operator);
+      assert.equal(tx.chainId, 97n);
+      assert.equal(tx.gasPrice, 100000000n);
+      assert.equal(tx.gasLimit, 120000n);
+      assert.equal(tx.hash, JSON.parse(record).hash);
+      assert.ok(!record.includes(raw));
+      if (nonce === 2) throw Error("timeout");
+      return {
+        hash: tx.hash,
+        wait: async () => ({
+          status: 1,
+          hash: tx.hash,
+          from: operator,
+          gasUsed: 92000n,
+          blockNumber: 1,
+        }),
+      };
+    },
+  };
+  const wallet = deploymentWallet(ethers, provider, account.privateKey, env);
+  const send = () =>
+    wallet.sendTransaction({ data: "0x60808060", gasPrice: 50000000n });
+  chain = "0x38";
+  await assert.rejects(send);
+  chain = "0x61";
+  price = "0xffffffff";
+  await assert.rejects(send);
+  price = "0x5f5e100";
+  await send();
+  await assert.rejects(send);
+  nonce = 2;
+  await assert.rejects(send, /Broadcast unconfirmed/);
+  await assert.rejects(send);
+  nonce = 3;
+  await assert.rejects(send, /prior nonce/);
+  assert.equal(sends, 2);
+});
+
+test("public receipt check refuses a wrong chain, failed receipt, wrong link or changed preset", async () => {
+  const { registration: r, checkRegistration } =
+    await import("../docs/verify-testnet.mjs");
+  const receipt = {
+    transactionHash: r.tx,
+    to: r.registry,
+    blockHash: r.blockHash,
+    blockNumber: ethers.toQuantity(r.block),
+    status: "0x1",
+  };
+  const word = (address) => ethers.zeroPadValue(address, 32);
+  const run = (chain, rc, link = r.registry) =>
+    checkRegistration(async (calls) => {
+      if (calls[0][0] === "eth_chainId")
+        return [chain, rc, ethers.toQuantity(r.block + 10)];
+      assert.equal(
+        calls[2][1][0].data,
+        new ethers.Interface([
+          "function getPreset(uint256)",
+        ]).encodeFunctionData("getPreset", [r.preset]),
+      );
+      return [word(link), word(r.core), "0x" + "00".repeat(768)];
+    });
+  assert.equal(await run("0x38", receipt), false);
+  assert.equal(await run("0x61", { ...receipt, status: "0x0" }), false);
+  assert.equal(await run("0x61", receipt, r.core), false);
+  assert.equal(await run("0x61", receipt), false);
+});

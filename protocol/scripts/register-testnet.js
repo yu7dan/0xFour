@@ -15,6 +15,18 @@ async function main() {
   )
     throw Error("Use the testnet runner");
   const ctx = await connectFork(hre);
+  const { ethers } = require("ethers");
+  const { deploymentWallet } = require("./lib/deployment-wallet");
+  const provider = new ethers.JsonRpcProvider(hre.network.config.url, 97, {
+    cacheTimeout: -1,
+    pollingInterval: 1200,
+  });
+  ctx.signer = deploymentWallet(
+    ethers,
+    provider,
+    process.env.DEPLOYER_PRIVATE_KEY,
+  );
+  ctx.registry = ctx.registry.connect(ctx.signer);
   const { manifest } = await registerZeroXFour(
     hre,
     ctx,

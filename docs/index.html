@@ -227,6 +227,25 @@
         display: block;
         margin-bottom: 6px;
       }
+      #testnet {
+        margin-top: 28px;
+        padding: 20px 24px;
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        background: white;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 18px;
+        flex-wrap: wrap;
+      }
+      #testnet p { font-size: 14px; margin: 6px 0 0; max-width: 70ch }
+      #testnet a { color: var(--accent); font-weight: 600; font-size: 14px }
+      #testnet .actions { flex-wrap: wrap; gap: 12px }
+      #testnet button { font-weight: 600; color: var(--accent) }
+      #testnet button:disabled { opacity: .6; cursor: progress }
+      #testnet output { font-size: 14px; display: block; color: var(--accent) }
+      #testnet output:not(:empty) { margin-top: 8px }
       .info {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -368,6 +387,18 @@
           </div>
         </aside>
       </div>
+      <section id="testnet">
+        <div>
+          <strong data-zh="BSC 测试网 · 预设 900040001">BSC Testnet · Preset 900040001</strong>
+          <p data-zh="通过公开节点核对注册回执、合约关联和当前预设。无需钱包，演练数据与测试网相互独立。">Check the receipt, contract links and current preset through a public RPC. The demo runs separately. No wallet needed.</p>
+          <output id="result" role="status"></output>
+        </div>
+        <div class="actions">
+          <a href="https://testnet.bscscan.com/tx/0xe1bbd69367042168daeffbe25d9ae11357582d01a1066ca2b820f279465cb54d" data-zh="注册回执 ↗">Receipt ↗</a>
+          <a href="https://testnet.bscscan.com/address/0x385C033E75f8000461b00C7472F56A8c6ef100d9" data-zh="路由合约 ↗">Router ↗</a>
+          <button id="inspect" class="secondary" data-zh="核对链上记录">Check onchain</button>
+        </div>
+      </section>
       <section class="info">
         <article>
           <h2 data-zh="哪些信息是公开的？">What stays public?</h2>
@@ -554,6 +585,30 @@
         render();
       };
       render();
+    </script>
+    <script type="module">
+      const button = document.getElementById("inspect");
+      const result = document.getElementById("result");
+      let message = ["", ""];
+      const update = () => result.textContent = message[document.documentElement.lang === "zh-CN" ? 1 : 0];
+      document.getElementById("lang").addEventListener("click", update);
+      button.onclick = async () => {
+        button.disabled = true;
+        message = ["Checking BSC Testnet…", "正在读取 BSC 测试网…"];
+        update();
+        try {
+          const { checkRegistration } = await import("./verify-testnet.mjs");
+          const block = await checkRegistration();
+          message = block
+            ? ["Receipt and configuration match at block " + block, "回执和配置一致 · 核对区块 " + block]
+            : ["Records differ. Check the explorer.", "记录不一致，请查看区块浏览器。"];
+        } catch {
+          message = ["Could not verify. Retry or open the receipt.", "暂时无法核对，请重试或查看注册回执。"];
+        } finally {
+          update();
+          button.disabled = false;
+        }
+      };
     </script>
   </body>
 </html>

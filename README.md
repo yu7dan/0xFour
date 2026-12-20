@@ -4,6 +4,8 @@ A sealed-order token launchpad built on [Four.meme OpenFour](https://github.com/
 
 **Local demo by default.** The app uses an isolated Hardhat fork of BSC testnet. Use the local test wallet. Never deposit real funds or import a personal key. The contracts have not been independently audited.
 
+**[Check the BSC testnet deployment](https://yu7dan.github.io/0xFour/#testnet).** OpenFour preset `900040001` was [registered at block 149617840](https://testnet.bscscan.com/tx/0xe1bbd69367042168daeffbe25d9ae11357582d01a1066ca2b820f279465cb54d). The public checker reads the registration receipt and compares the router, core, registry and current preset configuration. The signing service remains private.
+
 [Try a launch without a wallet](https://yu7dan.github.io/0xFour/markets/#launch). Create a project, seal an order, inspect the public view, then reveal or claim a late refund. Buy and sell on the curve, graduate the token and try a pool swap. Compare the quoted and final price, then inspect the updated reserves. This browser simulation uses a practice balance and manual time controls. Reload to start again.
 
 [Open the interactive markets](https://yu7dan.github.io/0xFour/markets/). Compare the buyer and public views of an ORBT order, explore the SHDW chart and follow the OBSD migration to its pool and reveal proof. These are read-only local fork snapshots. Prices and deadlines are frozen at capture.
@@ -45,7 +47,7 @@ After installing dependencies, run `node --test scripts/check-launch.cjs scripts
 
 ## Testnet readiness
 
-Run `node scripts/check-testnet.cjs` for offline guard checks and `node scripts/testnet.cjs --check` for read-only BSC testnet preflight. The repository ships no live deployment. The separate beta runner needs dedicated test accounts, a verified deployment, matching proof assets and a restricted HTTPS host. See the [testnet runbook](docs/TESTNET.md).
+Run `node scripts/check-testnet.cjs` for offline guard checks and `node scripts/testnet.cjs --check` for read-only BSC testnet preflight. The repository includes a public receipt checker. Private runtime state and signing credentials stay outside Git. Use a clean checkout for rebuilding demo circuits. The separate beta runner needs dedicated test accounts, a verified deployment, matching proof assets and a restricted HTTPS host. See the [testnet runbook](docs/TESTNET.md).
 
 ## Open the browser vault
 

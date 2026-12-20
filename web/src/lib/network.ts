@@ -21,6 +21,7 @@ export function verifyMarket(
     health.network !== "bsc-testnet" ||
     ![
       "https://bsc-testnet-rpc.publicnode.com",
+      "https://bsc-testnet-dataseed.bnbchain.org",
       "https://bsc-testnet.publicnode.com",
     ].includes(health.rpcUrl) ||
     !core ||

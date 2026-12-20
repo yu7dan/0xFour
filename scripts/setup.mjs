@@ -5,6 +5,18 @@ import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 const root = fileURLToPath(new URL("../", import.meta.url));
+// Rebuilding the demo circuit changes the keys paired with the deployed verifier.
+const deploymentDir = path.join(root, "deployments");
+if (
+  !process.argv.includes("--sync") &&
+  ["testnet.pending", "testnet-transactions", "bsc-testnet.json"].some((name) =>
+    fs.existsSync(path.join(deploymentDir, name)),
+  )
+)
+  throw Error(
+    "Preserving BSC testnet proving files. Build demo circuits in a clean checkout.",
+  );
+
 const pin = "079a45e9c3358c9f357c84f336c7d915c9f0e9fc";
 const upstream = path.join(root, "openfour-docs");
 const dev = path.join(upstream, "developer");

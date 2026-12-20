@@ -13,6 +13,17 @@ const SOL_OUT = path.resolve(
   "../openfour-docs/developer/startup/contracts/verifiers/EligibilityGroth16Verifier.sol",
 );
 
+// Rebuilding the demo circuit changes the keys paired with the deployed verifier.
+const deploymentDir = path.join(path.resolve(ROOT, ".."), "deployments");
+if (
+  ["testnet.pending", "testnet-transactions", "bsc-testnet.json"].some((name) =>
+    fs.existsSync(path.join(deploymentDir, name)),
+  )
+)
+  throw Error(
+    "Preserving BSC testnet proving files. Build demo circuits in a clean checkout.",
+  );
+
 fs.mkdirSync(BUILD, { recursive: true });
 fs.mkdirSync(path.dirname(SOL_OUT), { recursive: true });
 

@@ -12,6 +12,7 @@ backend("tsx/cjs");
 const { ethers } = backend("ethers");
 const {
   inspectDeployment,
+  validateManifest,
   assertChain,
   ConfigError,
   proofFiles,
@@ -78,10 +79,19 @@ function prepare() {
   const file = path.join(proxy, "fork-from-chain.js");
   const src = fs.readFileSync(file, "utf8");
   const target = "const network = await provider.getNetwork();";
-  check(src.split(target).length === 2, "Unexpected toolkit version");
+  for (const expected of [
+    target,
+    "new ethers.Wallet(pk, provider);",
+    "new ethers.JsonRpcProvider(rpc);",
+  ])
+    check(src.split(expected).length === 2, "Unexpected toolkit version");
   fs.writeFileSync(
     file,
     src
+      .replace(
+        "new ethers.Wallet(pk, provider);",
+        'require("../startup/scripts/lib/deployment-wallet").deploymentWallet(ethers, provider, pk);',
+      )
       .replace(
         target,
         target +
@@ -89,7 +99,7 @@ function prepare() {
       )
       .replace(
         "new ethers.JsonRpcProvider(rpc);",
-        "new ethers.JsonRpcProvider(rpc, 97, { cacheTimeout: -1 });",
+        "new ethers.JsonRpcProvider(rpc, 97, { cacheTimeout: -1, pollingInterval: 1200 });",
       ),
   );
   return { stage, dev, startup, proxy, data };
@@ -100,7 +110,10 @@ async function run(provider, apply) {
   if (fs.existsSync(manifest)) {
     const m = read(manifest);
     verifyProofFiles(proofDir, m.proof);
-    check(m.rpcUrl === publicRpc, "Unexpected existing RPC");
+    check(
+      m.rpcUrl === provider._getConnection().url,
+      "Unexpected existing RPC",
+    );
     console.log(
       "Reusing verified deployment",
       await inspectDeployment(m, "testnet", provider),
@@ -127,7 +140,7 @@ async function run(provider, apply) {
         cwd,
         env: { ...env, ...extra },
         stdio: test ? "inherit" : "pipe",
-        timeout: 600000,
+        timeout: extra.DRY_RUN === "0" ? 1800000 : 600000,
         maxBuffer: 8000000,
       });
     } catch {
@@ -170,17 +183,34 @@ async function run(provider, apply) {
   const wallet = new ethers.Wallet(key);
   check(wallet.address === ethers.getAddress(operator), "Operator mismatch");
   check(
-    (await provider.getBalance(wallet.address)) > 0n,
-    "Test operator has no tBNB",
+    (await provider.getBalance(wallet.address)) >= ethers.parseEther("0.01"),
+    "Reserve at least 0.01 tBNB for testnet deployment",
   );
   await assertChain(provider, 97);
   fs.mkdirSync(outputs, { recursive: true });
+  const startNonce = await provider.getTransactionCount(operator, "pending");
+  check(
+    startNonce === (await provider.getTransactionCount(operator)),
+    "Pending operator transaction",
+  );
+  const journal = path.join(outputs, "testnet-transactions");
+  fs.mkdirSync(journal, { mode: 0o700 });
+  fs.writeFileSync(
+    path.join(journal, "start.json"),
+    JSON.stringify({ startNonce, operator }),
+    { flag: "wx", mode: 0o600 },
+  );
   fs.writeFileSync(pending, JSON.stringify({ stage, operator, chainId: 97 }), {
     flag: "wx",
     mode: 0o600,
   });
   // After this point errors leave a journal. Never blindly repeat a broadcast.
-  const signer = { DEPLOYER_PRIVATE_KEY: key, DRY_RUN: "0" };
+  const signer = {
+    DEPLOYER_PRIVATE_KEY: key,
+    DRY_RUN: "0",
+    ZEROXFOUR_OPERATOR: operator,
+    ZEROXFOUR_JOURNAL: journal,
+  };
   node(proxy, ["fork-from-chain.js"], signer);
   fs.copyFileSync(
     path.join(proxy, "out/fork-deployment.json"),
@@ -231,7 +261,10 @@ async function main() {
     process.argv.length <= 3 && ["--check", "--apply"].includes(arg),
     "Usage: node scripts/testnet.cjs [--check|--apply]",
   );
-  const provider = new ethers.JsonRpcProvider(publicRpc, 97, {
+  const existing = fs.existsSync(manifest) ? read(manifest) : null;
+  if (existing) validateManifest(existing, "testnet");
+  const url = existing ? existing.rpcUrl : publicRpc;
+  const provider = new ethers.JsonRpcProvider(url, 97, {
     cacheTimeout: -1,
   });
   try {

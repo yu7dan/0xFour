@@ -116,6 +116,7 @@ test("1. Happy path on chainId 97 passes with ready relayer and exact summary", 
     healthUrl: DEFAULT_HEALTH_URL,
     minBalanceWei: 250_000_000_000_000_000n, // exact boundary == balance
     nowSec: NOW_SEC,
+    fetchMarket: async () => ({ tokens: [], blockTimestamp: NOW_SEC }),
     fetchHealth: async (u) => {
       assert.equal(u, "http://127.0.0.1:4100/api/health");
       return health;
@@ -506,4 +507,28 @@ test("RPC time, network and restored deployment paths are checked", async () => 
     parseArgs([], { ZEROXFOUR_STATE_DIR: "/srv/demo" }).manifestPath,
     "/srv/demo/deployments/bsc-testnet.json",
   );
+});
+
+test("a healthy relay cannot hide a failed or stale event index", async () => {
+  const f = makeFixture();
+  for (const result of [
+    null,
+    { error: "503" },
+    { tokens: [], blockTimestamp: NOW_SEC - 900 },
+  ]) {
+    await expectFail(
+      () =>
+        runMonitor({
+          ...f,
+          minBalanceWei: 1n,
+          nowSec: NOW_SEC,
+          fetchHealth: async () => f.health,
+          fetchMarket: async () => {
+            if (!result) throw Error("offline");
+            return result;
+          },
+        }),
+      "market",
+    );
+  }
 });

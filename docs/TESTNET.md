@@ -1,6 +1,8 @@
 # 0xFour 测试网部署与验收
 
-当前公开仓库提供本地演示与 BSC 测试网部署工具。仓库本身不包含在线实例、部署清单或任何账户。公测服务面向受邀测试人员，使用无实际价值的测试资产。禁止导入个人主钱包或在主网运行。
+0xFour 已在 BSC 测试网 97 的区块 149617840 [注册预设 900040001](https://testnet.bscscan.com/tx/0xe1bbd69367042168daeffbe25d9ae11357582d01a1066ca2b820f279465cb54d)。[公开核验页](https://yu7dan.github.io/0xFour/#testnet) 通过 BNB Chain 公共节点核对交易状态、区块哈希、[Router](https://testnet.bscscan.com/address/0x385C033E75f8000461b00C7472F56A8c6ef100d9) 到 [Core](https://testnet.bscscan.com/address/0xc3F3328a49302F7fa9A5494f641fde2B9EB89265) 再到 [Registry](https://testnet.bscscan.com/address/0xD2818588952E2D6E2e51d46c8F1959c09be603bb) 的关联，以及同一区块上 getPreset 返回的完整 ABI 编码的 SHA-256。核验依赖节点和网页中的预期值，无法证明合约安全或实现代码未被升级。
+
+公开网页提供只读核验和独立的模拟演练。签名和中继服务尚未向公众开放。公测服务面向受邀测试人员，使用无实际价值的测试资产。禁止导入个人主钱包或在主网运行。
 
 ## 本地复现
 
@@ -25,7 +27,7 @@ node scripts/testnet.cjs --check
 
 第一条使用离线样例检查配置、账户隔离、证明文件、钱包和区块浏览器链接。第二条连接公共 BSC 测试网 RPC，确认链编号 97，在独立目录中读取锁定版本的 OpenFour 源合约信息，重新编译并运行本地合约测试。已有部署时改为核对链上配置和证明材料。省略参数等同于只读检查。该检查不代表已经完成公测部署。
 
-## 需要单独授权的部署操作
+## 新建独立测试网部署
 
 只有部署负责人准备好测试网专用账户、测试币和上线环境后才执行。通过本机进程的秘密管理工具注入 `ZEROXFOUR_OPERATOR`（公开地址）及 `ZEROXFOUR_TESTNET_DEPLOYER_KEY`（对应测试专用密钥）。不要把密钥写进命令行参数、代码、聊天或浏览器配置。使用全新的独立账户，禁止使用公开的 Hardhat 开发密钥。以下命令会发出多笔链上交易并消耗 tBNB。
 
@@ -39,6 +41,8 @@ node scripts/testnet.cjs --apply
 
 部署脚本在临时目录生成开发者专属代理合约，校验链、所有权、合约连接、预设和模块占用情况，再注册四个模块和预设。测试网只进行部署和注册，不创建演示代币或快进时钟。完成后检查预设、模块、价格参数约束、收款地址、押金档位和验证器代码。通过检查的候选清单才会成为 `deployments/bsc-testnet.json`。已存在正式清单时只核对它。
 
+新部署使用 [BNB Chain 官方节点](https://docs.bnbchain.org/bnb-smart-chain/developers/json_rpc/json-rpc-endpoint/) `https://bsc-testnet-dataseed.bnbchain.org` 和实时 gas 报价。部署前保留至少 0.01 tBNB，单笔报价上限为 0.15 gwei，估算用量加 20% 后不超过 800 万 gas，最多连续提交 80 笔。每笔签名后先在 `deployments/testnet-transactions` 写入交易哈希、序号和费用上限，取得两次确认后写入对应的 `.confirmed` 文件。不要删除日志。链上事件查询单独使用支持 eth_getLogs 的 PublicNode，行情的区块和合约读取也在同一节点完成。
+
 首次发交易前会独占创建 `deployments/testnet.pending`，中断后默认拒绝重发。保留这个文件、其中指向的临时目录、`testnet-fork.json` 和候选清单。按部署账户在区块浏览器里的交易逐笔核对。部分成功时需要人工恢复，不能通过清空目录或者换台机器直接重试。不要从两台主机并行部署。清单与证明材料需要在独立的持久卷备份，不要提交到 Git。
 
 ## 核对部署清单
@@ -47,7 +51,7 @@ node scripts/testnet.cjs --apply
 | --- | --- |
 | network | bsc-testnet |
 | chainId | 数字 97 |
-| rpcUrl | `https://bsc-testnet.publicnode.com` 或 `https://bsc-testnet-rpc.publicnode.com` |
+| rpcUrl | 新部署使用 `https://bsc-testnet-dataseed.bnbchain.org`。兼容旧部署的两个 PublicNode 地址 |
 | deployBlock | 开始索引该部署的正整数区块号，必须覆盖首个项目 |
 | presetId | 字符串 `900040001` |
 | signerAddress | 当前开发者部署中 Registry 所有者和 Core 签名人的共同公开地址 |
@@ -63,7 +67,7 @@ node scripts/check-deployment.cjs testnet
 
 ## 在受限环境启动
 
-使用与本地演示不同的目录和域名，持久保存 `backend/data/testnet` 下的图片、元数据和白名单，并恢复同一批次的部署清单、WASM 与 zkey。再次运行安装脚本会生成新的演示证明材料，必须使用与部署匹配的那一份。验证器与文件的一致性检查不能替代可信设置或独立审计。
+使用与本地演示不同的目录和域名，持久保存 `backend/data/testnet` 下的图片、元数据和白名单，并恢复同一批次的部署清单、WASM 与 zkey。项目检测到部署记录后会拒绝重新生成演示证明材料，以保护已部署版本。请在新目录运行首次安装，再接入与部署匹配的卷。验证器与文件的一致性检查不能替代可信设置或独立审计。
 
 | 仅供启动进程使用的设置 | 用途 |
 | --- | --- |

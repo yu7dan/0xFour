@@ -186,7 +186,7 @@ function parseArgs(argv, env = {}) {
 
 // Direct node:http / node:https GET so localhost 127.0.0.1:4100 bypasses proxy env vars
 // and works cleanly behind an access-controlled reverse proxy on the host machine.
-function fetchHealthJson(urlString, timeoutMs) {
+function fetchHealthJson(urlString, timeoutMs, market = false) {
   const url = validateHealthUrl(urlString);
   const transport = url.protocol === "https:" ? https : http;
   return new Promise((resolve, reject) => {
@@ -195,7 +195,7 @@ function fetchHealthJson(urlString, timeoutMs) {
         protocol: url.protocol,
         hostname: url.hostname,
         port: url.port || (url.protocol === "https:" ? 443 : 80),
-        path: url.pathname,
+        path: market ? "/api/tokens" : url.pathname,
         method: "GET",
         headers: { Accept: "application/json" },
         timeout: timeoutMs,
@@ -208,7 +208,7 @@ function fetchHealthJson(urlString, timeoutMs) {
         );
         const chunks = [];
         let bytes = 0;
-        const maxBytes = 256 * 1024;
+        const maxBytes = market ? 4 * 1024 * 1024 : 256 * 1024;
         res.on("data", (chunk) => {
           bytes += chunk.length;
           if (bytes > maxBytes) {
@@ -555,8 +555,24 @@ async function runMonitor(options) {
       );
     }
 
+    // A responsive signer does not imply that market history is available.
+    let market;
+    try {
+      market = options.fetchMarket
+        ? await options.fetchMarket()
+        : await fetchHealthJson(options.healthUrl, timeoutMs, true);
+    } catch {
+      throw new MonitorError("market", "Market list request failed");
+    }
+    if (
+      !Array.isArray(market?.tokens) ||
+      !Number.isSafeInteger(market.blockTimestamp) ||
+      Math.abs(market.blockTimestamp - latestBlock.timestamp) > maxBlockAgeSec
+    )
+      throw new MonitorError("market", "Invalid or stale market list");
     return {
       ok: true,
+      marketSize: market.tokens.length,
       chainId: EXPECTED_CHAIN_ID,
       presetId: String(manifest.presetId),
       relayStatus,

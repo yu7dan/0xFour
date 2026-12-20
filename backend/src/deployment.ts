@@ -43,6 +43,7 @@ export function validateManifest(m: any, profile: Profile) {
     : [
         "https://bsc-testnet.publicnode.com",
         "https://bsc-testnet-rpc.publicnode.com",
+      "https://bsc-testnet-dataseed.bnbchain.org",
       ];
   requireCheck(urls.includes(m.rpcUrl), "Unexpected RPC endpoint");
   requireCheck(

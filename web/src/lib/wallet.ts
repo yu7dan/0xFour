@@ -58,7 +58,7 @@ export async function addTestnet(
         chainId: "0x61",
         chainName: "BSC Testnet",
         nativeCurrency: { name: "Test BNB", symbol: "tBNB", decimals: 18 },
-        rpcUrls: ["https://data-seed-prebsc-1-s1.bnbchain.org:8545"],
+        rpcUrls: ["https://bsc-testnet-dataseed.bnbchain.org"],
         blockExplorerUrls: ["https://testnet.bscscan.com/"],
       },
     ],

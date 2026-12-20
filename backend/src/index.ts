@@ -34,8 +34,15 @@ const {port: PORT, api: PUBLIC_BASE, chainId} = runtime;
 const deployment = JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8"));
 deployment.addresses = validateManifest(deployment, runtime.profile);
 const rpc = new ethers.JsonRpcProvider(deployment.rpcUrl, chainId, { cacheTimeout: -1 });
+// The transaction endpoint can accept broadcasts but omit eth_getLogs.
+// Pin the entire market snapshot (logs, contract reads, block hashes) to one
+// history-capable node. Never give that provider a signing account.
+const marketRpc = runtime.testnet
+  ? new ethers.JsonRpcProvider("https://bsc-testnet-rpc.publicnode.com", chainId, { cacheTimeout: -1 })
+  : rpc;
 const proof = runtime.testnet ? verifyProofFiles(ZK_BUILD_DIR,deployment.proof) : null;
 await inspectDeployment(deployment, runtime.profile, rpc);
+if (marketRpc !== rpc) await inspectDeployment(deployment, runtime.profile, marketRpc);
 function signerKey(env: string, index: number) {
   if (process.env[env]) return process.env[env]!;
   const toolkit = createRequire(path.join(REPO_ROOT,"openfour-docs/developer/package.json"));
@@ -963,7 +970,7 @@ async function hydrateToken(
 app.get("/api/tokens", async (c) => {
   try {
     const m = deployment;
-    const provider = rpc;
+    const provider = marketRpc;
     const latest = await provider.getBlock("latest");
     if (!latest?.hash) throw Error("Missing latest block");
     const chain = snapshot(provider, latest);
@@ -996,7 +1003,7 @@ app.get("/api/tokens", async (c) => {
 app.get("/api/tokens/:address", async (c) => {
   try {
     const m = deployment;
-    const provider = rpc;
+    const provider = marketRpc;
     if (!ethers.isAddress(c.req.param("address"))) return c.json({ error: "Invalid token address" }, 400);
     const tokenAddr = ethers.getAddress(c.req.param("address"));
     const latest = await provider.getBlock("latest");

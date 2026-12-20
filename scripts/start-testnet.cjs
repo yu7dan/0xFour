@@ -5,7 +5,32 @@ const path = require("node:path");
 const { execFileSync, spawn } = require("node:child_process");
 const root = path.resolve(__dirname, "..");
 const backend = path.join(root, "backend");
-const web = path.join(root, "web");
+const source = path.join(root, "web");
+function stageWeb() {
+  // Keep a running demo's build, .env files and local wallet settings out of beta.
+  const web = fs.mkdtempSync(
+    path.join(require("node:os").tmpdir(), "four-beta-web-"),
+  );
+  process.on("exit", () => fs.rmSync(web, { recursive: true, force: true }));
+  for (const name of [
+    "src",
+    "public",
+    "preview",
+    "package.json",
+    "package-lock.json",
+    "next.config.ts",
+    "tsconfig.json",
+  ])
+    fs.cpSync(path.join(source, name), path.join(web, name), {
+      recursive: true,
+    });
+  fs.symlinkSync(
+    path.join(source, "node_modules"),
+    path.join(web, "node_modules"),
+    "dir",
+  );
+  return web;
+}
 require("node:module").createRequire(path.join(backend, "package.json"))(
   "tsx/cjs",
 );
@@ -62,6 +87,7 @@ async function main() {
     NEXT_PUBLIC_ZEROXFOUR_CORE: m.addresses.core,
     NEXT_PUBLIC_ZEROXFOUR_ROUTER: m.addresses.router,
   };
+  const web = stageWeb();
   const next = path.join(web, "node_modules/next/dist/bin/next");
   execFileSync(process.execPath, [next, "build"], {
     cwd: web,
