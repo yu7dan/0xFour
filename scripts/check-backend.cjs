@@ -224,3 +224,108 @@ test("only a split testnet deployment can pin a separate owner", () => {
     { deployer: live.signerAddress },
   ]) assert.throws(() => validateManifest({ ...live, ...patch }, "testnet"));
 });
+
+function rotationFixture() {
+  const { plan } = require("./rotate-testnet.cjs");
+  const original = { ...fixture(), chainId: 97, rpcUrl: "https://bsc-testnet.publicnode.com" };
+  const online = "0x" + "1".repeat(40);
+  const change = plan(original, online, false);
+  const hash = "0x" + "2".repeat(64);
+  const blockHash = "0x" + "3".repeat(64);
+  const record = { hash, nonce: 4 };
+  const receipt = { hash, blockHash, blockNumber: 100, status: 1 };
+  const sent = { ...receipt, ...change.tx, nonce: 4, chainId: 97n, value: 0n };
+  const node = {
+    getTransactionCount: () => 4,
+    getBalance: () => 100000000000000n,
+    estimateGas: () => 45000n,
+    call: () => "0x",
+    getBlock: () => ({ hash: blockHash, timestamp: Math.floor(Date.now()/1000) }),
+    getTransactionReceipt: () => receipt,
+    getTransaction: () => sent,
+  };
+  return { original, online, change, record, receipt, sent, node };
+}
+
+test("rotation preserves deployment and rollback restores original signer", () => {
+  const { plan } = require("./rotate-testnet.cjs");
+  const { original, online, change } = rotationFixture();
+  const back = plan(original, online, true);
+  assert.equal(original.ownerAddress, undefined);
+  assert.deepEqual(change.after, back.before);
+  assert.deepEqual(back.after, original);
+  assert.deepEqual(change.undo, back.tx);
+  assert.equal(change.tx.from, back.tx.from);
+  assert.throws(() => plan(original, original.signerAddress, false));
+});
+
+test("rotation requires two fresh matching nodes and a rollback reserve", async () => {
+  const { preflight } = require("./rotate-testnet.cjs");
+  const { change, node } = rotationFixture();
+  const inspect = m => {
+    assert.equal(m, change.before);
+    return { blockNumber: 112 };
+  };
+  const request = await preflight([node, node], change, inspect);
+  assert.equal(request.chainId, 97);
+  assert.equal(request.nonce, 4);
+  for (const patch of [
+    { getTransactionCount: (_, tag) => tag === "pending" ? 5 : 4 },
+    { getTransactionCount: () => 5 },
+    { getBlock: () => ({ hash: "other", timestamp: Date.now()/1000 }) },
+    { getBalance: () => 0n },
+    { estimateGas: () => 100001n },
+    { call: () => "0x01" },
+  ]) await assert.rejects(preflight([node, { ...node, ...patch }], change, inspect));
+  await assert.rejects(preflight([node], change, inspect));
+});
+
+test("rotation recovery requires canonical matching calldata, nonce and depth", async () => {
+  const { reconcile } = require("./rotate-testnet.cjs");
+  const { change, node, sent, record, receipt } = rotationFixture();
+  const inspect = m => {
+    assert.equal(m, change.after);
+    return { blockNumber: 112 };
+  };
+  assert.equal(await reconcile([node, node], change, record, inspect), change.after);
+  for (const patch of [
+    { getTransactionReceipt: () => null },
+    { getTransactionReceipt: () => ({ ...receipt, status: 0 }) },
+    { getTransaction: () => ({ ...sent, data: change.undo.data }) },
+    { getTransaction: () => ({ ...sent, nonce: 5 }) },
+    { getTransaction: () => ({ ...sent, chainId: 56n }) },
+    { getBlock: () => ({ hash: "reorg" }) },
+  ]) await assert.rejects(reconcile([node, { ...node, ...patch }], change, record, inspect));
+  await assert.rejects(reconcile([node, node], change, record, () => ({ blockNumber: 111 })));
+});
+
+test("lost broadcast response cannot trigger a second submission or overwrite edits", async (t) => {
+  const { submitOnce, activate } = require("./rotate-testnet.cjs");
+  const { ethers } = fromBackend("ethers");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "rotation-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "active.json");
+  const journal = path.join(dir, "journal.json");
+  const { change } = rotationFixture();
+  const raw = await ethers.Wallet.createRandom().signTransaction({
+    chainId: 97, nonce: 7, to: change.tx.to, data: change.tx.data,
+  });
+  let sends = 0;
+  const rpc = { send() {
+    sends++;
+    assert.deepEqual(JSON.parse(fs.readFileSync(journal)), { hash: ethers.keccak256(raw), nonce: 7 });
+    throw Error("lost response");
+  }};
+  await assert.rejects(submitOnce(rpc, journal, raw), /lost response/);
+  await assert.rejects(submitOnce(rpc, journal, raw), /EEXIST/);
+  assert.equal(sends, 1);
+  fs.writeFileSync(file, "{}");
+  assert.throws(() => activate(file, change));
+  assert.equal(fs.readFileSync(file, "utf8"), "{}");
+  fs.writeFileSync(file, JSON.stringify(change.before));
+  activate(file, change);
+  activate(file, change);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), change.after);
+});

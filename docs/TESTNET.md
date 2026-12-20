@@ -164,3 +164,12 @@ node scripts/check-deployment.cjs testnet
 ```
 
 随后单独给启动器注入两把测试专用密钥，运行上文的 start-testnet.cjs。网页进程只收到公开字段，内存中只保留核对过的资源，重启时重新核验。只设置发布目录或只设置摘要时会拒绝启动。两者都未设置时，完整仓库仍可使用原有的临时 Next.js 构建模式。回滚前先停旧实例，保持持久卷、域名和链上部署不变，切换到已验证的兼容版本和对应的独立摘要后再启动。
+
+### BSC 97 首次换签与回退
+
+仅在管理端项目目录运行 `node scripts/rotate-testnet.cjs <check|send|confirm> <split|rollback>`。先停止旧签名服务，核对本地待处理记录，保留原部署和可恢复的独立签名凭据。所有步骤均从本机环境读取相同的 ZEROXFOUR_ONLINE_ADDRESS。不要将凭据写进命令行、日志或托管包。
+
+1. `check split` 从官方节点和 PublicNode 检查部署、区块、余额、nonce 与模拟调用。反向调用在当前状态下只检查管理员权限。真实回退另需换签后重新预检。
+2. `send split` 重新预检并核对本机 ZEROXFOUR_TESTNET_OWNER_KEY、ZEROXFOUR_TESTNET_SIGNER_KEY 和 ZEROXFOUR_TESTNET_RELAYER_KEY。保留原始清单，独占创建交易日志后只发送一次。只在这一进程注入所需凭据。任何超时先查日志，禁止删除记录重发。
+3. 等待交易后至少 12 个新区块，运行 `confirm split`。两节点回执、交易内容、区块及当前权限一致后才原子切换活动清单。可重复确认。使用新清单重新备份、恢复到新卷，核验后再启动服务。管理凭据不得进入服务。
+4. 回退前停止签名服务，依次执行 `check rollback`、`send rollback`（只需管理凭据及在线地址）、`confirm rollback`。回退后管理员恢复签名角色，只允许本地演练。脚本只支持一次分离与一次回退，保留两份交易日志和原清单供复核。
