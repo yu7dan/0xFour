@@ -33,6 +33,8 @@ interface Props {
   loading: boolean;
   offline: boolean;
   retry: () => void;
+  reset: () => void;
+  create?: () => void;
 }
 export function Market({
   readOnly = false,
@@ -52,6 +54,8 @@ export function Market({
   loading,
   offline,
   retry,
+  reset,
+  create,
 }: Props) {
   const l = (en: string, cn: string) => (zh ? cn : en);
   const sealed = filter === 1,
@@ -193,11 +197,10 @@ export function Market({
         </div>
       </div>
       {offline && (
-        <div className="notice">
-          {l(
-            "Market feed unavailable. Check the API and chain connection.",
-            "行情服务不可用，请检查 API 和链连接。",
-          )}{" "}
+        <div className="notice" role="status">
+          {tokens.length
+            ? l("Market updates paused. Showing the last known prices.", "行情更新中断，当前显示上次获取的价格。")
+            : l("Could not load markets. Check your connection.", "无法加载行情，请检查网络连接。")}{" "}
           <button onClick={retry}>{l("Retry", "重试")}</button>
         </div>
       )}
@@ -331,11 +334,31 @@ export function Market({
             })}
           </tbody>
         </table>
-        {!list.length && (
-          <div className="empty">
-            {loading
-              ? l("Loading markets…", "正在加载市场…")
-              : l("No matching launches", "暂无匹配的项目")}
+        {!list.length && !offline && (
+          <div className="empty" role="status">
+            {loading ? (
+              l("Loading markets…", "正在加载市场…")
+            ) : !tokens.length ? (
+              <>
+                <p>{l("No projects have launched yet.", "当前还没有发行项目。")}</p>
+                {!readOnly && create && (
+                  <button className="gray" onClick={create}>
+                    {l("Create a project", "创建项目")}
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <p>
+                  {watch && !stars.length
+                    ? l("Star a project to add it to your watchlist.", "点击项目旁的星标即可加入自选。")
+                    : l("No matching launches", "暂无匹配的项目")}
+                </p>
+                <button className="gray" onClick={reset}>
+                  {l("Show all projects", "查看全部项目")}
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>

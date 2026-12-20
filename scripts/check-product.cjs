@@ -687,3 +687,28 @@ test("last curve fill keeps its original venue and unused budget when liquidity 
   assert.equal(fill.received, 300n);
   assert.throws(() => verifyTrade(tradeInfo, trade, context, receipt));
 });
+
+test("stalled market reads time out, release paired requests and allow recovery", async () => {
+  const { marketReader } = require("../web/src/lib/marketRead.ts");
+  const reader = marketReader(15);
+  const first = reader.begin();
+  assert.equal(reader.busy(), true);
+  const replacement = reader.begin();
+  assert.equal(first.signal.aborted, true);
+  first.finish();
+  assert.equal(first.current(), false);
+  assert.equal(replacement.current(), true);
+  await new Promise(resolve => replacement.signal.addEventListener("abort", resolve, { once: true }));
+  assert.equal(replacement.current(), true); // timeout is reportable
+  replacement.finish();
+  assert.equal(reader.busy(), false);
+  const recovered = reader.begin();
+  assert.equal(recovered.signal.aborted, false);
+  recovered.finish();
+  assert.equal(recovered.signal.aborted, true);
+  const abandoned = reader.begin();
+  reader.cancel();
+  assert.equal(abandoned.current(), false);
+  assert.equal(abandoned.signal.aborted, true);
+  abandoned.finish();
+});

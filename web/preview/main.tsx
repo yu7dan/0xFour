@@ -524,6 +524,12 @@ function Explorer({
                 toggle={() => watchOnly(!watch)}
                 loading={false}
                 offline={false}
+                reset={() => {
+                  search("");
+                  watchOnly(false);
+                  setFilter(0);
+                  setSort("new");
+                }}
                 retry={() => location.reload()}
               />
             )}

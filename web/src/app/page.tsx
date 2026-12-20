@@ -14,6 +14,7 @@ import {
   shortAddr,
 } from "@/lib/api";
 import { DeviceLock, useDeviceLock } from "@/components/DeviceLock";
+import { marketReader } from "@/lib/marketRead";
 import { verifyMarket } from "@/lib/network";
 import { useWallet } from "@/lib/useWallet";
 import { Market } from "@/components/Market";
@@ -78,7 +79,7 @@ export default function ZeroXFourApp() {
   const [detailError, setDetailError] = useState(false);
   const [marketFilter, setMarketFilter] = useState(0);
   const [marketSort, setMarketSort] = useState("new");
-  const requestId = React.useRef(0);
+  const [detailReads] = useState(() => marketReader());
   const [detail, setDetail] = useState<TokenDetailResponse | null>(null);
 
   const {
@@ -174,13 +175,13 @@ export default function ZeroXFourApp() {
     return () => clearInterval(id);
   }, [wallOffset]);
   const clock = React.useRef<ReturnType<typeof clockProjection> | null>(null);
-  const chainRead = React.useRef(0);
+  const [marketReads] = useState(() => marketReader());
   const refreshChain = useCallback(async () => {
-    const read = ++chainRead.current;
+    const read = marketReads.begin();
     try {
       const [h, r] = await Promise.all([
-        apiGet<HealthInfo>("/api/health"),
-        apiGet<{ tokens: TokenItem[]; blockTimestamp: number }>("/api/tokens"),
+        apiGet<HealthInfo>("/api/health", read.signal),
+        apiGet<{ tokens: TokenItem[]; blockTimestamp: number }>("/api/tokens", read.signal),
       ]);
       verifyMarket(
         h,
@@ -188,7 +189,7 @@ export default function ZeroXFourApp() {
         process.env.NEXT_PUBLIC_ZEROXFOUR_CORE,
         process.env.NEXT_PUBLIC_ZEROXFOUR_ROUTER,
       );
-      if (read !== chainRead.current) return;
+      if (!read.current()) return;
       setHealth(h);
       setTokens(r.tokens);
       setOffline(false);
@@ -206,25 +207,28 @@ export default function ZeroXFourApp() {
       }
       return r.tokens;
     } catch {
-      if (read === chainRead.current) setOffline(true);
+      if (read.current()) setOffline(true);
     } finally {
-      if (read === chainRead.current) setLoading(false);
+      if (read.current()) setLoading(false);
+      read.finish();
     }
-  }, []);
+  }, [marketReads]);
   const refreshDetail = useCallback(async (addr: string) => {
-    const request = ++requestId.current;
+    const request = detailReads.begin();
     try {
-      const d = await apiGet<TokenDetailResponse>("/api/tokens/" + addr);
-      if (request === requestId.current && selected.current === addr) {
+      const d = await apiGet<TokenDetailResponse>("/api/tokens/" + addr, request.signal);
+      if (request.current() && selected.current === addr) {
         setDetail(d);
         setDetailError(false);
       }
     } catch {
-      if (request === requestId.current && selected.current === addr)
+      if (request.current() && selected.current === addr)
         setDetailError(true);
+    } finally {
+      request.finish();
     }
-  }, []);
-  const syncRoute = useCallback(() => {
+  }, [detailReads]);
+  const syncRoute = useCallback((initial = false) => {
     const { view: next, address } = parseRoute(window.location.hash);
     setMenu(false);
     setView(next);
@@ -233,14 +237,16 @@ export default function ZeroXFourApp() {
       selected.current = address;
       setDetail(null);
       setDetailError(false);
-      if (address) refreshDetail(address);
+      detailReads.cancel();
+      if (address && !initial) refreshDetail(address);
     }
     window.scrollTo(0, 0);
-  }, [refreshDetail]);
+  }, [refreshDetail, detailReads]);
   useEffect(() => {
-    syncRoute();
-    window.addEventListener("hashchange", syncRoute);
-    return () => window.removeEventListener("hashchange", syncRoute);
+    syncRoute(true);
+    const changed = () => syncRoute();
+    window.addEventListener("hashchange", changed);
+    return () => window.removeEventListener("hashchange", changed);
   }, [syncRoute]);
   const pageTitle =
     view === "token"
@@ -265,22 +271,32 @@ export default function ZeroXFourApp() {
     let end = false,
       timer: ReturnType<typeof setTimeout>;
     async function poll() {
-      await refresh();
+      // A route change or explicit retry may have issued its own read.
+      // Do not repeatedly cancel a slow project load on every timer tick.
+      await Promise.all([
+        marketReads.busy() ? null : refreshChain(),
+        selected.current && !detailReads.busy()
+          ? refreshDetail(selected.current)
+          : null,
+      ]);
       if (!end) timer = setTimeout(poll, 5000);
     }
     poll();
     const visible = () => {
-      if (!document.hidden) {
-        refresh();
+      if (!document.hidden && !marketReads.busy() && !detailReads.busy()) {
+        clearTimeout(timer);
+        poll();
       }
     };
     document.addEventListener("visibilitychange", visible);
     return () => {
       document.removeEventListener("visibilitychange", visible);
       end = true;
+      marketReads.cancel();
+      detailReads.cancel();
       clearTimeout(timer);
     };
-  }, [refresh]);
+  }, [refreshChain, refreshDetail, marketReads, detailReads]);
   function go(hash: string) {
     if (window.location.hash === hash) syncRoute();
     else window.location.hash = hash;
@@ -677,6 +693,8 @@ export default function ZeroXFourApp() {
             query={search}
             open={openToken}
             toggle={() => setWatch(!watch)}
+            reset={() => navigate("markets")}
+            create={() => navigate("launch")}
             retry={refreshChain}
           />
         )}
