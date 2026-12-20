@@ -329,3 +329,54 @@ test("lost broadcast response cannot trigger a second submission or overwrite ed
   activate(file, change);
   assert.deepEqual(JSON.parse(fs.readFileSync(file)), change.after);
 });
+
+test("launch backfill bounds concurrent pages and extends queued heads without rescanning", async () => {
+  const store = new History(10, 4, 3);
+  const ranges = [];
+  let active = 0, peak = 0;
+  const page = async (a, b) => {
+    ranges.push([a, b]);
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setTimeout(resolve, a === 1 ? 10 : 1));
+    active--;
+    return [row(b, 1), row(a), row(a)];
+  };
+  const read = n => store.read("launch", 1, head(n), hashAt, page);
+  const [first, second, third] = await Promise.all([read(41), read(44), read(44)]);
+  assert.equal(peak, 3);
+  assert.deepEqual(ranges, [[1,10],[11,20],[21,30],[31,40],[41,41],[42,44]]);
+  assert.deepEqual(first.map(x => x.blockNumber), [1,10,11,20,21,30,31,40,41,41]);
+  assert.deepEqual(second, [...first, row(42), row(44, 1)]);
+  assert.deepEqual(third, second);
+});
+
+test("failed parallel window drains before retry and never publishes a partial cursor", async () => {
+  const store = new History(5, 4, 3);
+  let drained = false;
+  const failed = store.read("launch", 1, head(20), hashAt, async a => {
+    if (a === 6) throw Error("missing page");
+    if (a === 11) {
+      await new Promise(resolve => setImmediate(resolve));
+      drained = true;
+    }
+    return [row(a)];
+  });
+  const retry = store.read("launch", 1, head(21), hashAt, async a => {
+    assert.ok(drained);
+    return [row(a)];
+  });
+  await assert.rejects(failed, /missing page/);
+  assert.deepEqual(await retry, [1,6,11,16,21].map(n => row(n)));
+  for (const bad of [row(NaN), row(22, -1), row(22, 0.1), row(27)]) {
+    await assert.rejects(store.read("launch", 1, head(30), hashAt, async a =>
+      a === 22 ? [bad] : []), /range/);
+  }
+});
+
+test("queued replacement branch discards the just-finished backfill", async () => {
+  const store = new History(5, 4, 3);
+  const read = (n, branch) => store.read("launch", 1, head(n, branch),
+    async height => branch + height, async a => [row(a, 0, branch)]);
+  const [, replaced] = await Promise.all([read(10, "a"), read(11, "b")]);
+  assert.deepEqual(replaced, [1, 6, 11].map(n => row(n, 0, "b")));
+});

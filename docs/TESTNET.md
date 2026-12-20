@@ -177,3 +177,7 @@ node scripts/check-deployment.cjs testnet
 2. `send split` 重新预检并核对本机 ZEROXFOUR_TESTNET_OWNER_KEY、ZEROXFOUR_TESTNET_SIGNER_KEY 和 ZEROXFOUR_TESTNET_RELAYER_KEY。保留原始清单，独占创建交易日志后只发送一次。只在这一进程注入所需凭据。任何超时先查日志，禁止删除记录重发。
 3. 等待交易后至少 12 个新区块，运行 `confirm split`。两节点回执、交易内容、区块及当前权限一致后才原子切换活动清单。可重复确认。使用新清单重新备份、恢复到新卷，核验后再启动服务。管理凭据不得进入服务。
 4. 回退前停止签名服务，依次执行 `check rollback`、`send rollback`（只需管理凭据及在线地址）、`confirm rollback`。回退后管理员恢复签名角色，只允许本地演练。脚本只支持一次分离与一次回退，保留两份交易日志和原清单供复核。
+
+### 只读测量发币事件补扫
+
+安装 backend 依赖后运行 `node scripts/measure-launch-history.cjs`。脚本核对链号和注册区块哈希，在同一截止区块对比每页 1000 个区块串行读取与服务端补扫结果，再读取最新区块并复核原有事件。仅输出区块、数量和毫秒耗时。测量不包含代币详情、浏览器渲染或钱包操作。若节点限制查询范围，可调低 LOG_BLOCK_SPAN。失败时不要把行情标记为空。
