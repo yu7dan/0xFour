@@ -124,6 +124,14 @@ Closing the wallet picker invalidates the pending connection. Account and networ
 
 Locking drops application references to the decrypted snapshot and key. It cannot cancel an already broadcast transaction, guarantee erasure of all memory copies or defend an unlocked session against a compromised page, extension or device. Legacy plaintext copies may persist outside the application's current storage. The vault contains all wallets on this origin. Wallet filtering in the interface is not isolation between people sharing the same browser password.
 
+File verification decrypts a user-selected backup in memory and checks its scope and contents against the active wallet. It compares commitments, deposit evidence, one-time keys, identity and saved membership paths. The report contains counts and match flags only. Verification does not write to the vault or check chain state. Restore has a separate preview and confirmation.
+
+### 3.7 Swap review and receipts
+
+A review captures a quote, amount, direction and minimum output. New block estimates never lower that reviewed minimum. An estimate below the minimum or a quote age of 60 seconds requires a new review. The age check runs again before requesting the swap after an approval. It cannot revoke a request already sent to a wallet. V2 also has an on-chain deadline. The curve order carries the minimum output.
+
+The UI matches the sender, contract, hash, direction and token transfer with a successful receipt. Curve trades must also match the preset, wrapped quote asset, fee arithmetic and any one-time credit event. V2 checks the pair swap, asset ordering, and the router's wrapped-native deposit or withdrawal. The receipt lists network cost for this swap only. A separate approval may cost gas. The result view is session-local. When it is interrupted, reconcile with wallet history before resubmission.
+
 ## 4. Execution costs and verification
 
 OpenFour fees apply. The trade module can charge an additional configured buy or sell fee up to 10% per side. Unrevealed commitments can be refunded after expiry, subject to the router timeout penalty (2% by default). A signed relayed sale can pay a relayer up to 2% of gross BNB proceeds. The minimum output check is applied **before** deducting that fee. A raw token withdrawal bypasses the sale.

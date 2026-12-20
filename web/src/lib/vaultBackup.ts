@@ -129,12 +129,7 @@ const same = (a: string, b: string) =>
 function unique(list: string[]) {
   check(new Set(list).size === list.length);
 }
-export async function validateVault(
-  data: VaultData,
-  scope: Scope,
-  commit: Commit,
-) {
-  const { identity, orders, positions, scope: s } = data;
+function requireScope(s: Scope, scope: Scope) {
   if (
     s.chain !== scope.chain ||
     s.deployment !== scope.deployment ||
@@ -142,6 +137,14 @@ export async function validateVault(
     !same(s.wallet, scope.wallet)
   )
     throw Error("Scope mismatch");
+}
+export async function validateVault(
+  data: VaultData,
+  scope: Scope,
+  commit: Commit,
+) {
+  const { identity, orders, positions } = data;
+  requireScope(data.scope, scope);
   check(Array.isArray(orders) && Array.isArray(positions));
   check(
     decimal(identity.secretDec) &&
@@ -229,6 +232,67 @@ export async function validateVault(
   unique(positions.map((p) => p.id));
 }
 
+// Both inputs have been checked locally. Compare the contents, not just
+// counts. Never return private fields in a UI summary.
+export function backupCoverage(current: VaultData, file: VaultData) {
+  requireScope(file.scope, current.scope);
+  const orders = new Map(file.orders.map((r) => [r.commitHash, r]));
+  const positions = new Map(file.positions.map((p) => [p.id, p]));
+  let newOrders = orders.size,
+    newAccounts = positions.size;
+  let receipts = 0,
+    paths = 0,
+    requiredPaths = 0,
+    keys = 0;
+  for (const r of current.orders) {
+    const other = orders.get(r.commitHash);
+    if (other) newOrders--;
+    if (
+      other &&
+      other.bucketBnb === r.bucketBnb &&
+      (r.commitId === r.commitHash || other.commitId === r.commitId) &&
+      (!r.depositTx ||
+        r.depositTx.toLowerCase() === other.depositTx?.toLowerCase()) &&
+      !!r.declined === !!other.declined &&
+      other.stealthPrivateKey.toLowerCase() ===
+        r.stealthPrivateKey?.toLowerCase()
+    )
+      receipts++;
+    if (r.witness) {
+      requiredPaths++;
+      if (
+        other?.witness?.secretDec === r.witness.secretDec &&
+        other.witness.rootDec === r.witness.rootDec
+      )
+        paths++;
+    }
+  }
+  for (const p of current.positions) {
+    if (positions.has(p.id)) newAccounts--;
+    if (
+      positions.get(p.id)?.stealthPrivateKey.toLowerCase() ===
+      p.stealthPrivateKey.toLowerCase()
+    )
+      keys++;
+  }
+  const identity =
+    current.identity.commitmentDec === file.identity.commitmentDec;
+  return {
+    identity,
+    receipts,
+    paths,
+    requiredPaths,
+    keys,
+    complete:
+      identity &&
+      receipts === current.orders.length &&
+      paths === requiredPaths &&
+      keys === current.positions.length,
+    newOrders,
+    newAccounts,
+  };
+}
+
 export type VaultContents = Pick<
   VaultData,
   "identity" | "orders" | "positions"
@@ -258,6 +322,14 @@ export function mergeVault(
     if (found < 0) receipts.unshift(r);
     else {
       const local = receipts[found];
+      check(
+        local.commitId === local.commitHash ||
+          r.commitId === r.commitHash ||
+          local.commitId === r.commitId,
+      );
+      check(
+        ethers.parseEther(r.bucketBnb) === ethers.parseEther(local.bucketBnb),
+      );
       const merged =
         local.commitId === r.commitHash && r.commitId !== r.commitHash
           ? r

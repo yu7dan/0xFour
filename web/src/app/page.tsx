@@ -31,6 +31,7 @@ import { LaunchStudio } from "@/components/LaunchStudio";
 import { TokenTerminal } from "@/components/TokenTerminal";
 import { RecoverOrder } from "@/components/RecoverOrder";
 import { CreatorView } from "@/components/CreatorView";
+import { BackupDialog, type BackupMode } from "@/components/BackupPanel";
 import { VaultView } from "@/components/VaultView";
 
 import { orderLabel } from "@/components/OrderInfo";
@@ -371,6 +372,17 @@ export default function ZeroXFourApp() {
       ),
     [stealthPositions, walletAddr, start],
   );
+  const [backup, setBackup] = useState<BackupMode | null>(null);
+  const backupScope = [
+    health?.chainId,
+    health?.deployedAt,
+    health?.addresses.router,
+    walletAddr,
+    zkPass?.commitmentDec,
+  ].join("/");
+  useEffect(() => {
+    setBackup(null);
+  }, [backupScope, vault, view]);
   const { statuses: commitStatuses, penaltyBps } = useOrders(
     offline ? null : health,
     ownReceipts,
@@ -410,6 +422,7 @@ export default function ZeroXFourApp() {
     else showWallet();
   };
   const common = {
+    onBackup: setBackup,
     openVault,
     health,
     lang,
@@ -672,7 +685,8 @@ export default function ZeroXFourApp() {
             <TokenTerminal
               key={[
                 selectedAddr,
-                detail.token.privacy?.lifecyclePhase,
+                health.deployedAt,
+                health.addresses.router,
                 epoch,
                 walletEpoch,
               ].join(":")}
@@ -872,6 +886,31 @@ export default function ZeroXFourApp() {
           {walletAddr ? l("Wallet", "钱包") : l("Connect", "连接")}
         </button>
       </div>
+      {backup && vault && health && zkPass && walletAddr && (
+        <BackupDialog
+          key={backupScope + backup}
+          mode={backup}
+          change={setBackup}
+          close={() => setBackup(null)}
+          current={{
+            scope: {
+              chain: health.chainId,
+              deployment: health.deployedAt || "",
+              router: health.addresses.router,
+              wallet: walletAddr,
+            },
+            orders: ownReceipts,
+            positions: positions.filter(
+              (p) => p.owner?.toLowerCase() === walletAddr.toLowerCase(),
+            ),
+            identity: zkPass,
+          }}
+          unassigned={positions.filter((p) => !p.owner).length}
+          vault={vault}
+          l={l}
+          notify={common.notify}
+        />
+      )}
       {prompt && (
         <DeviceLock
           key={walletAddr + "-" + walletEpoch}

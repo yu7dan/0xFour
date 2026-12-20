@@ -359,6 +359,9 @@ p {
   font-weight: 450;
   overflow-wrap: anywhere;
 }
+html {
+  scroll-padding-top: 80px;
+}
 header {
   background: var(--card);
   border-bottom: 1px solid var(--line);
@@ -969,6 +972,8 @@ dialog::backdrop {
   backdrop-filter: blur(4px);
 }
 #toast {
+  pointer-events: none;
+  overflow-wrap: anywhere;
   position: fixed;
   z-index: 50;
   left: 50%;
@@ -1046,6 +1051,9 @@ dialog::backdrop {
   }
 }
 @media (max-width: 850px) {
+  html {
+    scroll-padding-bottom: calc(135px + env(safe-area-inset-bottom));
+  }
   .grid,
   .create .grid {
     grid-template-columns: minmax(0, 1fr);
@@ -1856,6 +1864,57 @@ dialog::backdrop {
 .late-cost b{color:var(--ink);font-weight:600}
 .order-info .remind{display:inline-flex;gap:6px;align-items:center;margin-top:10px;border:1px solid var(--line);background:var(--card);padding:8px 11px;border-radius:9px;}
 .order-info .remind:hover{border-color:var(--accent)}
+
+.backup-tools > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-evenly;
+  margin-top: 6px;
+}
+.backup-tools > div button {
+  padding: 9px 6px;
+  font-size: 12px;
+  color: var(--accent);
+}
+.backup-report > div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 13px;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.backup-report .covered {
+  background: var(--gBg);
+  color: var(--good);
+}
+.backup-report .incomplete {
+  background: var(--warm);
+  color: var(--gold);
+}
+.vault-backup input[type="file"] {
+  text-overflow: ellipsis;
+}
+.trade-result {
+  margin-bottom: 12px;
+}
+.trade-result strong {
+  color: var(--good);
+}
+.trade-result .kv, .trade-review .kv {
+  flex-wrap: wrap;
+}
+.trade-result .kv > :last-child, .trade-review .kv > :last-child {
+  margin-left: auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+fieldset.trade-input {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+  margin: 0;
+}
 
 .snapshot {
   color: var(--muted);

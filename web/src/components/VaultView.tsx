@@ -1,6 +1,6 @@
 "use client";
 import { OrderResult } from "./OrderResult";
-import { BackupPanel } from "./BackupPanel";
+import { BackupPanel, type BackupMode } from "./BackupPanel";
 import React, { useEffect, useState } from "react";
 import { ethers } from "ethers";
 import { DICT, Lang } from "@/lib/i18n";
@@ -44,6 +44,7 @@ interface Props {
   stealthPositions: StealthPosition[];
   getSigner: () => Promise<ethers.Signer>;
 
+  onBackup: (mode: BackupMode) => void;
   onOrder: (receipt: LocalReceipt) => void;
   onSelectToken: (addr: string) => void;
   onRefresh: () => Promise<void>;
@@ -70,6 +71,7 @@ export function VaultView({
   stealthPositions,
   getSigner,
 
+  onBackup,
   onOrder,
   onSelectToken,
   onRefresh,
@@ -407,33 +409,7 @@ export function VaultView({
               )}
             </p>
             {zkPass && <Copy value={zkPass.commitmentDec} />}
-            {health && zkPass && (
-              <BackupPanel
-                key={[
-                  health.chainId,
-                  health.deployedAt,
-                  health.addresses.router,
-                  walletAddr,
-                  zkPass.commitmentDec,
-                ].join("/")}
-                current={{
-                  scope: {
-                    chain: health.chainId,
-                    deployment: health.deployedAt || "",
-                    router: health.addresses.router,
-                    wallet: walletAddr,
-                  },
-                  orders: receipts,
-                  positions: stealthPositions.filter(
-                    (p) => p.owner?.toLowerCase() === walletAddr.toLowerCase(),
-                  ),
-                  identity: zkPass,
-                }}
-                l={l}
-                notify={notify}
-                vault={vault}
-              />
-            )}
+            {health && zkPass && <BackupPanel l={l} open={onBackup} />}
             <details className="section">
               <summary>{l("Replace identity", "更换身份")}</summary>
               <p>

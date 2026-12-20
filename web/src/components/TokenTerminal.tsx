@@ -1,4 +1,13 @@
 "use client";
+import {
+  reviewTrade,
+  fresh,
+  verifyTrade,
+  type Quote,
+  type ReviewedTrade,
+  type TradeFill,
+} from "@/lib/trade";
+import { TradeTerms, TradeResult } from "./TradeResult";
 import { OrderResult } from "./OrderResult";
 import { verifyExit, submitWalletExit, checkDeposit } from "@/lib/orderCheck";
 import { sealedTerms } from "@/lib/terms";
@@ -87,6 +96,7 @@ interface Props {
   onBack: () => void;
   focusOrder: string;
   onOrders: () => void;
+  onBackup: (mode: "save") => void;
   notify: (msg: string, tone?: "ok" | "err") => void;
 }
 
@@ -96,7 +106,35 @@ const SLIPPAGES = [
   { label: "3%", bps: 300n },
 ];
 
-export function TokenTerminal({
+// A curve fill can migrate the token in the same block. Reset the form
+// when the route changes but keep the verified fill on its original venue.
+export function TokenTerminal(props: Props) {
+  const [fill, setFill] = useState<TradeFill>();
+  return (
+    <>
+      <TerminalStage
+        {...props}
+        key={props.detail.token.privacy?.lifecyclePhase}
+        onFill={setFill}
+      />
+      {fill && (
+        <TradeResult
+          fill={fill}
+          l={(en, zh) => (props.lang === "zh" ? zh : en)}
+          token={props.detail.token}
+          pool={fill.venue === "pool"}
+          close={() => setFill(undefined)}
+          backup={() => {
+            setFill(undefined);
+            props.onBackup("save");
+          }}
+        />
+      )}
+    </>
+  );
+}
+function TerminalStage({
+  onFill,
   commitStatuses,
   penaltyBps,
   onConnect,
@@ -119,8 +157,9 @@ export function TokenTerminal({
   onBack,
   focusOrder,
   onOrders,
+  onBackup,
   notify,
-}: Props) {
+}: Props & { onFill: (fill: TradeFill) => void }) {
   const t = DICT[lang];
   const tk = detail.token;
   const p = tk.privacy;
@@ -198,8 +237,31 @@ export function TokenTerminal({
   const [railTab, setRailTab] = useState<"buy" | "sell" | "stealth">("buy");
   const [swapInput, setSwapInput] = useState("");
   const [slippageBps, setSlippageBps] = useState<bigint>(100n);
-  const [quoteOutWei, setQuoteOutWei] = useState<bigint>(0n);
-  const [quoteFeeWei, setQuoteFeeWei] = useState<bigint>(0n);
+  const [quote, setQuote] = useState<Quote & { key: string }>();
+  const [quoteFailed, setQuoteFailed] = useState("");
+  const [review, setReview] = useState<ReviewedTrade>();
+  const [swapNote, setSwapNote] = useState<{ text: string; hash?: string }>();
+  const swapLock = React.useRef(false);
+  const quoteKey = [
+    tk.address,
+    walletAddr,
+    phase,
+    railTab,
+    swapInput,
+    stealthOn,
+  ].join("/");
+  const latest =
+    quote?.key === quoteKey &&
+    fresh(quote, Date.now()) &&
+    quote.output * (10000n - slippageBps) >= 10000n
+      ? reviewTrade(quote, slippageBps)
+      : undefined;
+  const quoteOutWei = latest?.output ?? 0n;
+  const expired = !!review && !fresh(review, Date.now());
+  const priceMoved = !!review && !!latest && latest.output < review.minimum;
+  const noQuote =
+    quoteFailed === quoteKey || (quote?.key === quoteKey && !latest);
+  const updateRequired = expired || priceMoved || !latest;
   const [walletBnb, setWalletBnb] = useState<bigint | null>(null);
   const [walletTok, setWalletTok] = useState<bigint | null>(null);
 
@@ -208,6 +270,9 @@ export function TokenTerminal({
 
   const balanceRequest = React.useRef(0);
   useEffect(() => {
+    setSwapNote(undefined);
+    setReview(undefined);
+    setQuote(undefined);
     setExitReview(undefined);
     setExitPending("");
     setUseRelayerExit(true);
@@ -293,10 +358,10 @@ export function TokenTerminal({
   const loadBalances = useCallback(async () => {
     const request = ++balanceRequest.current;
     if (!health || !walletAddr) return;
+    const provider = new ethers.JsonRpcProvider(health.rpcUrl, health.chainId, {
+      cacheTimeout: -1,
+    });
     try {
-      const provider = new ethers.JsonRpcProvider(health.rpcUrl, undefined, {
-        cacheTimeout: -1,
-      });
       const erc20 = new ethers.Contract(tk.address, ERC20_ABI, provider);
       const router = new ethers.Contract(
         health.addresses.router,
@@ -305,8 +370,8 @@ export function TokenTerminal({
       );
 
       const [bnbBal, tokBal] = await Promise.all([
-        provider.getBalance(walletAddr).catch(() => 0n),
-        erc20.balanceOf(walletAddr).catch(() => 0n),
+        provider.getBalance(walletAddr).catch(() => null),
+        erc20.balanceOf(walletAddr).catch(() => null),
       ]);
       if (request !== balanceRequest.current) return;
       setWalletBnb(bnbBal);
@@ -327,7 +392,10 @@ export function TokenTerminal({
         }),
       );
       if (request === balanceRequest.current) setStealthBals(sBalMap);
-    } catch {}
+    } catch {
+    } finally {
+      provider.destroy();
+    }
   }, [health, tk.address, walletAddr, tokenStealthPositions]);
 
   useEffect(() => {
@@ -338,82 +406,71 @@ export function TokenTerminal({
   useEffect(() => {
     let cancelled = false;
     async function runQuote() {
-      if (!health || (phase !== 2 && phase !== 3) || railTab === "stealth") {
-        setQuoteOutWei(0n);
-        setQuoteFeeWei(0n);
+      if (
+        !health ||
+        (phase !== 2 && phase !== 3) ||
+        railTab === "stealth" ||
+        !/^\d*\.?\d{0,18}$/.test(swapInput) ||
+        swapInput.length > 80 ||
+        !Number(swapInput)
+      )
         return;
-      }
-      const num = parseFloat(swapInput);
-      if (!num || num <= 0) {
-        setQuoteOutWei(0n);
-        setQuoteFeeWei(0n);
-        return;
-      }
+      const sell = railTab === "sell";
+      let rpc: ethers.JsonRpcProvider | undefined;
       try {
+        const input = ethers.parseEther(swapInput),
+          at = Date.now();
+        let output: bigint,
+          fee = 0n;
         if (phase === 2) {
-          const provider = new ethers.JsonRpcProvider(
-            health.rpcUrl,
-            undefined,
-            { cacheTimeout: -1 },
-          );
+          rpc = new ethers.JsonRpcProvider(health.rpcUrl, health.chainId, {
+            cacheTimeout: -1,
+          });
           const tools = new ethers.Contract(
             health.addresses.tools,
             OPENFOUR_TOOLS_ABI,
-            provider,
+            rpc,
           );
-          if (railTab === "buy") {
-            const est = await tools.estimateBuyByBudget.staticCall(
-              tk.address,
-              walletAddr || ethers.ZeroAddress,
-              ethers.parseEther(swapInput),
-              0n,
-              "0x",
-            );
-            if (!cancelled) {
-              setQuoteOutWei(BigInt(est.tokenAmount));
-              setQuoteFeeWei(BigInt(est.totalFee));
-            }
-          } else {
-            const est = await tools.estimateSell.staticCall(
-              tk.address,
-              walletAddr || ethers.ZeroAddress,
-              ethers.parseUnits(swapInput, 18),
-              0n,
-              "0x",
-            );
-            if (!cancelled) {
-              setQuoteOutWei(BigInt(est.userReceives));
-              setQuoteFeeWei(BigInt(est.totalFee));
-            }
-          }
-        } else if (phase === 3) {
-          const amountInWei =
-            railTab === "buy"
-              ? ethers.parseEther(swapInput)
-              : ethers.parseUnits(swapInput, 18);
+          const actor =
+            !sell && stealthOn
+              ? health.addresses.router
+              : walletAddr || ethers.ZeroAddress;
+          const est = await tools[
+            sell ? "estimateSell" : "estimateBuyByBudget"
+          ].staticCall(tk.address, actor, input, 0n, "0x");
+          output = BigInt(sell ? est.userReceives : est.tokenAmount);
+          fee = BigInt(est.totalFee);
+        } else {
+          if (!tk.pcsPair) throw Error("Missing pool");
           const q = await apiGet<{ amountOut: string }>(
-            `/api/pcs-quote?token=${tk.address}&side=${railTab}&amountIn=${amountInWei.toString()}`,
+            "/api/pcs-quote?token=" +
+              tk.address +
+              "&side=" +
+              railTab +
+              "&amountIn=" +
+              input.toString(),
           );
-          if (!cancelled) {
-            setQuoteOutWei(BigInt(q.amountOut || "0"));
-            setQuoteFeeWei(0n);
-          }
+          output = BigInt(q.amountOut);
+        }
+        if (!cancelled) {
+          setQuoteFailed("");
+          setQuote({ key: quoteKey, input, output, fee, sell, at });
         }
       } catch {
         if (!cancelled) {
-          setQuoteOutWei(0n);
-          setQuoteFeeWei(0n);
+          setQuoteFailed(quoteKey);
+          setQuote(undefined);
         }
+      } finally {
+        rpc?.destroy();
       }
     }
-    setQuoteOutWei(0n);
-    setQuoteFeeWei(0n);
     const timer = setTimeout(runQuote, 160);
     return () => {
-      clearTimeout(timer);
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [health?.blockNumber, phase, railTab, swapInput, tk.address, walletAddr]);
+  }, [health?.blockNumber, health?.rpcUrl, quoteKey, tk.pcsPair]);
 
   const stateOf = (r: LocalReceipt) =>
     orderStatus(commitStatuses[r.commitId], p, blockTs);
@@ -820,146 +877,227 @@ export function TokenTerminal({
   }
 
   async function handleSwap() {
-    if (!health) return;
+    const trade = review;
+    if (
+      !health ||
+      busy ||
+      swapLock.current ||
+      !trade ||
+      updateRequired ||
+      insufficient ||
+      !fresh(trade, Date.now()) ||
+      trade.sell !== selling ||
+      trade.input !== ethers.parseEther(swapInput) ||
+      (pool && !tk.pcsPair) ||
+      ![2, 3].includes(phase)
+    )
+      return;
+    swapLock.current = true;
     setBusy(true);
+    setSwapNote(undefined);
+    const rpc = new ethers.JsonRpcProvider(health.rpcUrl, health.chainId, {
+      cacheTimeout: -1,
+    });
+    rpc.pollingInterval = 1500;
+    let submitted = false;
+    let approval = false;
+    let hash = "";
+    let oneTime: string | undefined;
     try {
       const signer = await getSigner();
+      if (!(signer instanceof ethers.JsonRpcSigner))
+        throw Error("Unsupported wallet");
       const userAddr = await signer.getAddress();
-      const minOut = (quoteOutWei * (10000n - slippageBps)) / 10000n;
-      if (minOut <= 0n) throw Error("Refresh quote");
-
-      if (phase === 2) {
-        if (railTab === "buy") {
-          const val = ethers.parseEther(swapInput);
-          if (stealthOn) {
-            const s = generateStealthDestination();
-            // P0-2 Fix: Save StealthPosition BEFORE broadcasting so stealthPrivateKey is NEVER lost!
-            if (!vault) throw Error("Vault locked");
-            await vault.savePosition({
-              owner: walletAddr,
-              id: `${tk.address.toLowerCase()}-${s.stealthAddress.toLowerCase()}`,
-              tokenAddress: tk.address,
-              tokenSymbol: tk.symbol,
-              stealthAddress: s.stealthAddress,
-              stealthPrivateKey: s.stealthPrivateKey,
-              ephemeralPubKey: s.ephemeralPubKey,
-              viewTag: s.viewTag,
-              source: "stealth_buy",
-              createdAt: Date.now(),
-            });
-            vault.assertOpen();
-            const router = new ethers.Contract(
-              health.addresses.router,
-              ZEROXFOUR_ROUTER_ABI,
-              signer,
-            );
-            const tx = await router.stealthBuy(
-              tk.address,
-              s.stealthAddress,
-              minOut > 0n ? minOut : 1n,
-              s.ephemeralPubKey,
-              s.viewTag,
-              {
-                value: val,
-              },
-            );
-            await tx.wait();
-            notify(
-              `${t.toastBought} (${t.stealthVault}: ${shortAddr(s.stealthAddress)})`,
-              "ok",
-            );
-          } else {
-            const core = new ethers.Contract(
-              health.addresses.core,
-              OPENFOUR_CORE_ABI,
-              signer,
-            );
-            const tx = await core.buyByBudget(
-              tk.address,
-              val,
-              minOut > 0n ? minOut : 1n,
-              0n,
-              "0x",
-              { value: val },
-            );
-            await tx.wait();
-            notify(t.toastBought, "ok");
-          }
-        } else {
-          const amt = ethers.parseUnits(swapInput, 18);
-          const erc20 = new ethers.Contract(tk.address, ERC20_ABI, signer);
-          const allowance = await erc20.allowance(
-            userAddr,
-            health.addresses.core,
-          );
-          if (allowance < amt) {
-            await (await erc20.approve(health.addresses.core, amt)).wait();
-          }
-          const core = new ethers.Contract(
-            health.addresses.core,
-            OPENFOUR_CORE_ABI,
-            signer,
-          );
-          await (
-            await core.sell(
-              tk.address,
-              amt,
-              minOut > 0n ? minOut : 1n,
-              0n,
-              "0x",
-            )
-          ).wait();
-          notify(t.toastSold, "ok");
+      const { input, minimum } = trade;
+      const route = pool ? health.pcsRouter : health.addresses.core;
+      async function send(tx: ethers.TransactionRequest, approve = false) {
+        if (!fresh(trade!, Date.now())) throw Error("Expired quote");
+        approval = approve;
+        setSwapNote({
+          text: approve
+            ? l(
+                "Approve only this amount in your wallet.",
+                "请在钱包中授权本次卖出数量。",
+              )
+            : l("Review the swap in your wallet.", "请在钱包中核对兑换。"),
+        });
+        submitted = true;
+        hash = await (signer as ethers.JsonRpcSigner).sendUncheckedTransaction(
+          tx,
+        );
+        if (!ethers.isHexString(hash, 32)) {
+          hash = "";
+          throw Error("Invalid hash");
         }
-      } else if (phase === 3) {
-        // Post-graduation PancakeSwap V2 trade (P1-5 Fix!)
+        setSwapNote({
+          text: approve
+            ? l("Checking token approval…", "正在核对授权…")
+            : l("Verifying swap…", "正在核对兑换…"),
+          hash,
+        });
+        const receipt = await rpc.waitForTransaction(hash, 1, 60000);
+        if (!receipt) throw Error("Missing receipt");
+        if (receipt.status === 0) {
+          submitted = false;
+          throw Error("Reverted");
+        }
+        return receipt;
+      }
+      if (trade.sell) {
+        const erc20 = new ethers.Contract(tk.address, ERC20_ABI, rpc);
+        if ((await erc20.allowance(userAddr, route)) < input) {
+          const r = await send(
+            await erc20.approve.populateTransaction(route, input),
+            true,
+          );
+          if (
+            r.status !== 1 ||
+            r.hash !== hash ||
+            r.from.toLowerCase() !== userAddr.toLowerCase() ||
+            r.to?.toLowerCase() !== tk.address.toLowerCase() ||
+            (await erc20.allowance(userAddr, route)) < input
+          )
+            throw Error("Approval not verified");
+          approval = false;
+          hash = "";
+          submitted = false;
+        }
+      }
+      let tx: ethers.TransactionRequest;
+      if (pool) {
         const pcs = new ethers.Contract(
           health.pcsRouter,
           PCS_V2_ROUTER_ABI,
           signer,
         );
+        const path = [health.addresses.wrappedNative, tk.address];
         const deadline = BigInt(blockTs + 600);
-        if (railTab === "buy") {
-          const val = ethers.parseEther(swapInput);
-          const tx =
-            await pcs.swapExactETHForTokensSupportingFeeOnTransferTokens(
-              minOut > 0n ? minOut : 1n,
-              [health.addresses.wrappedNative, tk.address],
+        tx = trade.sell
+          ? await pcs.swapExactTokensForETHSupportingFeeOnTransferTokens.populateTransaction(
+              input,
+              minimum,
+              path.reverse(),
               userAddr,
               deadline,
-              { value: val },
-            );
-          await tx.wait();
-          notify(t.toastBought, "ok");
-        } else {
-          const amt = ethers.parseUnits(swapInput, 18);
-          const erc20 = new ethers.Contract(tk.address, ERC20_ABI, signer);
-          const allowance = await erc20.allowance(userAddr, health.pcsRouter);
-          if (allowance < amt) {
-            await (await erc20.approve(health.pcsRouter, amt)).wait();
-          }
-          const tx =
-            await pcs.swapExactTokensForETHSupportingFeeOnTransferTokens(
-              amt,
-              minOut > 0n ? minOut : 1n,
-              [tk.address, health.addresses.wrappedNative],
+            )
+          : await pcs.swapExactETHForTokensSupportingFeeOnTransferTokens.populateTransaction(
+              minimum,
+              path,
               userAddr,
               deadline,
+              { value: input },
             );
-          await tx.wait();
-          notify(t.toastSold, "ok");
-        }
+      } else if (!trade.sell && stealthOn) {
+        if (!vault) throw Error("Vault locked");
+        const s = generateStealthDestination();
+        oneTime = s.stealthAddress;
+        await vault.savePosition({
+          owner: walletAddr,
+          id: [tk.address, oneTime].join("-").toLowerCase(),
+          tokenAddress: tk.address,
+          tokenSymbol: tk.symbol,
+          stealthAddress: oneTime,
+          stealthPrivateKey: s.stealthPrivateKey,
+          ephemeralPubKey: s.ephemeralPubKey,
+          viewTag: s.viewTag,
+          source: "stealth_buy",
+          createdAt: Date.now(),
+        });
+        const router = new ethers.Contract(
+          health.addresses.router,
+          ZEROXFOUR_ROUTER_ABI,
+          signer,
+        );
+        tx = await router.stealthBuy.populateTransaction(
+          tk.address,
+          oneTime,
+          minimum,
+          s.ephemeralPubKey,
+          s.viewTag,
+          { value: input },
+        );
+        vault.assertOpen();
+      } else {
+        const core = new ethers.Contract(
+          health.addresses.core,
+          OPENFOUR_CORE_ABI,
+          signer,
+        );
+        tx = trade.sell
+          ? await core.sell.populateTransaction(
+              tk.address,
+              input,
+              minimum,
+              0n,
+              "0x",
+            )
+          : await core.buyByBudget.populateTransaction(
+              tk.address,
+              input,
+              minimum,
+              0n,
+              "0x",
+              { value: input },
+            );
       }
-
-      await onRefresh();
-      await loadBalances();
+      const receipt = await send(tx);
+      const fill = verifyTrade(
+        health,
+        trade,
+        {
+          hash,
+          token: tk.address,
+          trader: userAddr,
+          pair: pool ? tk.pcsPair : null,
+          oneTime,
+        },
+        receipt,
+      );
+      setSwapNote(undefined);
+      setSwapInput("");
+      setQuote(undefined);
+      onFill(fill);
+      await Promise.allSettled([onRefresh(), loadBalances()]);
     } catch (err: any) {
-      notify(friendlyError(err, lang === "zh"), "err");
+      const text =
+        err?.message === "Expired quote"
+          ? l(
+              "Quote expired. Review the latest amounts before swapping.",
+              "报价已过期，请重新核对交易。",
+            )
+          : err?.message === "Reverted"
+            ? l(
+                "Transaction reverted. Check the network fee in your wallet.",
+                "交易已回退，请在钱包核对网络费。",
+              )
+            : err?.code === "INSUFFICIENT_FUNDS"
+              ? l(
+                  "Not enough funds for this amount and gas.",
+                  "余额不足以支付交易金额和网络费。",
+                )
+              : err?.action === "estimateGas"
+                ? l(
+                    "Could not simulate this transaction. Check your limits and refresh the quote.",
+                    "交易预估未通过，请核对额度并刷新报价。",
+                  )
+                : submitted && !walletRejected(err)
+                  ? approval
+                    ? l(
+                        "Approval unverified. No swap requested. Check wallet activity.",
+                        "授权尚未核实，未发起兑换。请核对钱包记录。",
+                      )
+                    : l(
+                        "Swap unverified. Check wallet activity before trying again.",
+                        "兑换结果尚未核实，请先核对钱包记录，避免重复提交。",
+                      )
+                  : friendlyError(err, lang === "zh");
+      setSwapNote({ text, hash });
     } finally {
+      rpc.destroy();
+      swapLock.current = false;
       setBusy(false);
     }
   }
-
   function reviewExit(pos: StealthPosition, raw: boolean) {
     if (!health || !vault || busy) return;
     try {
@@ -1092,7 +1230,7 @@ export function TokenTerminal({
       });
       setExit("");
       setSwapInput("");
-      setQuoteOutWei(0n);
+      setQuote(undefined);
       setRailTab("buy");
       notify(
         withdrawRawTokens
@@ -1207,7 +1345,7 @@ export function TokenTerminal({
       const avail =
         b > ethers.parseEther("0.01") ? b - ethers.parseEther("0.01") : 0n;
       const val = (avail * BigInt(pct)) / 100n;
-      setSwapInput(Number(ethers.formatEther(val)).toFixed(4));
+      setSwapInput(ethers.formatEther(val));
     } else {
       const tok = walletTok ?? 0n;
       const val = (tok * BigInt(pct)) / 100n;
@@ -1222,7 +1360,14 @@ export function TokenTerminal({
     pool = phase === 3;
   const px = price(tk),
     a = sealed ? actualSpend : swapInput,
-    valid = /^\d*\.?\d{0,18}$/.test(a) && +a > 0;
+    valid = a.length <= 80 && /^\d*\.?\d{0,18}$/.test(a) && +a > 0;
+  const balance = selling ? walletTok : walletBnb;
+  const insufficient =
+    !!walletAddr &&
+    !sealed &&
+    balance !== null &&
+    valid &&
+    ethers.parseEther(a) > balance;
   const amount = (n: bigint | null) =>
     n == null ? "—" : fmtCompactNum(ethers.formatEther(n), 7);
   const bnb = <Bnb />,
@@ -1275,9 +1420,9 @@ export function TokenTerminal({
   const mobile =
     typeof document !== "undefined" ? document.getElementById("mobile") : null;
   const change = (v: "buy" | "sell" | "stealth") => {
-    if (railTab !== v) {
+    if (!busy && railTab !== v) {
       setSwapInput("");
-      setQuoteOutWei(0n);
+      setQuote(undefined);
       setRailTab(v);
     }
   };
@@ -1313,33 +1458,12 @@ export function TokenTerminal({
         {formattedTime(p!.revealEnd)}
       </KV>
     </>
-  ) : (
-    <>
-      <KV label={l("Pay", "支付")}>
-        {a} {selling ? tk.symbol : bnb}
-      </KV>
-      <KV label={l("Minimum received", "最低获得")}>
-        <span
-          title={ethers.formatEther(
-            (quoteOutWei * (10000n - slippageBps)) / 10000n,
-          )}
-        >
-          {ethers
-            .formatEther((quoteOutWei * (10000n - slippageBps)) / 10000n)
-            .replace(/(\.\d{8})\d+$/, "$1…")}
-        </span>{" "}
-        {selling ? bnb : tk.symbol}
-      </KV>
-      {!pool && (
-        <KV label={l("Fee", "费用")}>
-          <Bnb>{amount(quoteFeeWei)}</Bnb>
-        </KV>
-      )}
-    </>
-  );
+  ) : latest ? (
+    <TradeTerms trade={latest} token={tk} l={l} pool={pool} />
+  ) : null;
   const dest = !selling && !pool && stealthOn;
   const form = (
-    <>
+    <fieldset className="trade-input" disabled={busy}>
       <div className="amount">
         <div className="between">
           <small>
@@ -1358,7 +1482,7 @@ export function TokenTerminal({
             onChange={(e) => {
               if (sealed) setActualSpend(e.target.value);
               else {
-                setQuoteOutWei(0n);
+                setQuote(undefined);
                 setSwapInput(e.target.value);
               }
             }}
@@ -1541,8 +1665,19 @@ export function TokenTerminal({
               ))}
             </div>
           </div>
-          {valid && quoteOutWei > 0n ? (
+          {insufficient ? (
+            <p role="status" className="error">
+              {l("Insufficient wallet balance", "钱包余额不足")}
+            </p>
+          ) : valid && quoteOutWei > 0n ? (
             summary
+          ) : valid && noQuote ? (
+            <p className="notice" role="status">
+              {l(
+                "Quote unavailable. Check the amount or try again on the next block.",
+                "暂无可用报价，请检查数量或等待下一区块。",
+              )}
+            </p>
           ) : valid ? (
             <p>{l("Waiting for a valid quote", "等待有效报价")}</p>
           ) : null}
@@ -1554,14 +1689,16 @@ export function TokenTerminal({
           busy ||
           (!!walletAddr &&
             !needsVault &&
-            (sealed ? !canOrder : !valid || quoteOutWei <= 0n))
+            (sealed ? !canOrder : !valid || insufficient || quoteOutWei <= 0n))
         }
         onClick={() =>
           !walletAddr
             ? onConnect()
             : needsVault
               ? openVault()
-              : (reviewDrafts(""), setModal(sealed ? "order" : "swap"))
+              : sealed
+                ? (reviewDrafts(""), setModal("order"))
+                : latest && (setReview(latest), setModal("swap"))
         }
       >
         {busy
@@ -1590,7 +1727,7 @@ export function TokenTerminal({
             ? "PancakeSwap V2"
             : "OpenFour"}
       </div>
-    </>
+    </fieldset>
   );
   const orderRows = (rows: LocalReceipt[]) =>
     rows.map((r) => (
@@ -2210,6 +2347,20 @@ export function TokenTerminal({
                       </button>
                     )}
                   </div>
+                  {swapNote && (
+                    <div className="notice section" role="status">
+                      {swapNote.text}{" "}
+                      {swapNote.hash && <Copy value={swapNote.hash} />}
+                      {!busy && (
+                        <button
+                          className="mini"
+                          onClick={() => setSwapNote(undefined)}
+                        >
+                          {l("Dismiss", "收起")}
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {walletAddr && !vault && (
                     <button className="wide gray" onClick={openVault}>
                       {l(
@@ -2449,6 +2600,16 @@ export function TokenTerminal({
               "尚未买入代币。请用同一钱包回到「资产 → 订单」揭晓。更换设备前请先备份保险库。",
             )}
           </p>
+          <button
+            className="gray wide"
+            onClick={() => {
+              setSaved(undefined);
+              onBackup("save");
+            }}
+          >
+            <Icon name="shield-check" />
+            {l("Back up my vault", "备份我的保险库")}
+          </button>
           <button className="primary wide" onClick={onOrders}>
             {l("View my orders", "查看我的订单")} <Icon name="arrow-right" />
           </button>
@@ -2566,7 +2727,76 @@ export function TokenTerminal({
             </>
           ) : (
             <>
-              {summary}
+              {modal === "swap" && review ? (
+                <div className="trade-review">
+                  <div className="receipt-hero">
+                    <Avatar token={tk} size={40} chain />
+                    <div>
+                      <strong>
+                        {selling ? l("Sell", "卖出") : l("Buy", "买入")}{" "}
+                        {tk.symbol}
+                      </strong>
+                      <small>{pool ? "PancakeSwap V2" : "OpenFour"}</small>
+                    </div>
+                  </div>
+                  <TradeTerms
+                    trade={review}
+                    token={tk}
+                    pool={pool}
+                    l={l}
+                    full
+                  />
+                  {selling && health && (
+                    <>
+                      <KV label={l("Approval target", "授权合约")}>
+                        <Copy
+                          value={
+                            pool ? health.pcsRouter : health.addresses.core
+                          }
+                        />
+                      </KV>
+                      <p className="hint">
+                        {l(
+                          "If required, approve this amount first. Confirm the swap separately. Approval alone does not sell any tokens.",
+                          "如需授权，先授权本次数量，再单独确认卖出。仅授权不会卖出代币。",
+                        )}
+                      </p>
+                    </>
+                  )}
+                  {insufficient ? (
+                    <p role="status" className="error">
+                      {l("Insufficient wallet balance", "钱包余额不足")}
+                    </p>
+                  ) : !latest ? (
+                    <p role="status" className="notice">
+                      {l("Waiting for a valid quote", "等待有效报价")}
+                    </p>
+                  ) : priceMoved ? (
+                    <p role="status" className="notice">
+                      {l(
+                        "The current quote is below your minimum. Refresh and review before continuing.",
+                        "最新报价已低于你核对的最低获得量，请刷新后重新核对。",
+                      )}
+                    </p>
+                  ) : expired ? (
+                    <p role="status" className="notice">
+                      {l(
+                        "Quote expired. Refresh to review new amounts.",
+                        "报价已过期，请刷新并核对新金额。",
+                      )}
+                    </p>
+                  ) : (
+                    <p className="hint">
+                      {l(
+                        "The minimum stays fixed for this review. Network fees are separate.",
+                        "本次核对的最低获得量保持不变。网络费另计。",
+                      )}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                summary
+              )}
               {sealed && draftKey && (
                 <label className="notice row">
                   <input
@@ -2603,15 +2833,25 @@ export function TokenTerminal({
                     ? !sealed ||
                       !canOrder ||
                       (!!draftKey && draftKey !== reviewedDrafts)
-                    : sealed || !quoteOutWei)
+                    : sealed || !review || !latest || insufficient)
                 }
                 onClick={() => {
+                  if (
+                    modal === "swap" &&
+                    review &&
+                    (updateRequired || !fresh(review, Date.now()))
+                  ) {
+                    if (latest) setReview(latest);
+                    return;
+                  }
                   setModal(null);
                   if (modal === "order") handleCommit();
                   else handleSwap();
                 }}
               >
-                {l("Confirm", "确认")}
+                {modal === "swap" && updateRequired
+                  ? l("Refresh quote", "刷新报价")
+                  : l("Confirm", "确认")}
               </button>
             </>
           )}

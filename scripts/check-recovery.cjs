@@ -147,3 +147,120 @@ test("concurrent journal reservations cannot both broadcast", async (t) => {
   assert.equal(jobs.filter((j) => j.status === "fulfilled").length, 1);
   assert.equal(state.calls, 1);
 });
+
+const { backupCoverage, mergeVault } = require("../web/src/lib/vaultBackup.ts");
+function coverageFixture() {
+  const scope = {
+    chain: 97,
+    wallet: e.toBeHex(1, 20),
+    router,
+    deployment: "2026-12-20T00:00:00Z",
+  };
+  const identity = { commitmentDec: "100", secretDec: "33" };
+  const receipt = {
+    commitId: e.id("id"),
+    commitHash: e.id("order"),
+    committer: scope.wallet,
+    bucketBnb: "0.05",
+    depositTx: e.id("tx"),
+    stealthPrivateKey: e.id("one-time"),
+    witness: { secretDec: "77", rootDec: "99" },
+  };
+  return {
+    scope,
+    identity,
+    orders: [receipt],
+    positions: [
+      {
+        id: "one",
+        stealthPrivateKey: receipt.stealthPrivateKey,
+        owner: scope.wallet,
+      },
+    ],
+  };
+}
+test("read-only backup check returns counts only and does not touch either vault", () => {
+  const current = coverageFixture(),
+    file = structuredClone(current);
+  const initial = JSON.stringify([current, file]);
+  assert.deepEqual(backupCoverage(current, file), {
+    identity: true,
+    paths: 1,
+    requiredPaths: 1,
+    receipts: 1,
+    keys: 1,
+    complete: true,
+    newOrders: 0,
+    newAccounts: 0,
+  });
+  assert.equal(JSON.stringify([current, file]), initial);
+  for (const change of [
+    { wallet: e.toBeHex(123, 20) },
+    { chain: 31337 },
+    { router: e.toBeHex(42, 20) },
+    { deployment: "new" },
+  ]) {
+    assert.throws(
+      () =>
+        backupCoverage(current, {
+          ...file,
+          scope: { ...file.scope, ...change },
+        }),
+      /Scope mismatch/,
+    );
+  }
+});
+test("matching counts cannot hide a different order, stale tx, missing path, wrong key or changed identity", () => {
+  const a = coverageFixture(),
+    r = a.orders[0];
+  for (const patch of [
+    { commitId: r.commitHash },
+    { commitHash: e.id("different") },
+    { depositTx: undefined },
+    { depositTx: e.id("old") },
+    { bucketBnb: "0.1" },
+    { stealthPrivateKey: "" },
+    { witness: undefined },
+    { witness: { ...r.witness, rootDec: "98" } },
+    { witness: { ...r.witness, secretDec: "11" } },
+  ]) {
+    const report = backupCoverage(a, { ...a, orders: [{ ...r, ...patch }] });
+    assert.equal(report.complete, false);
+  }
+  for (const positions of [
+    [],
+    [{ ...a.positions[0], id: "two" }],
+    [{ ...a.positions[0], stealthPrivateKey: e.id("wrong") }],
+  ]) {
+    const result = backupCoverage(a, { ...a, positions });
+    assert.equal(result.keys, 0);
+    assert.equal(result.complete, false);
+  }
+  assert.equal(
+    backupCoverage(a, { ...a, identity: { commitmentDec: "101" } }).complete,
+    false,
+  );
+});
+test("recheck an older backup after a new order and preview only new records on restore", () => {
+  const full = coverageFixture(),
+    old = { ...full, orders: [], positions: [] };
+  assert.equal(backupCoverage(full, old).complete, false);
+  const preview = backupCoverage(old, full);
+  assert.equal(preview.newAccounts, 1);
+  assert.equal(preview.newOrders, 1);
+  const merged = mergeVault(old, full, old.identity.commitmentDec, false);
+  assert.equal(backupCoverage({ ...old, ...merged }, full).newOrders, 0);
+});
+test("conflicting confirmed receipts cannot silently replace the order or its reviewed deposit", () => {
+  const current = coverageFixture(),
+    r = current.orders[0];
+  for (const patch of [{ commitId: e.id("unrelated") }, { bucketBnb: "1" }])
+    assert.throws(() =>
+      mergeVault(
+        current,
+        { ...current, orders: [{ ...r, ...patch }] },
+        current.identity.commitmentDec,
+        false,
+      ),
+    );
+});

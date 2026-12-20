@@ -481,3 +481,209 @@ test("reverted status requires the original transaction, amount and exact deposi
     await assert.rejects(read(bad));
   await assert.rejects(read({}, savedOrder));
 });
+
+const { reviewTrade, fresh, verifyTrade } = require("../web/src/lib/trade.ts");
+const tradeInfo = {
+  addresses: { core: addr(10), router, wrappedNative: wrapper },
+  pcsRouter: addr(11),
+};
+const tradeEvents = new e.Interface([
+  "event TradeExecuted(address indexed token,address indexed trader,uint256 indexed presetId,bool isBuy,address quoteAsset,address vault,uint256 requestedTokenAmount,uint256 tokenAmount,uint256 curveQuoteAmount,uint256 traderQuoteAmount,uint256 lastPrice,uint256 slippageLimit,uint256 protocolFee,uint256 taxFee,uint256 devFee,uint256 antiSniperFee,uint256 totalRaised,uint256 remainingForSale)",
+  "event StealthAnnouncement(address indexed token,address indexed stealthRecipient,bytes ephemeralPubKey,bytes1 indexed viewTag,uint256 tokenAmount)",
+  "event Swap(address indexed sender,uint amount0In,uint amount1In,uint amount0Out,uint amount1Out,address indexed to)",
+  "event Withdrawal(address indexed src,uint wad)",
+  "event Deposit(address indexed dst,uint wad)",
+  "event Transfer(address indexed from,address indexed to,uint value)",
+]);
+function eventAt(address, name, ...values) {
+  return {
+    address,
+    ...tradeEvents.encodeEventLog(tradeEvents.getEvent(name), values),
+  };
+}
+function tradeFixture(
+  sell = false,
+  pair = null,
+  oneTime = undefined,
+  asset = token,
+) {
+  const core = tradeInfo.addresses.core,
+    pcs = tradeInfo.pcsRouter;
+  const trade = reviewTrade(
+    {
+      sell,
+      input: sell ? 300n : 105n,
+      output: sell ? 95n : 300n,
+      fee: 5n,
+      at: 1000,
+    },
+    100n,
+  );
+  const context = { trader: committer, token: asset, hash, pair, oneTime };
+  const wallet = oneTime ? router : committer;
+  const vault = pair ?? addr(29);
+  const logs = [
+    eventAt(
+      asset,
+      "Transfer",
+      sell ? wallet : vault,
+      sell ? vault : wallet,
+      300n,
+    ),
+  ];
+  if (!pair) {
+    logs.push(
+      eventAt(
+        core,
+        "TradeExecuted",
+        asset,
+        wallet,
+        900040001n,
+        !sell,
+        wrapper,
+        vault,
+        300n,
+        300n,
+        100n,
+        sell ? 95n : 105n,
+        1n,
+        sell ? trade.minimum : trade.input,
+        2n,
+        0n,
+        3n,
+        0n,
+        500n,
+        500n,
+      ),
+    );
+    if (oneTime)
+      logs.push(
+        eventAt(
+          router,
+          "StealthAnnouncement",
+          asset,
+          oneTime,
+          "0x02",
+          "0x01",
+          300n,
+        ),
+      );
+  } else {
+    const first = BigInt(asset) < BigInt(wrapper);
+    const ins = sell ? [300n, 0n] : [0n, 105n],
+      outs = sell ? [0n, 95n] : [300n, 0n];
+    logs.push(
+      eventAt(
+        pair,
+        "Swap",
+        pcs,
+        ...(first ? ins : ins.reverse()),
+        ...(first ? outs : outs.reverse()),
+        sell ? pcs : wallet,
+      ),
+    );
+    logs.push(
+      eventAt(wrapper, sell ? "Withdrawal" : "Deposit", pcs, sell ? 95n : 105n),
+    );
+  }
+  const receipt = {
+    from: committer,
+    to: pair ? pcs : oneTime ? router : core,
+    hash,
+    status: 1,
+    fee: 1n,
+    blockNumber: 42,
+    logs,
+  };
+  return { trade, context, receipt };
+}
+test("review snapshots the minimum, rejects dust and expires without changing the price", () => {
+  const quote = { input: 10n, output: 1001n, fee: 0n, sell: false, at: 1000 };
+  const reviewed = reviewTrade(quote, 50n);
+  quote.output = 800n;
+  assert.equal(reviewed.minimum, 995n);
+  assert.equal(reviewed.output, 1001n);
+  assert(fresh(reviewed, 60999));
+  assert(!fresh(reviewed, 61000));
+  assert(!fresh(reviewed, 999));
+  for (const bps of [-1n, 10000n]) assert.throws(() => reviewTrade(quote, bps));
+  assert.throws(() => reviewTrade({ ...quote, output: 1n }, 100n));
+});
+test("curve and V2 receipts check both directions, both reserve orders, transfers, fees and slippage", () => {
+  for (const pair of [null, addr(12)])
+    for (const sell of [true, false])
+      for (const asset of [token, addr(30)]) {
+        const { trade, context, receipt } = tradeFixture(
+          sell,
+          pair,
+          undefined,
+          asset,
+        );
+        const fill = verifyTrade(tradeInfo, trade, context, receipt);
+        assert.equal(fill.spent, trade.input);
+        assert.equal(fill.received, trade.output);
+        assert.equal(fill.fee, pair ? undefined : 5n);
+        for (const patch of [
+          { from: recipient },
+          { status: 0 },
+          { to: recipient },
+          { hash: id },
+          { logs: receipt.logs.slice(1) },
+          { logs: receipt.logs.slice(0, -1) },
+          { logs: [...receipt.logs, receipt.logs[0]] },
+        ]) {
+          assert.throws(() =>
+            verifyTrade(tradeInfo, trade, context, { ...receipt, ...patch }),
+          );
+        }
+        for (const patch of [
+          { minimum: trade.output + 1n },
+          { input: trade.input - 1n },
+          { sell: !sell },
+        ])
+          assert.throws(() =>
+            verifyTrade(tradeInfo, { ...trade, ...patch }, context, receipt),
+          );
+      }
+});
+test("a one-time buy is credited only with a matching router announcement", () => {
+  const { trade, context, receipt } = tradeFixture(false, null, recipient);
+  assert.equal(
+    verifyTrade(tradeInfo, trade, context, receipt).oneTime,
+    recipient,
+  );
+  assert.throws(() =>
+    verifyTrade(tradeInfo, trade, { ...context, oneTime: committer }, receipt),
+  );
+  assert.throws(() =>
+    verifyTrade(tradeInfo, trade, context, {
+      ...receipt,
+      logs: receipt.logs.slice(0, -1),
+    }),
+  );
+});
+
+test("last curve fill keeps its original venue and unused budget when liquidity migrates", () => {
+  const { trade, context, receipt } = tradeFixture();
+  const core = tradeInfo.addresses.core;
+  const original = tradeEvents.decodeEventLog(
+    "TradeExecuted",
+    receipt.logs[1].data,
+    receipt.logs[1].topics,
+  );
+  const fields = [...original];
+  fields[11] = 500n;
+  receipt.logs[1] = eventAt(core, "TradeExecuted", ...fields);
+  receipt.logs.push(eventAt(token, "Transfer", addr(29), addr(12), 600n));
+  const fill = verifyTrade(
+    tradeInfo,
+    { ...trade, input: 500n },
+    context,
+    receipt,
+  );
+  assert.equal(fill.venue, "curve");
+  assert.equal(fill.spent, 105n);
+  assert.equal(fill.unspent, 395n);
+  assert.equal(fill.received, 300n);
+  assert.throws(() => verifyTrade(tradeInfo, trade, context, receipt));
+});

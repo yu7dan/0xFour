@@ -55,7 +55,11 @@ Refresh, disconnect, account or network changes and 15 minutes of inactivity loc
 
 ## Back up a sealed order
 
-Open **Portfolio → Encrypted backup**. Save the encrypted JSON and keep the password separately. On a fresh browser, reconnect the same wallet to the same deployment, create or unlock the local vault, choose **Restore from file**, decrypt and review. A different browser identity is preserved unless you explicitly select replacement. New ZK receipts include their original secret and Merkle path so they can generate a fresh proof even when the browser identity changes. Older receipts may need the original identity and list. Back it up before replacing it. Losing the password prevents backup recovery. Restarting the demo creates a different deployment.
+Choose **Back up my vault** from the deposit receipt or open **Portfolio → Encrypted backup**. Save the encrypted JSON and keep the password separately. Choose **Check file** and reopen that download to compare receipts, one-time keys, identity and saved membership paths with this wallet. This local check leaves the vault unchanged. Repeat it after new orders or one-time purchases. On a fresh browser, reconnect the same wallet to the same deployment, create or unlock the local vault, choose **Restore from file**, decrypt and review. A different browser identity is preserved unless you explicitly select replacement. New ZK receipts include their original secret and Merkle path so they can generate a fresh proof even when the browser identity changes. Older receipts may need the original identity and list. Back it up before replacing it. Losing the password prevents backup recovery. Restarting the demo creates a different deployment.
+
+## Review a swap
+
+On SHDW (curve) or OBSD (PancakeSwap V2), inspect the minimum output, destination and fees. The review holds its minimum through price changes. Refresh and review again if the estimate drops below the minimum or the quote becomes 60 seconds old. Network fees are separate. A sale may require an approval followed by a second wallet confirmation. The result shows amounts verified from transaction logs. Check wallet activity before retrying an interrupted swap.
 
 ## Follow a launch or recover a deposit
 
@@ -81,7 +85,8 @@ node scripts/check-deployment.cjs local
 node scripts/check-backend.cjs
 node scripts/check-orders.cjs
 node scripts/check-product.cjs
-node scripts/check-records.cjs   # read-only, requires the running local demo
+node scripts/check-records.cjs
+node scripts/check-swaps.cjs   # read-only, requires the running local demo
 node scripts/check-backup.cjs
 node scripts/check-wallet.cjs
 node scripts/check-public-proof.cjs
