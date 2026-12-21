@@ -4,6 +4,8 @@ A sealed-order token launchpad built on [Four.meme OpenFour](https://github.com/
 
 **Local demo by default.** The app uses an isolated Hardhat fork of BSC testnet. Use the local test wallet. Never deposit real funds or import a personal key. The contracts have not been independently audited.
 
+**[Open live BSC Testnet markets](https://yu7dan.github.io/0xFour/live/)** · [中文](https://yu7dan.github.io/0xFour/live/?lang=zh). Read the latest 5,000 blocks ending three blocks behind the head for launches under preset 900040001. This window excludes older launches. Check a test wallet's tBNB balance or look up a sealed deposit by transaction hash. Address and transaction queries go to public RPC providers. This page never signs transactions or recovers reveal secrets. The practice markets below remain separate.
+
 **[Check the BSC testnet deployment](https://yu7dan.github.io/0xFour/#testnet).** OpenFour preset `900040001` was [registered at block 149617840](https://testnet.bscscan.com/tx/0xe1bbd69367042168daeffbe25d9ae11357582d01a1066ca2b820f279465cb54d). The public checker reads the registration receipt and compares the router, core, registry and current preset configuration. The signing service remains private.
 
 [Try a launch without a wallet](https://yu7dan.github.io/0xFour/markets/#launch). Create a project, seal an order, inspect the public view, then reveal or claim a late refund. Buy and sell on the curve, graduate the token and try a pool swap. Compare the quoted and final price, then inspect the updated reserves. This browser simulation uses a practice balance and manual time controls. Reload to start again.
