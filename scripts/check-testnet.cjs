@@ -280,33 +280,86 @@ test("deployment journal reserves each nonce before broadcast and fails closed o
   assert.equal(sends, 2);
 });
 
-test("public receipt check refuses a wrong chain, failed receipt, wrong link or changed preset", async () => {
-  const { registration: r, checkRegistration } =
-    await import("../docs/verify-testnet.mjs");
-  const receipt = {
-    transactionHash: r.tx,
-    to: r.registry,
-    blockHash: r.blockHash,
-    blockNumber: ethers.toQuantity(r.block),
-    status: "0x1",
+const word = (address) => ethers.zeroPadValue(address, 32);
+const primaryRpc = "https://bsc-testnet-dataseed.bnbchain.org";
+const secondaryRpc = "https://data-seed-prebsc-1-s1.bnbchain.org:8545";
+const verifyModule = import("../docs/verify-testnet.mjs");
+const zeroPreset = "0x" + "00".repeat(768);
+const receiptOf = (r) => ({
+  transactionHash: r.tx,
+  to: r.registry,
+  blockHash: r.blockHash,
+  blockNumber: ethers.toQuantity(r.block),
+  status: "0x1",
+});
+const fetchAnswers = (r, receipt) => (calls) =>
+  calls[0].method === "eth_chainId"
+    ? ["0x61", receipt, ethers.toQuantity(r.block + 10)]
+    : [word(r.registry), word(r.core), zeroPreset];
+
+test("public verification checks receipt and preset, retrying only RPC failures", async () => {
+  const { registration: r, checkRegistration } = await verifyModule;
+  const receipt = receiptOf(r);
+  const presetCall = new ethers.Interface(["function getPreset(uint256)"]).encodeFunctionData("getPreset", [r.preset]);
+  const run = (chain, rc, link = r.registry) => checkRegistration(async (calls) => {
+    if (calls[0][0] === "eth_chainId") return [chain, rc, ethers.toQuantity(r.block + 10)];
+    assert.equal(calls[2][1][0].data, presetCall);
+    return [word(link), word(r.core), zeroPreset];
+  });
+  for (const [chain, rc, link] of [["0x38", receipt], ["0x61", { ...receipt, status: "0x0" }], ["0x61", receipt, r.core], ["0x61", receipt]])
+    assert.equal(await run(chain, rc, link), false);
+  const calls = [], signals = new Map();
+  const read = async (batch, endpoint, signal) => {
+    assert.ok(signal instanceof AbortSignal);
+    calls.push([endpoint, batch[0][0]]);
+    if (signals.has(endpoint)) assert.equal(signal, signals.get(endpoint));
+    else signals.set(endpoint, signal);
+    if (batch[0][0] === "eth_chainId") return ["0x61", receipt, ethers.toQuantity(r.block + 10)];
+    if (endpoint === primaryRpc) throw Error("primary second batch failed");
+    return [word(r.registry), word(r.core), zeroPreset];
   };
-  const word = (address) => ethers.zeroPadValue(address, 32);
-  const run = (chain, rc, link = r.registry) =>
-    checkRegistration(async (calls) => {
-      if (calls[0][0] === "eth_chainId")
-        return [chain, rc, ethers.toQuantity(r.block + 10)];
-      assert.equal(
-        calls[2][1][0].data,
-        new ethers.Interface([
-          "function getPreset(uint256)",
-        ]).encodeFunctionData("getPreset", [r.preset]),
-      );
-      return [word(link), word(r.core), "0x" + "00".repeat(768)];
-    });
-  assert.equal(await run("0x38", receipt), false);
-  assert.equal(await run("0x61", { ...receipt, status: "0x0" }), false);
-  assert.equal(await run("0x61", receipt, r.core), false);
-  assert.equal(await run("0x61", receipt), false);
+  assert.equal(await checkRegistration(read), false);
+  assert.deepEqual(calls, [[primaryRpc, "eth_chainId"], [primaryRpc, "eth_call"], [secondaryRpc, "eth_chainId"], [secondaryRpc, "eth_call"]]);
+  assert.notEqual(signals.get(primaryRpc), signals.get(secondaryRpc));
+  for (const mismatch of ["chain", "registry"]) {
+    const seen = [];
+    const read = async (batch, endpoint) => {
+      seen.push([endpoint, batch[0][0]]);
+      return batch[0][0] === "eth_chainId"
+        ? [mismatch === "chain" ? "0x38" : "0x61", receipt, ethers.toQuantity(r.block + 10)]
+        : [word(mismatch === "registry" ? r.core : r.registry), word(r.core), zeroPreset];
+    };
+    assert.equal(await checkRegistration(read), false);
+    assert.deepEqual(seen, mismatch === "chain" ? [[primaryRpc, "eth_chainId"]] : [[primaryRpc, "eth_chainId"], [primaryRpc, "eth_call"]]);
+  }
+});
+
+test("public RPC accepts unordered replies but rejects malformed replies and unreachable endpoints", async (t) => {
+  const { registration: r, checkRegistration } = await verifyModule;
+  const originalFetch = globalThis.fetch;
+  t.after(() => (globalThis.fetch = originalFetch));
+  const answers = fetchAnswers(r, receiptOf(r));
+  const response = (calls, transform = (items) => items) => new Response(JSON.stringify(
+    transform(calls.map((_, id) => ({ jsonrpc: "2.0", id, result: answers(calls)[id] })))
+  ), { status: 200 });
+  const cases = [
+    [() => new Response("{not json", { status: 200 }), [primaryRpc, secondaryRpc, secondaryRpc]],
+    [(calls) => response(calls, (replies) => replies.map((reply, id) => ({ ...reply, id: id === 1 ? 0 : id }))), [primaryRpc, secondaryRpc, secondaryRpc]],
+    [(calls) => response(calls, (replies) => replies.reverse()), [primaryRpc, primaryRpc]],
+    [() => { throw Error("offline"); }, [primaryRpc, secondaryRpc], true],
+  ];
+  for (const [bad, expected, rejects] of cases) {
+    const seen = [];
+    globalThis.fetch = async (url, init) => {
+      seen.push(url);
+      const calls = init && JSON.parse(init.body);
+      if (url !== primaryRpc && !rejects) return response(calls);
+      return bad(calls);
+    };
+    if (rejects) await assert.rejects(checkRegistration(), /offline/);
+    else assert.equal(await checkRegistration(), false);
+    assert.deepEqual(seen, expected);
+  }
 });
 
 test("launch signing checks both owners and the signer on the deadline block", async () => {
