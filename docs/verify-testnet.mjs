@@ -12,8 +12,13 @@ export const registration = {
     "7f898a3758d340cbba0b02ec621760e6f30f64a54e77f59a55bb9f2e23253921",
 };
 
-async function rpc(calls) {
-  const res = await fetch("https://bsc-testnet-dataseed.bnbchain.org", {
+const endpoints = [
+  "https://bsc-testnet-dataseed.bnbchain.org",
+  "https://data-seed-prebsc-1-s1.bnbchain.org:8545",
+];
+
+async function rpc(calls, endpoint, signal) {
+  const res = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(
@@ -24,27 +29,40 @@ async function rpc(calls) {
         params,
       })),
     ),
-    signal: AbortSignal.timeout(12000),
+    signal,
     credentials: "omit",
     referrerPolicy: "no-referrer",
     redirect: "error",
   });
   if (!res.ok) throw Error("RPC unavailable");
   const replies = await res.json();
+  if (!Array.isArray(replies) || replies.length !== calls.length)
+    throw Error("Incomplete RPC reply");
+  const byId = new Map();
+  for (const reply of replies) {
+    const id = reply?.id;
+    if (!Number.isInteger(id) || id < 0 || id >= calls.length || byId.has(id))
+      throw Error("Malformed RPC reply");
+    byId.set(id, reply);
+  }
   return calls.map((_, id) => {
-    const reply = replies.find((item) => item.id === id);
+    const reply = byId.get(id);
     if (!reply?.result || reply.error) throw Error("Incomplete RPC reply");
     return reply.result;
   });
 }
 
-export async function checkRegistration(read = rpc) {
+async function verify(read, endpoint, signal) {
   const r = registration;
-  const [chain, receipt, height] = await read([
-    ["eth_chainId", []],
-    ["eth_getTransactionReceipt", [r.tx]],
-    ["eth_blockNumber", []],
-  ]);
+  const [chain, receipt, height] = await read(
+    [
+      ["eth_chainId", []],
+      ["eth_getTransactionReceipt", [r.tx]],
+      ["eth_blockNumber", []],
+    ],
+    endpoint,
+    signal,
+  );
   if (
     chain !== "0x61" ||
     receipt?.status !== "0x1" ||
@@ -57,11 +75,15 @@ export async function checkRegistration(read = rpc) {
   )
     return false;
   const call = (to, data) => ["eth_call", [{ to, data }, height]];
-  const [registry, core, preset] = await read([
-    call(r.core, "0x7b103999"), // registry()
-    call(r.router, "0x8ecad39d"), // fourCore()
-    call(r.registry, "0xaabc4b3c" + r.preset.toString(16).padStart(64, "0")), // getPreset(uint256)
-  ]);
+  const [registry, core, preset] = await read(
+    [
+      call(r.core, "0x7b103999"), // registry()
+      call(r.router, "0x8ecad39d"), // fourCore()
+      call(r.registry, "0xaabc4b3c" + r.preset.toString(16).padStart(64, "0")), // getPreset(uint256)
+    ],
+    endpoint,
+    signal,
+  );
   const word = (address) => "0x" + address.slice(2).padStart(64, "0");
   if (
     registry !== word(r.registry) ||
@@ -77,4 +99,17 @@ export async function checkRegistration(read = rpc) {
     r.presetDigest
     ? Number(height)
     : false;
+}
+
+export async function checkRegistration(read = rpc) {
+  let failure;
+  for (const endpoint of endpoints) {
+    const signal = AbortSignal.timeout(8000);
+    try {
+      return await verify(read, endpoint, signal);
+    } catch (error) {
+      failure = error;
+    }
+  }
+  throw failure;
 }
