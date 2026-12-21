@@ -840,6 +840,7 @@ export default function ZeroXFourApp() {
               key={walletAddr + "-" + walletEpoch}
               showOrders={view === "orders"}
               showCreated={() => navigate("creator")}
+              onLookup={() => navigate("lookup")}
               onOrders={(open) => navigate(open ? "orders" : "vault")}
               liveNowTs={liveNowTs}
               wallOffset={health?.chainId === 31337 ? wallOffset : 0}
@@ -924,6 +925,10 @@ export default function ZeroXFourApp() {
           mode={backup}
           change={setBackup}
           close={() => setBackup(null)}
+          onLookup={() => {
+            setBackup(null);
+            navigate("lookup");
+          }}
           current={{
             scope: {
               chain: health.chainId,

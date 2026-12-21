@@ -45,6 +45,7 @@ interface Props {
   getSigner: () => Promise<ethers.Signer>;
 
   onBackup: (mode: BackupMode) => void;
+  onLookup: () => void;
   onOrder: (receipt: LocalReceipt) => void;
   onSelectToken: (addr: string) => void;
   onRefresh: () => Promise<void>;
@@ -72,6 +73,7 @@ export function VaultView({
   getSigner,
 
   onBackup,
+  onLookup,
   onOrder,
   onSelectToken,
   onRefresh,
@@ -377,7 +379,32 @@ export function VaultView({
               {!failed &&
                 !checking &&
                 !(section === 1 ? orders : receipts).length && (
-                  <p>{l("No orders", "暂无订单")}</p>
+                  <div className="note section">
+                    <strong>
+                      {section === 1 && receipts.length
+                        ? l("No pending orders saved here", "本浏览器没有待处理的订单")
+                        : l("No orders saved in this browser", "本浏览器暂无已保存的订单")}
+                    </strong>
+                    <p>
+                      {l(
+                        "Missing an order from another device? Restore your latest encrypted backup to reveal it, or use the original deposit hash to check its status and request a refund after expiry.",
+                        "另一台设备的订单没显示？恢复最新加密备份才能揭晓；也可用原押金交易哈希核对状态，逾期后申请退款。",
+                      )}
+                    </p>
+                    <div className="stack">
+                      {health && zkPass && (
+                        <button
+                          className="wide primary"
+                          onClick={() => onBackup("load")}
+                        >
+                          {l("Restore an encrypted backup", "恢复加密备份")}
+                        </button>
+                      )}
+                      <button className="wide gray" onClick={onLookup}>
+                        {l("Look up a deposit by hash", "用交易哈希查询押金")}
+                      </button>
+                    </div>
+                  </div>
                 )}
             </>
           )}

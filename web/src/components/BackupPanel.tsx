@@ -54,11 +54,13 @@ export function BackupDialog({
   mode,
   change,
   close,
+  onLookup,
   unassigned,
 }: Props & {
   mode: BackupMode;
   change: (mode: BackupMode) => void;
   close: () => void;
+  onLookup: () => void;
   unassigned: number;
 }) {
   const save = mode === "save",
@@ -81,6 +83,7 @@ export function BackupDialog({
   const preview = save ? current : review;
   const coverage = review && backupCoverage(current, review);
   const complete = coverage?.complete && !unassigned;
+  const unmatchedOrders = coverage ? current.orders.length - coverage.receipts : 0;
   const orphanWarning = unassigned > 0 && (
     <p className="notice">
       {l(
@@ -383,6 +386,52 @@ export function BackupDialog({
                   " 个一次性账户。已有记录将合并。",
               )}
             </p>
+          )}
+          {review && !verify && (
+            <div className="stack">
+              <p className="notice">
+                {l(
+                  "This file can only restore orders saved when it was exported. This browser cannot tell whether you placed more orders later.",
+                  "只能恢复导出时已存入这份文件的订单。此浏览器无法判断你后来是否又下过单。",
+                )}
+              </p>
+              {unmatchedOrders > 0 && (
+                <p className="hint">
+                  {l(
+                    `${unmatchedOrders} order record(s) already here have no exact match in this file. Merging keeps your existing records.`,
+                    `本浏览器已有 ${unmatchedOrders} 条订单记录与文件不完全匹配，合并不会丢弃已有记录。`,
+                  )}
+                </p>
+              )}
+              <div className="stack">
+                <button
+                  type="button"
+                  className="wide gray"
+                  disabled={busy}
+                  onClick={() => {
+                    setReview(undefined);
+                    setReplace(false);
+                    setError("");
+                  }}
+                >
+                  {l("Choose another backup", "选另一份备份")}
+                </button>
+                <button
+                  type="button"
+                  className="wide gray"
+                  disabled={busy}
+                  onClick={onLookup}
+                >
+                  {l("Look up a deposit by hash", "用交易哈希查询押金")}
+                </button>
+              </div>
+              <p className="hint">
+                {l(
+                  "Lookup does not import this file or recover the secrets needed to reveal.",
+                  "查询不会导入这份文件，也无法找回揭晓所需的秘密。",
+                )}
+              </p>
+            </div>
           )}
           {!review && (
             <>
