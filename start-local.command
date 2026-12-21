@@ -38,8 +38,13 @@ export PUBLIC_BASE_URL="$NEXT_PUBLIC_API_BASE" HOST=127.0.0.1 PORT=4000
 echo "1/4  构建前端"
 (cd web && ./node_modules/.bin/next build) >"$LOGS/web-build.log" 2>&1
 echo "2/4  启动本地 BSC 测试网分叉"
+if ! FORK_BLOCK="$(ZEROXFOUR_FORK_LOG="$LOGS/fork-block.json" node scripts/fork-block.cjs)"; then
+  echo "无法确定 BSC 测试网分叉区块，诊断信息保存在 $LOGS。"
+  exit 1
+fi
+[[ "$FORK_BLOCK" =~ ^[0-9]+$ ]] || { echo "无效的分叉区块：$FORK_BLOCK"; exit 1; }
 cd "$DEV/startup"
-"$HH" node --hostname 127.0.0.1 --fork https://bsc-testnet-rpc.publicnode.com --fork-block-number 148973271 >"$LOGS/fork.log" 2>&1 &
+"$HH" node --hostname 127.0.0.1 --fork https://bsc-testnet-rpc.publicnode.com --fork-block-number "$FORK_BLOCK" >"$LOGS/fork.log" 2>&1 &
 pids+=($!)
 cd "$DEV"
 for i in {1..60}; do
