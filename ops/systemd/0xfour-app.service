@@ -1,0 +1,26 @@
+[Unit]
+Description=0xFour BSC testnet application (loopback)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=0xfour
+Group=0xfour
+WorkingDirectory=/opt/0xfour/current
+EnvironmentFile=/etc/0xfour/public.env
+LoadCredential=testnet-signer:/etc/0xfour/credentials/testnet-signer
+LoadCredential=testnet-relayer:/etc/0xfour/credentials/testnet-relayer
+StateDirectory=0xfour
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/node /opt/0xfour/current/scripts/run-beta-host.cjs app
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

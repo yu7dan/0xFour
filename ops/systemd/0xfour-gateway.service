@@ -1,0 +1,28 @@
+[Unit]
+Description=0xFour authenticated public HTTPS gateway
+After=network-online.target 0xfour-app.service
+Wants=network-online.target
+Requires=0xfour-app.service
+
+[Service]
+Type=simple
+User=0xfour-gateway
+Group=0xfour-gateway
+WorkingDirectory=/opt/0xfour/current
+EnvironmentFile=/etc/0xfour/public.env
+LoadCredential=access-hash:/etc/0xfour/credentials/access-hash
+StateDirectory=0xfour-gateway
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/node /opt/0xfour/current/scripts/run-beta-host.cjs gateway
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

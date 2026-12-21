@@ -28,8 +28,11 @@ const sources = [
     "check-deployment",
     "monitor-beta",
     "start-testnet",
+    "run-beta-host",
   ].map((n) => "scripts/" + n + ".cjs"),
   "ops/Caddyfile",
+  "ops/systemd/0xfour-app.service",
+  "ops/systemd/0xfour-gateway.service",
   "NOTICE.md",
 ];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");

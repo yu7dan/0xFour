@@ -181,6 +181,16 @@ node scripts/check-deployment.cjs testnet
 
 随后单独给启动器注入两把测试专用密钥，运行上文的 start-testnet.cjs。网页进程只收到公开字段，内存中只保留核对过的资源，重启时重新核验。只设置发布目录或只设置摘要时会拒绝启动。两者都未设置时，完整仓库仍可使用原有的临时 Next.js 构建模式。回滚前先停旧实例，保持持久卷、域名和链上部署不变，切换到已验证的兼容版本和对应的独立摘要后再启动。
 
+### 公网受邀公测：单台 Linux 主机
+
+仅使用已有且获授权的 Linux 主机、已有 DNS 域名、Node.js 24、Caddy 2，以及支持 `LoadCredential` 的 systemd。不要为了上线把同一个签名人兼任管理员的原始部署暴露到公网。先完成下节的角色分离，再用核验过的公网域名与更新后的卷构建包。只对外开放 80/443；3100/4100 保持回环。首次只邀请指定测试人员。
+
+- 在主机安装上文校验过的运行包，令 `/opt/0xfour/current` 指向不可被服务账户写入的版本目录。包文件默认仅属主可读：发布时只为服务所需的运行文件授予读权限，不要扩大凭据或状态卷权限。准备系统账户 `0xfour` 和 `0xfour-gateway`，不允许交互登录。模板默认用 `/usr/bin/node` 和 `/usr/bin/caddy`。
+- 将对应域名的已验证卷恢复到 `/var/lib/0xfour`，只交给应用账户。网关用独立的 `/var/lib/0xfour-gateway` 保存证书，不读取应用状态。先检查稀缺资源、现有服务及端口，不替换或清空已有卷。
+- 在 `/etc/0xfour/public.env` 保存两个**公开字段**：`ZEROXFOUR_WEB_ORIGIN` 和构建时的 `ZEROXFOUR_WEB_SHA256`。由部署负责人用受控的凭据管理方式，在 root 私有的 `/etc/0xfour/credentials/` 放置 `testnet-signer`、`testnet-relayer` 与 `access-hash`。systemd 按服务单独挂载；管理员、金库和部署密钥不得出现在主机。
+- 安装运行包中 `ops/systemd/` 下的两个 unit，执行 `systemd-analyze verify`。先启动应用，核对本机健康接口返回链号 97 及预期合约；再启动网关，验证匿名请求返回 401，受邀用户能进入并连接自己的测试钱包。验证通过后再启用开机启动。公网启动器拒绝本地演练域名和缺失的发布摘要。
+- 回滚时先停网关与应用，再切回已核验的版本和配套摘要，保留同一个状态卷，不启动第二个中继。若已发生链上权限变化，按下节处理，不能仅靠切换代码回滚。
+
 ### BSC 97 首次换签与回退
 
 仅在管理端项目目录运行 `node scripts/rotate-testnet.cjs <check|send|confirm> <split|rollback>`。先停止旧签名服务，核对本地待处理记录，保留原部署和可恢复的独立签名凭据。所有步骤均从本机环境读取相同的 ZEROXFOUR_ONLINE_ADDRESS。不要将凭据写进命令行、日志或托管包。

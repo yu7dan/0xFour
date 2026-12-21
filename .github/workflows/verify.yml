@@ -31,7 +31,7 @@ jobs:
         run: |
           npm --prefix backend run typecheck
           npm --prefix web run typecheck
-          node --test scripts/check-{backend,beta-web,orders,product,wallet,testnet,recovery,state,monitor,launch,exercise}.cjs
+          node --test scripts/check-{backend,beta-web,beta-host,orders,product,wallet,testnet,recovery,state,monitor,launch,exercise}.cjs
       - name: Verify proof and rebuild public demo
         run: |
           node scripts/check-public-proof.cjs
