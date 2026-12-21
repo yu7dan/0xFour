@@ -335,6 +335,7 @@
     <header>
       <nav>
         <a class="logo" href="./"><img src="cat.png" alt="" />0xFour</a
+        ><a id="live" href="./live/" data-zh="实时">Live</a
         ><a href="./proof/" data-zh="验证实验">Verify proof</a
         ><a class="repo" href="https://github.com/yu7dan/0xFour">GitHub ↗</a
         ><button id="lang">中文</button>
@@ -550,6 +551,7 @@
       function render() {
         videoStatus(!status.hidden);
         document.documentElement.lang = zh ? "zh-CN" : "en";
+        el("live").href = zh ? "./live/?lang=zh" : "./live/?lang=en";
         el("lang").textContent = zh ? "EN" : "中文";
         labels.forEach(([n, s]) => (n.textContent = zh ? n.dataset.zh : s));
         el("steps").replaceChildren(
