@@ -4,6 +4,11 @@
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 const path = require("node:path");
+// Load the app's TypeScript vault module through the backend's locked tsx.
+require("node:module").createRequire(
+  require.resolve("../backend/package.json"),
+)("tsx/cjs");
+const { DeviceVault } = require("../web/src/lib/deviceVault.ts");
 const { ethers } = require("../web/node_modules/ethers");
 const { markets, ts, height } = require("../docs/markets/fork.json");
 const build = process.argv[2];
@@ -71,6 +76,7 @@ function createChain() {
       [key(token1, accountA)]: 0n,
       [key(token1, accountB)]: ether("7"),
     },
+    positions: {},
     calls: [],
   };
 }
@@ -167,7 +173,12 @@ async function rpcAnswer(chain, call) {
       const k = "pos:" + key(token, owner);
       if (chain.failAllCalls || chain.failCalls.has(k))
         return fail("position unavailable");
-      return ok(ethers.AbiCoder.defaultAbiCoder().encode(["uint256"], [0]));
+      return ok(
+        ethers.AbiCoder.defaultAbiCoder().encode(
+          ["uint256"],
+          [chain.positions[k] ?? 0n],
+        ),
+      );
     }
     return fail("unexpected call " + sel);
   }
@@ -206,15 +217,129 @@ function detailFor(address) {
   };
 }
 
-async function openPage(browser, width) {
+// Build an encrypted device vault in node, holding one one-time account for the
+// project under test, then seed the exact storage bytes into a browser context.
+async function seededVault() {
+  const store = new Map();
+  const storage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+    clear: () => store.clear(),
+    key: () => null,
+    get length() {
+      return store.size;
+    },
+  };
+  const vault = await DeviceVault.open(storage, "create", password, async () => ({
+    label: "check",
+    createdAt: Date.now(),
+    secretDec: "123456789",
+    commitmentDec: "987654321",
+  }));
+  const oneTime = ethers.Wallet.createRandom();
+  await vault.savePosition({
+    owner: accountA,
+    id: [trading.token.address, oneTime.address].join("-").toLowerCase(),
+    tokenAddress: trading.token.address,
+    tokenSymbol: trading.token.symbol,
+    stealthAddress: oneTime.address,
+    stealthPrivateKey: oneTime.privateKey,
+    ephemeralPubKey: ethers.Wallet.createRandom().signingKey.compressedPublicKey,
+    viewTag: "0x31",
+    source: "reveal",
+    createdAt: Date.now(),
+  });
+  vault.lock();
+  return { entries: Object.fromEntries(store), stealthAddress: oneTime.address };
+}
+
+async function exerciseOneTime(browser, width, seeded) {
+  const { context, page, chain, errors } = await openPage(
+    browser,
+    width,
+    seeded.entries,
+  );
+  const positionKey = "pos:" + key(trading.token.address, seeded.stealthAddress);
+  chain.positions[positionKey] = ether("3");
+  const text = (value) => page.getByText(value, { exact: false }).first();
+  try {
+    await page.goto(
+      origin + "/#/token/" + trading.token.address.toLowerCase(),
+    );
+    await page.getByText(trading.token.name, { exact: true }).first().waitFor();
+    await connectWallet(page);
+    await unlockVault(page);
+    // The one-time tab is visible from the stored account, not its balance.
+    await page.getByRole("button", { name: "One-time", exact: true }).first().click();
+    await text("3 SHDW").waitFor();
+    const sell = page.getByRole("button", { name: "Sell all" }).first();
+    assert(await sell.isDisabled(), "minimum exit is still empty");
+    await page
+      .locator("label", { hasText: "Minimum BNB before relay fee" })
+      .locator("input")
+      .fill("0.01");
+    assert(await sell.isEnabled(), "confirmed one-time balance enables exit");
+
+    // One-time balance read fails: the account stays listed as unreadable and
+    // its exit buttons are disabled instead of being hidden as zero.
+    chain.failCalls.add(positionKey);
+    await page.reload();
+    await page.getByText(trading.token.name, { exact: true }).first().waitFor();
+    await page.getByRole("button", { name: "Connect wallet" }).first().click();
+    await page.getByRole("button", { name: /Browser wallet/ }).click();
+    await unlockVault(page);
+    await page.getByRole("button", { name: "One-time", exact: true }).first().click();
+    await text("One-time balances could not all be read").waitFor();
+    await text("balance unreadable").waitFor();
+    await page
+      .locator("label", { hasText: "Minimum BNB before relay fee" })
+      .locator("input")
+      .fill("0.01");
+    assert(await sell.isDisabled(), "unreadable balance must block the exit");
+    const withdraw = page
+      .getByRole("button", { name: "Withdraw tokens" })
+      .first();
+    assert(await withdraw.isDisabled());
+    await checkWidth(page);
+
+    // Recovery restores the amount and re-enables the exit.
+    chain.failCalls.delete(positionKey);
+    await page
+      .getByRole("button", { name: /Retry balances/ })
+      .first()
+      .click();
+    await text("One-time balances could not all be read").waitFor({
+      state: "detached",
+    });
+    await text("3 SHDW").waitFor();
+    assert(await sell.isEnabled());
+    assert.deepEqual(errors, []);
+    console.log("One-time account browser check passed at width", width);
+  } catch (error) {
+    console.error("One-time check failed at width", width);
+    console.error("Page errors:", errors);
+    console.error(
+      "Page text:",
+      (await page.locator("body").innerText().catch(() => "")).slice(0, 2000),
+    );
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
+async function openPage(browser, width, entries) {
   const context = await browser.newContext({
     viewport: { width, height: 900 },
     locale: "en-US",
     serviceWorkers: "block",
   });
   await context.addInitScript(
-    ({ account }) => {
+    ({ account, entries }) => {
       localStorage.setItem("four-lang", "en");
+      if (entries)
+        for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v);
       const listeners = {};
       window.__wallet = {
         account,
@@ -242,7 +367,7 @@ async function openPage(browser, width) {
         },
       };
     },
-    { account: accountA },
+    { account: accountA, entries: entries || null },
   );
   const chain = createChain();
   const page = await context.newPage();
@@ -500,7 +625,10 @@ async function main() {
     executablePath ? { executablePath } : {},
   );
   try {
+    const seeded = await seededVault();
     for (const width of [375, 1280]) await exercise(browser, width);
+    for (const width of [375, 1280])
+      await exerciseOneTime(browser, width, seeded);
   } finally {
     await browser.close();
   }
