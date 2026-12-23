@@ -44,13 +44,19 @@ async function checkMarkets(m, profile, data) {
     const start = performance.now();
     const list = await app.request("/api/tokens");
     if (!list.ok) throw new ConfigError("Could not load market data");
-    const { tokens, blockTimestamp } = await list.json();
+    const { tokens, blockTimestamp, historyGaps } = await list.json();
     if (
       !Array.isArray(tokens) ||
       !Number.isSafeInteger(blockTimestamp) ||
       blockTimestamp <= 0
     )
       throw new ConfigError("Incomplete market response");
+    if (
+      historyGaps !== undefined &&
+      (!Array.isArray(historyGaps) ||
+        !historyGaps.every((n) => Number.isSafeInteger(n) && n > 0))
+    )
+      throw new ConfigError("Incomplete history gap report");
     const listMs = Math.round(performance.now() - start);
     // Limit full detail probes to one project per visible phase.
     const phases = new Set();
@@ -73,6 +79,7 @@ async function checkMarkets(m, profile, data) {
       launches: tokens.length,
       listMs,
       checkedStages: [...phases],
+      historyGaps: historyGaps ?? [],
     });
   } finally {
     provider?.destroy();
