@@ -1,7 +1,7 @@
 "use client";
 import { OrderResult } from "./OrderResult";
 import { BackupPanel, type BackupMode } from "./BackupPanel";
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { ethers } from "ethers";
 import { DICT, Lang } from "@/lib/i18n";
 import {
@@ -9,7 +9,6 @@ import {
   LocalReceipt,
   StealthPosition,
   TokenItem,
-  ZEROXFOUR_ROUTER_ABI,
   ZkIdentityPass,
   createRandomZkPass,
   deriveZkPassFromSignature,
@@ -19,7 +18,13 @@ import {
 } from "@/lib/api";
 
 import { Coin, Bnb, Copy, KV, Icon } from "./UI";
-import { ERC20_ABI } from "@/lib/api";
+import {
+  fundsReading,
+  positionReading,
+  tokenReading,
+  type BalanceReading,
+} from "@/lib/portfolio";
+import { usePortfolio } from "@/lib/usePortfolio";
 import { orderStatus, type OrderStatus, type StatusMap } from "@/lib/lifecycle";
 import {
   buildOrderQueue,
@@ -90,7 +95,6 @@ export function VaultView({
   const settled = receipts.find((r) => r.commitId === resultId);
   const [refundReview, reviewRefund] = useState<RefundReview>();
   const [busy, setBusy] = useState(false);
-  const [balances, setBalances] = useState<Record<string, bigint>>({});
   const [tab, setTab] = useState(0);
   const [queueFilter, setQueueFilter] = useState<QueueFilter>("all");
   const section = showOrders ? 1 : tab;
@@ -99,56 +103,14 @@ export function VaultView({
     if (value !== 1) setTab(value);
     if ((value === 1) !== showOrders) onOrders(value === 1);
   }
-  const [bnb, setBnb] = useState<bigint | null>(null);
-
-  useEffect(() => {
-    if (!health) return;
-    let cancelled = false;
-    async function loadOnChain() {
-      const provider = new ethers.JsonRpcProvider(health!.rpcUrl, undefined, {
-        cacheTimeout: -1,
-      });
-      const router = new ethers.Contract(
-        health!.addresses.router,
-        ZEROXFOUR_ROUTER_ABI,
-        provider,
-      );
-
-      const balMap: Record<string, bigint> = {};
-      await Promise.all(
-        stealthPositions.map(async (p) => {
-          try {
-            const b = await router.stealthBalances(
-              p.tokenAddress,
-              p.stealthAddress,
-            );
-            balMap[p.id] = BigInt(b);
-          } catch {
-            balMap[p.id] = 0n;
-          }
-        }),
-      );
-
-      await Promise.all(
-        tokens.map(async (tk) => {
-          try {
-            balMap[tk.address] = await new ethers.Contract(
-              tk.address,
-              ERC20_ABI,
-              provider,
-            ).balanceOf(walletAddr);
-          } catch {}
-        }),
-      );
-      const funds = await provider.getBalance(walletAddr).catch(() => null);
-      if (!cancelled) setBnb(funds);
-      if (!cancelled) setBalances(balMap);
-    }
-    loadOnChain().catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [health, stealthPositions, tokens, walletAddr]);
+  // Reads every balance in one scope-pinned pass. Failures stay unknown
+  // instead of becoming zero, and a stale account/chain reply is dropped.
+  const holdings = usePortfolio(health, walletAddr, tokens, stealthPositions);
+  const funds = fundsReading(holdings);
+  const loadingBalances =
+    holdings.status === "loading" || holdings.status === "idle";
+  const balanceProblem =
+    holdings.status === "partial" || holdings.status === "unavailable";
 
   async function handleDerivePass() {
     setBusy(true);
@@ -200,8 +162,24 @@ export function VaultView({
         )),
   );
 
-  const list = tokens.filter((a) => balances[a.address] > 0n);
-  const positions = stealthPositions.filter((p) => balances[p.id] > 0n);
+  // A confirmed zero stays hidden. Unknown balances are listed as unreadable
+  // so a failed read can never look like an empty portfolio.
+  const list = tokens.flatMap((a) => {
+    const reading = tokenReading(holdings, a.address);
+    if (reading.state === "known" && reading.value === 0n) return [];
+    return [{ token: a, reading }];
+  });
+  const positions = stealthPositions.flatMap((p) => {
+    const reading = positionReading(holdings, p.id);
+    if (reading.state === "known" && reading.value === 0n) return [];
+    return [{ position: p, reading }];
+  });
+  const balanceText = (reading: BalanceReading) =>
+    reading.state === "known"
+      ? fmtCompactNum(ethers.formatEther(reading.value), 6)
+      : reading.state === "loading"
+        ? "…"
+        : "—";
   const renderReceipt = (
     r: LocalReceipt,
     state: OrderStatus,
@@ -328,39 +306,84 @@ export function VaultView({
             ))}
           </div>
           {section === 0 ? (
-            <>
-              {list.map((a) => (
-                <div key={a.address} className="between section">
-                  <Coin token={a} />
-                  <button
-                    className="gray"
-                    onClick={() => onSelectToken(a.address)}
-                  >
-                    {fmtCompactNum(ethers.formatEther(balances[a.address]), 6)}{" "}
-                    ↗
-                  </button>
-                </div>
-              ))}
-              {section === 0 &&
-                positions.map((pos) => (
+            loadingBalances ? (
+              <p role="status">{l("Loading balances…", "正在读取余额…")}</p>
+            ) : (
+              <>
+                {balanceProblem && (
+                  <div className="notice section" role="alert">
+                    <p>
+                      {holdings.status === "unavailable"
+                        ? l(
+                            "Wallet and token balances could not be read from the network. Nothing here means the balance is zero.",
+                            "暂时无法从网络读取钱包和代币余额。这里未显示并不代表余额为零。",
+                          )
+                        : l(
+                            "Some balances could not be read. Amounts already read are shown below; retry before relying on the missing ones.",
+                            "部分余额读取失败。已读取的金额仍显示在下方；在依赖未确认金额前请先重试。",
+                          )}
+                    </p>
+                    <button className="mini gray" onClick={holdings.reload}>
+                      <Icon name="refresh-cw" />{" "}
+                      {l("Retry balances", "重试读取余额")}
+                    </button>
+                  </div>
+                )}
+                {list.map(({ token: a, reading }) => (
+                  <div key={a.address} className="between section">
+                    <div>
+                      <Coin token={a} />
+                      {reading.state === "unknown" && (
+                        <small>
+                          {" "}
+                          · {l("balance unreadable", "余额未确认")}
+                        </small>
+                      )}
+                    </div>
+                    <button
+                      className="gray"
+                      onClick={() => onSelectToken(a.address)}
+                      title={
+                        reading.state === "unknown"
+                          ? l("Balance unreadable", "余额未确认")
+                          : undefined
+                      }
+                    >
+                      {balanceText(reading)} ↗
+                    </button>
+                  </div>
+                ))}
+                {positions.map(({ position: pos, reading }) => (
                   <div key={pos.id} className="between section">
                     <div>
                       {pos.tokenSymbol} · {l("One-time", "一次性")}
                       <br />
-                      <small>{shortAddr(pos.stealthAddress)}</small>
+                      <small>
+                        {shortAddr(pos.stealthAddress)}
+                        {reading.state === "unknown" &&
+                          " · " + l("balance unreadable", "余额未确认")}
+                      </small>
                     </div>
                     <button
                       className="gray"
                       onClick={() => onSelectToken(pos.tokenAddress)}
+                      title={
+                        reading.state === "unknown"
+                          ? l("Balance unreadable", "余额未确认")
+                          : undefined
+                      }
                     >
-                      {fmtCompactNum(ethers.formatEther(balances[pos.id]), 6)} ↗
+                      {balanceText(reading)} ↗
                     </button>
                   </div>
                 ))}
-              {!list.length && !positions.length && (
-                <p>{l("No tokens here yet", "暂无代币")}</p>
-              )}
-            </>
+                {holdings.status === "ready" &&
+                  !list.length &&
+                  !positions.length && (
+                    <p>{l("No tokens here yet", "暂无代币")}</p>
+                  )}
+              </>
+            )
           ) : section === 1 ? (
             queue.items.length === 0 ? (
               <div className="empty queue-empty">
@@ -544,9 +567,27 @@ export function VaultView({
             <small>{l("Available balance", "可用余额")}</small>
             <h2>
               <Bnb>
-                {bnb == null ? "—" : fmtCompactNum(ethers.formatEther(bnb), 6)}
+                {funds.state === "known"
+                  ? fmtCompactNum(ethers.formatEther(funds.value), 6)
+                  : funds.state === "loading"
+                    ? "…"
+                    : "—"}
               </Bnb>
             </h2>
+            {funds.state === "unknown" && (
+              <small role="status">
+                {l("Balance unreadable", "余额未确认")}
+              </small>
+            )}
+            {balanceProblem && (
+              <button
+                className="wide mini gray"
+                onClick={holdings.reload}
+                aria-label={l("Retry balances", "重试读取余额")}
+              >
+                <Icon name="refresh-cw" /> {l("Retry balances", "重试读取余额")}
+              </button>
+            )}
             <button className="wide gray" onClick={() => setSection(1)}>
               {l("Review orders", "查看订单")}
             </button>
