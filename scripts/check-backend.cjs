@@ -501,3 +501,89 @@ test("an empty log cursor from one market node never substitutes for a different
   assert.deepEqual(await scan(node(), expected), expected);
   assert.equal(calls, 2);
 });
+
+test("a pruned block is isolated and disclosed instead of failing the whole scan", async () => {
+  const pruned = () =>
+    Object.assign(Error("could not coalesce error"), {
+      info: { error: { code: 4444, message: "pruned history unavailable" } },
+    });
+  const store = new History(5);
+  const ranges = [];
+  const events = [1, 6, 12, 16];
+  const page = async (a, b) => {
+    ranges.push([a, b]);
+    if (a <= 12 && b >= 12) throw pruned();
+    return events.filter((n) => n >= a && n <= b).map((n) => row(n));
+  };
+  const rows = await store.read("market", 1, head(19), hashAt, page);
+  assert.deepEqual(rows.map((r) => r.blockNumber), [1, 6, 16]);
+  assert.deepEqual(store.missing("market"), [12]);
+  // The failing page was split until only the unreadable block remained.
+  assert(ranges.some(([a, b]) => a === 12 && b === 12));
+  // A non-pruned failure still rejects and does not advance the cursor.
+  const errors = new History(5);
+  await assert.rejects(
+    errors.read("market", 1, head(19), hashAt, async (a, b) => {
+      if (a <= 12 && b >= 12) throw Error("transport down");
+      return events.filter((n) => n >= a && n <= b).map((n) => row(n));
+    }),
+    /transport down/,
+  );
+  assert.deepEqual(errors.missing("market"), []);
+});
+
+test("pruned gaps carry forward with new heads and heal once the node recovers", async () => {
+  const pruned = () =>
+    Object.assign(Error("pruned"), {
+      error: { code: "4444", message: "pruned history unavailable" },
+    });
+  const store = new History(5);
+  let broken = true;
+  const events = [1, 6, 12, 16, 21, 26];
+  const page = async (a, b) => {
+    if (broken && a <= 12 && b >= 12) throw pruned();
+    return events.filter((n) => n >= a && n <= b).map((n) => row(n));
+  };
+  const first = await store.read("launches", 1, head(19), hashAt, page);
+  assert.deepEqual(first.map((r) => r.blockNumber), [1, 6, 16]);
+  assert.deepEqual(store.missing("launches"), [12]);
+  // New head: still pruned, gap kept, new rows appended.
+  const next = await store.read("launches", 1, head(24), hashAt, page);
+  assert.deepEqual(next.map((r) => r.blockNumber), [1, 6, 16, 21]);
+  assert.deepEqual(store.missing("launches"), [12]);
+  // Node recovers: the previously hidden block joins the snapshot.
+  broken = false;
+  const healed = await store.read("launches", 1, head(26), hashAt, page);
+  assert.deepEqual(healed.map((r) => r.blockNumber), [1, 6, 12, 16, 21, 26]);
+  assert.deepEqual(store.missing("launches"), []);
+});
+
+test("a snapshot reports the union of pruned blocks from its own streams", async () => {
+  const { snapshot } = require("../backend/src/history.ts");
+  const h = head(20);
+  const node = () => ({ getBlock: async () => h });
+  const filter = (name, topic) => ({
+    fragment: { name },
+    getTopicFilter: async () => [topic],
+  });
+  // queryFilter is called as (filter, start, end) by the snapshot reader.
+  const prunedPage = async (_filter, a, b) => {
+    if (a <= 12 && b >= 12)
+      throw Object.assign(Error("pruned"), { code: 4444 });
+    return [];
+  };
+  const snap = snapshot(node(), h);
+  await snap.logs(
+    { target: "sample-TokenCreated", queryFilter: prunedPage },
+    filter("TokenCreated", "0x12"),
+    1,
+  );
+  assert.deepEqual(snap.missing(), [12]);
+  // Another stream with no gaps does not hide the first stream's gap.
+  await snap.logs(
+    { target: "sample-TradeExecuted", queryFilter: async () => [] },
+    filter("TradeExecuted", "0x34"),
+    1,
+  );
+  assert.deepEqual(snap.missing(), [12]);
+});

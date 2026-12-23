@@ -11,12 +11,22 @@ export const TOKEN_CREATED =
 type Head = Pick<Block, "number" | "hash" | "parentHash">;
 type Row = { blockNumber: number; index: number; blockHash: string };
 type Page<T> = (start: number, end: number) => Promise<T[]>;
-type Snapshot<T> = { head: Head; rows: T[] };
+type Snapshot<T> = { head: Head; rows: T[]; missing: number[] };
+
+// A history node can drop logs for individual old blocks and answer
+// "pruned history unavailable" for any range that includes them.
+export function isPrunedHistory(error: any): boolean {
+  const code =
+    error?.info?.error?.code ?? error?.error?.code ?? error?.code;
+  if (Number(code) === 4444) return true;
+  return /pruned history unavailable/i.test(String(error?.message ?? ""));
+}
 
 export class History<T extends Row> {
   private streams = new Map<string, Snapshot<T>>();
   private pending = new Map<string, Promise<T[]>>();
   private tails = new Map<string, Promise<T[]>>();
+  private gaps = new Map<string, number[]>();
   constructor(
     private span = 1000,
     private capacity = 256,
@@ -26,6 +36,11 @@ export class History<T extends Row> {
       throw Error("Invalid history parallelism");
     if (!Number.isSafeInteger(span) || span < 1 || span > 10000)
       throw Error("Invalid LOG_BLOCK_SPAN");
+  }
+
+  // Blocks whose logs this node could not serve, as of the last scan.
+  missing(key: string): number[] {
+    return (this.gaps.get(key) ?? []).slice();
   }
 
   async read(
@@ -58,7 +73,34 @@ export class History<T extends Row> {
       this.pending.set(id, task);
     }
     // Response formatters may reverse the array in place.
-    return (await task).slice();
+    const rows = await task;
+    // Publish gaps under the caller's key as well as the internal stream id.
+    this.gaps.set(key, this.gaps.get(stream) ?? []);
+    return rows.slice();
+  }
+
+  // Read one page; if the node reports pruned history, split the range until
+  // only the unreadable blocks remain. Those blocks are recorded in `missing`
+  // so callers can disclose the gap; every other page failure still throws.
+  private async collect(
+    page: Page<T>,
+    first: number,
+    end: number,
+    missing: number[],
+  ): Promise<T[]> {
+    try {
+      return await page(first, end);
+    } catch (error) {
+      if (!isPrunedHistory(error)) throw error;
+      if (first === end) {
+        missing.push(first);
+        return [];
+      }
+      const mid = Math.floor((first + end) / 2);
+      const left = await this.collect(page, first, mid, missing);
+      const right = await this.collect(page, mid + 1, end, missing);
+      return left.concat(right);
+    }
   }
 
   private async scan(
@@ -72,6 +114,7 @@ export class History<T extends Row> {
     if (previous?.head.hash === head.hash) return previous!.rows;
     let start = from;
     let rows: T[] = [];
+    let missing: number[] = [];
     if (previous && previous.head.number < head.number) {
       const old = previous.head;
       const ancestor =
@@ -81,6 +124,19 @@ export class History<T extends Row> {
       if (old.hash === ancestor) {
         rows = previous.rows.slice();
         start = old.number + 1;
+        // Retry earlier gaps: a node may restore logs, and a recovered block
+        // must join the snapshot instead of staying hidden forever.
+        for (const block of previous.missing) {
+          let batch: T[];
+          try {
+            batch = await page(block, block);
+          } catch (error) {
+            if (!isPrunedHistory(error)) throw error;
+            missing.push(block);
+            continue;
+          }
+          rows.push(...batch);
+        }
       }
     }
     while (start <= head.number) {
@@ -88,11 +144,17 @@ export class History<T extends Row> {
       for (let i = 0; i < this.parallel && start <= head.number; i++) {
         const first = start;
         const end = Math.min(first + this.span - 1, head.number);
-        pages.push({ first, end, request: Promise.resolve().then(() => page(first, end)) });
+        pages.push({ first, end });
         start = end + 1;
       }
       // Drain the whole window on failure before allowing a queued retry.
-      const results = await Promise.allSettled(pages.map(p => p.request));
+      const results = await Promise.allSettled(
+        pages.map((p) =>
+          Promise.resolve().then(() =>
+            this.collect(page, p.first, p.end, missing),
+          ),
+        ),
+      );
       for (const [i, result] of results.entries()) {
         if (result.status === "rejected") throw result.reason;
         const { first, end } = pages[i];
@@ -118,12 +180,17 @@ export class History<T extends Row> {
     // Publish only complete scans. A failed page must never advance the cursor.
     if ((await hashAt(head.number)) !== head.hash)
       throw Error("Chain changed during scan");
+    rows.sort(
+      (a, b) => a.blockNumber - b.blockNumber || a.index - b.index,
+    );
+    missing = [...new Set(missing)].sort((a, b) => a - b);
     if (this.streams.get(key) === previous) {
       this.streams.delete(key);
-      this.streams.set(key, { head, rows });
+      this.streams.set(key, { head, rows, missing });
       if (this.streams.size > this.capacity)
         this.streams.delete(this.streams.keys().next().value!);
     }
+    this.gaps.set(key, missing);
     return rows;
   }
 }
@@ -148,6 +215,7 @@ export function snapshot(provider: JsonRpcProvider, head: Block) {
   }
   const { history, launches } = stores;
   const ancestors = new Map<number, Promise<string>>();
+  const missingByKey = new Map<string, number[]>();
   async function hash(height: number) {
     const block = await provider.getBlock(height);
     if (!block?.hash) throw Error("Missing block");
@@ -167,9 +235,19 @@ export function snapshot(provider: JsonRpcProvider, head: Block) {
         await filter.getTopicFilter(),
       ]);
       const store = filter.fragment.name === "TokenCreated" ? launches : history;
-      return store.read(key, from, head, hashAt, (start, end) =>
+      const rows = await store.read(key, from, head, hashAt, (start, end) =>
         contract.queryFilter(filter, start, end),
       );
+      missingByKey.set(key, store.missing(key));
+      return rows;
+    },
+    // Blocks whose logs this node pruned while serving the streams read in
+    // this snapshot. Callers must disclose these gaps, never treat them as
+    // an empty history.
+    missing(): number[] {
+      return [
+        ...new Set([...missingByKey.values()].flat()),
+      ].sort((a, b) => a - b);
     },
     async verify() {
       if ((await hash(head.number)) !== head.hash)

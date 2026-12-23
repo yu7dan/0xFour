@@ -570,7 +570,12 @@ export function createMarketApi(
         );
       }
       await chain.verify();
-      const payload = { tokens: items, blockTimestamp: latestTs };
+      const gaps = chain.missing();
+      const payload = {
+        tokens: items,
+        blockTimestamp: latestTs,
+        ...(gaps.length ? { historyGaps: gaps } : {}),
+      };
       tokensListCache.clear();
       tokensListCache.set(cacheKey, { ts: Date.now(), data: payload });
       return c.json(payload);
@@ -611,8 +616,20 @@ export function createMarketApi(
       const createLogs = created.filter(
         (log: any) => log.args.token === tokenAddr,
       );
-      if (!createLogs.length)
+      if (!createLogs.length) {
+        // A pruned block is not proof that the project was never created.
+        const gaps = chain.missing();
+        if (gaps.length)
+          return c.json(
+            {
+              error:
+                "History node is missing logs for some blocks. Retry later.",
+              historyGaps: gaps,
+            },
+            503,
+          );
         return c.json({ error: "Token not found on this OpenFourCore" }, 404);
+      }
 
       const [
         tradeLogs,
