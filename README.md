@@ -45,7 +45,9 @@ node scripts/setup.mjs
 ./start-local.command
 ```
 
-Setup checks out pinned upstream sources, installs locked dependencies, generates **demo-only** proving material and compiles the contracts. The launcher builds the app, forks block 148973271, deploys on chain 31337 and seeds sample markets. Open [127.0.0.1:3000](http://127.0.0.1:3000). Ports 3000, 4000 and 8545 must be free. Keep the services on loopback. Ctrl+C stops the demo. Relaunching creates a new chain with fresh state.
+Setup installs the pinned upstream sources and dependencies, generates **demo-only** proving material and compiles the contracts. The launcher builds the app, selects a recent BSC testnet block and seeds markets on a local chain (31337). Open [127.0.0.1:3000](http://127.0.0.1:3000). Ports 3000, 4000 and 8545 must be free. Keep the services on loopback. Ctrl+C stops the demo. Relaunching creates a new chain with fresh state.
+
+By default the fork starts six blocks behind the testnet head. The launcher checks the network, block and upstream Registry storage before starting Hardhat. It prints the block number and hash and saves diagnostics in the temporary log folder. To replay a specific block, set `ZEROXFOUR_FORK_BLOCK` to a decimal height from 148973271 through the current head. Old blocks, including the original 148973271 snapshot, may require archive access. If the public RPC refuses the read, leave the override unset for a fresh demo.
 
 ## Verify launch behavior
 
@@ -100,7 +102,7 @@ node scripts/check-wallet.cjs
 node scripts/check-public-proof.cjs
 node scripts/export-markets.cjs  # check the tracked snapshot offline
 node scripts/check-web.cjs       # isolated build, safe while a demo is running
-node --test scripts/check-testnet.cjs scripts/check-monitor.cjs scripts/check-state.cjs scripts/check-recovery.cjs
+node --test scripts/check-testnet.cjs scripts/check-monitor.cjs scripts/check-state.cjs scripts/check-recovery.cjs scripts/check-fork-block.cjs
 node --test scripts/check-gateway.cjs   # optional, requires Caddy 2 and OpenSSL
 npm --prefix web run typecheck
 npm --prefix backend run typecheck
