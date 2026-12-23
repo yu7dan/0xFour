@@ -387,3 +387,90 @@ test("readBalance validates address, uses fallback, and formats exact tBNB", asy
   assert.ok(seenUrls.some((url) => url.includes("data-seed")));
   await assert.rejects(api.readBalance("0x1234"), /address/i);
 });
+
+// Encode the same flat Core.tokens return and privacy view used by the backend.
+// Exercise the independent browser decoder without requiring any production RPC.
+function projectReader({ timestamp = 220, phase = 1, gated = false, overrides = {} } = {}) {
+  const { ethers } = require("../backend/node_modules/ethers");
+  const abi = ethers.AbiCoder.defaultAbiCoder();
+  const unit = ethers.parseEther;
+  const token = "0x" + "a".repeat(40), vault = "0x" + "b".repeat(40);
+  const custom = "0x" + "c".repeat(40), creator = "0x" + "d".repeat(40);
+  const wrap = "0xae13d989dac2f0debff460ac112a837c89baa7cd";
+  const values = {
+    tokens: abi.encode([
+      "uint32","address","uint256","address","string","string","uint256","uint256",
+      "uint256",...Array(7).fill("address"),"uint256","bool","bool","bool",
+    ], [1,creator,900040001n,token,"试验 Orbit","ORB",unit("1000000"),unit("800000"),
+      unit("0.1"),wrap,vault,creator,creator,creator,creator,custom,150000001,true,false,false]),
+    getPrivacyConfig: abi.encode(
+      ["uint64","uint64","bytes32","uint256","address","address"],
+      [120,220,gated ? "0x" + "1".repeat(64) : ethers.ZeroHash,unit("8000"),
+        "0x385c033e75f8000461b00c7472f56a8c6ef100d9","0x55ed59ce6913135441ba5f706734cab2ef1c5343"]),
+    phase, remainingForSale: phase === 3 ? 0n : unit("599999.999999999999999999"),
+    totalRaised: unit("0.050000000000000001"), migrated: Number(phase === 3),
+    revealCount: 2, openTradeCount: 3,
+    ...overrides,
+  };
+  const read = async (to, data) => {
+    for (const [name, value] of Object.entries(values)) {
+      const sig = name === "tokens" ? "tokens(address)" : name + "()";
+      if (data.slice(0,10) !== ethers.id(sig).slice(0,10)) continue;
+      if (name === "tokens") {
+        assert.equal(data.slice(10), token.slice(2).padStart(64,"0"));
+        assert.equal(to, CORE);
+      } else assert.equal(to, ["phase","totalRaised","remainingForSale"].includes(name) ? vault : custom);
+      return typeof value === "string" ? value : abi.encode(["uint256"], [value]);
+    }
+    throw Error("Unexpected method");
+  };
+  return { token, snapshot: load => load(read, 150000002, timestamp) };
+}
+
+test("project links stay readable beyond the recent launch window and match exact phase boundaries", async () => {
+  const { readProject } = await import("../docs/live/project.mjs");
+  for (const [timestamp,phase,stage] of [[119,1,"commit"],[120,1,"reveal"],[220,1,"curve"],[221,3,"pool"]]) {
+    const { token,snapshot } = projectReader({timestamp,phase,gated:true});
+    const view = await readProject(token,snapshot);
+    assert.equal(view.name,"试验 Orbit");
+    assert.equal(view.stage,stage);
+    assert.equal(view.raised,"0.050000000000000001");
+    assert.equal(view.remaining,phase === 3 ? "0" : "599999.999999999999999999");
+    assert.equal(view.soldBps,phase === 3 ? 10000 : 2500);
+    assert.equal(view.gated,true);
+    assert.equal(view.cap,"8000");
+  }
+});
+
+test("the live project view rejects invalid addresses, malformed ABI, impossible supply and wrong deployment", async () => {
+  const { readProject } = await import("../docs/live/project.mjs");
+  let requests = 0;
+  await assert.rejects(readProject("not-a-token", () => { requests++; }));
+  assert.equal(requests,0);
+  for (const overrides of [
+    { tokens:"0x" }, { tokens:"0x" + "0".repeat(64*24) },
+    { getPrivacyConfig:"0x" + "0".repeat(384) },
+    { remainingForSale:10n**30n }, { migrated:2n },
+  ]) {
+    const {token,snapshot} = projectReader({overrides});
+    await assert.rejects(readProject(token,snapshot));
+  }
+});
+
+test("project snapshots pin all reads to the same block and reject a changed canonical hash", async () => {
+  let blockReads = 0;
+  globalThis.fetch = async (_, {body}) => {
+    const req = JSON.parse(body);
+    if (req.method === "eth_chainId") return reply(req, "0x61");
+    if (req.method === "eth_blockNumber") return reply(req, "0x9000003");
+    if (req.method === "eth_call") {
+      assert.equal(req.params[1], "0x9000000");
+      return reply(req,"0x00");
+    }
+    assert.equal(req.method, "eth_getBlockByNumber");
+    assert.equal(req.params[0], "0x9000000");
+    return reply(req,{number:req.params[0],timestamp:"0x11111",hash:"0x"+String(++blockReads).repeat(64)});
+  };
+  await assert.rejects(api.projectSnapshot(call => call(CORE,"0x12345678")), /Snapshot replaced/);
+  assert.equal(blockReads,2);
+});
