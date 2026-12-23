@@ -455,16 +455,26 @@ async function main() {
     await second.getByText("私密资产").first().waitFor();
     await page.getByText("私密资产").first().waitFor({ timeout: 15000 });
     assert.equal(await page.getByText("可用余额").count(), 0);
-    await second.close();
-    // Locking the remaining tab broadcasts again, and unlock restores balances.
+    // Unlock the first tab while the locked second tab keeps polling its idle
+    // timer. A locked tab must stay silent, so 12 s of ticks (2+ intervals)
+    // must not re-lock the page that was just unlocked.
     await openVault(page);
     await page.getByText("可用余额").first().waitFor();
+    await page.waitForTimeout(12000);
+    assert(
+      (await page.getByText("可用余额").count()) > 0,
+      "a locked idle tab must not re-lock another tab",
+    );
+    await second.close();
+    // Closing a tab does not lock the remaining tab; an explicit lock does.
+    await page.waitForTimeout(6000);
+    assert((await page.getByText("可用余额").count()) > 0, "closing a tab kept the other unlocked");
     await page.getByRole("button", { name: /^锁定$/ }).first().click();
     await page.getByText("私密资产").first().waitFor();
     assert.equal(await page.getByText("可用余额").count(), 0);
     await openVault(page);
     await page.getByText("可用余额").first().waitFor();
-    log("cross-tab lock broadcast and unlock verified");
+    log("cross-tab lock broadcast, idle silence and unlock verified");
 
   } finally {
     console.log("page errors:", errors.length ? errors : "none");
