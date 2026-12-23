@@ -9,8 +9,10 @@ import {
 import { createRandomZkPass } from "@/lib/api";
 import {
   DeviceVault,
+  broadcastLock,
   deviceMode,
   idleMs,
+  lockKey,
   privateKeys,
 } from "@/lib/deviceVault";
 import { Dialog, Icon } from "./UI";
@@ -38,11 +40,20 @@ export function useDeviceLock() {
     session?.snapshot ?? noSession,
     noSession,
   );
-  const lock = useCallback(() => {
+  const lockLocal = useCallback(() => {
     session?.lock();
     setSession(null);
     showPrompt(false);
   }, [session]);
+  // An explicit lock, disconnect, account change or idle timeout also locks
+  // every other tab on this browser. A lock already coming from another tab
+  // must not echo back, and closing one tab leaves the others open.
+  const lock = useCallback(() => {
+    lockLocal();
+    try {
+      broadcastLock(localStorage);
+    } catch {}
+  }, [lockLocal]);
   useEffect(() => {
     checkLegacy();
     let lastActive = Date.now();
@@ -54,26 +65,30 @@ export function useDeviceLock() {
       lastActive = Date.now();
     };
     const storage = (e: StorageEvent) => {
-      if (e.key === null || privateKeys.some((k) => k === e.key)) {
-        lock();
+      if (
+        e.key === null ||
+        e.key === lockKey ||
+        privateKeys.some((k) => k === e.key)
+      ) {
+        lockLocal();
         checkLegacy();
       }
     };
     const timer = setInterval(check, 5000);
     window.addEventListener("pointerdown", activity);
     window.addEventListener("keydown", activity);
-    window.addEventListener("pagehide", lock);
+    window.addEventListener("pagehide", lockLocal);
     window.addEventListener("storage", storage);
     document.addEventListener("visibilitychange", check);
     return () => {
       clearInterval(timer);
       window.removeEventListener("pointerdown", activity);
       window.removeEventListener("keydown", activity);
-      window.removeEventListener("pagehide", lock);
+      window.removeEventListener("pagehide", lockLocal);
       window.removeEventListener("storage", storage);
       document.removeEventListener("visibilitychange", check);
     };
-  }, [lock, checkLegacy]);
+  }, [lock, lockLocal, checkLegacy]);
   return {
     vault: data ? session : null,
     data,

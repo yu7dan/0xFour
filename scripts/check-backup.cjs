@@ -441,3 +441,19 @@ test("vault imports preserve submission evidence through older drafts, confirmat
   ])
     await assert.rejects(validateVault(pack(invalid), scope, commit));
 });
+
+test("a lock broadcast changes a dedicated key without touching the vault", async () => {
+  const { lockKey, broadcastLock, privateKeys } = require("../web/src/lib/deviceVault.ts");
+  assert.equal(privateKeys.includes(lockKey), false, "lock key is not vault data");
+  const written = [];
+  const store = {
+    setItem: (k, v) => written.push([k, v]),
+  };
+  broadcastLock(store);
+  broadcastLock(store);
+  assert.deepEqual(written.map(([k]) => k), [lockKey, lockKey]);
+  assert.notEqual(written[0][1], written[1][1], "every lock signal is a change");
+  assert(!written[0][1].includes(wallet.slice(2, 8)), "no account data in the signal");
+  // Storage failures never break a local lock.
+  broadcastLock({ setItem: () => { throw Error("QuotaExceededError"); } });
+});
