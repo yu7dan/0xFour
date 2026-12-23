@@ -82,6 +82,70 @@
 
       <div class="layout">
         <div class="col-main">
+          <section class="card project-card" aria-labelledby="project-title">
+            <div class="card-head">
+              <div>
+                <h2 id="project-title" data-i18n="project.title">
+                  Live token quick view
+                </h2>
+                <p class="card-sub" data-i18n="project.subtitle">
+                  Public launch snapshot for a BSC Testnet token. Read-only — no
+                  trading, no wallet connection.
+                </p>
+              </div>
+              <div class="card-actions">
+                <span class="pill pill-neutral" data-i18n="project.readOnly"
+                  >Read-only · Testnet</span
+                >
+                <button
+                  id="project-refresh"
+                  class="btn btn-secondary btn-small"
+                  type="button"
+                >
+                  <span class="refresh-glyph" aria-hidden="true">↻</span>
+                  <span id="project-refresh-label" data-i18n="project.refresh"
+                    >Refresh</span
+                  >
+                </button>
+              </div>
+            </div>
+            <form id="project-form" class="query-form project-search" novalidate>
+              <label
+                class="field-label"
+                for="project-input"
+                data-i18n="project.addressLabel"
+                >Token address</label
+              >
+              <div class="input-row">
+                <input
+                  id="project-input"
+                  name="project"
+                  type="text"
+                  autocomplete="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  placeholder="0x… (40 hex characters)"
+                  data-i18n-placeholder="project.addressPlaceholder"
+                  aria-describedby="project-error project-note"
+                />
+                <button
+                  id="project-submit"
+                  class="btn btn-primary"
+                  type="submit"
+                  data-i18n="project.view"
+                >
+                  View token
+                </button>
+              </div>
+              <p id="project-error" class="form-msg" role="alert" hidden></p>
+            </form>
+            <div id="project-body"></div>
+            <p id="project-note" class="inline-note" data-i18n="project.note">
+              Read-only testnet data from public RPC. No trading, no signatures,
+              no personal information.
+            </p>
+          </section>
+
           <section class="card order-card" aria-labelledby="order-title">
             <div class="card-head">
               <div>

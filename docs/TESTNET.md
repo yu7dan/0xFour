@@ -4,6 +4,20 @@
 
 公开网页提供只读核验和独立的模拟演练。签名和中继服务尚未向公众开放。公测服务面向受邀测试人员，使用无实际价值的测试资产。禁止导入个人主钱包或在主网运行。
 
+## 在测试网上复核 ORBIT97
+
+[查看项目](https://yu7dan.github.io/0xFour/live/?lang=zh#project=0x2deb7e2ebe5caca487bfd329987617abd7fb68e5)。项目详情按代币地址查询，能查到最近 5,000 个区块之前的发行记录。公开页从同一节点、同一区块读取 Core、Vault 和隐私模块，并在返回前复核区块哈希。每个钱包的认购上限按项目代币计，押金和筹资额按 tBNB 计。
+
+[签名人拆分](https://testnet.bscscan.com/tx/0x3fdbedcc25fb173c23f45ba1f9a82effda5fbddec444d30175924810212445eb)在区块 150084464 完成。[项目发行](https://testnet.bscscan.com/tx/0x1ab1bed85bfa7ef7d9a431202f5517ffd9a9d0640433c4759ccb98c2a6efa14e)在区块 150086197 确认。以下交易均使用项目专用测试钱包，金额不含网络费。
+
+| 流程 | 可复核的结果 |
+| --- | --- |
+| [认购 1](https://testnet.bscscan.com/tx/0xb319203a2d7ce973222cccb22441b6310319d5f8f812d2af4a0449f156efcedc) → [中继揭晓](https://testnet.bscscan.com/tx/0xaaf31b5c3a72dcd215c1469468831c957699fe37e1054d82f66304df770653e1) | 押金 0.01，实际支出 0.002999999597167967，退回 0.007000000402832033，收到 29,702.96630859375 ORBIT97 |
+| [认购 2](https://testnet.bscscan.com/tx/0x9cedef2009dba9a6426cb3f9e2ab0de460ec65cb23437afb7f1eb3f4685a49b8) → [逾期退款](https://testnet.bscscan.com/tx/0xe8ba4f01c755062fb53714ca6ce014971b6fa9f7cb030041e732e52778cc7f65) | 押金 0.01，退款 0.0098，逾期费 0.0002 |
+| [曲线买入](https://testnet.bscscan.com/tx/0x4be263baa72f8f4a1b6eb957db4d9f4e1fe0cfaf4a9ac726838bb5665f6672ba) → [卖出](https://testnet.bscscan.com/tx/0x5807ddba103d0ffdedf7ff57fbc4270ee5a66a5ed8b4d8c067cb0b41d8b6eb19) | 买入 1,980.19775390625 ORBIT97，卖出 1,000 ORBIT97，收回 0.000099 tBNB |
+
+本轮发行采用普通钱包限额，未启用 ZK 白名单。上述回执只能证明相应的测试网路径。单独的隔离分叉从区块 150087517 开始，验证了售罄、迁移及池内双向交易。
+
 ## 本地复现
 
 已启动演示时，在项目根目录执行前两条命令。第三条命令单独运行，需要空闲的 3000、4000 和 8545 端口，会创建新分叉并在检查完成后退出。它和普通演示一样会重新生成本地部署清单。不要对有待揭晓订单的会话重启分叉。

@@ -308,3 +308,30 @@ export async function readBalance(address) {
   const fraction = (wei % unit).toString().padStart(18, "0").replace(/0+$/, "");
   return fraction ? `${whole}.${fraction}` : `${whole}`;
 }
+
+// Resolve a project at one canonical block. A fallback starts a new snapshot
+// so a partial response from one endpoint never completes another's result.
+export async function projectSnapshot(load) {
+  let lastError;
+  for (const url of RPC_URLS) {
+    const signal = timeoutSignal();
+    try {
+      requireChain(await post(url, "eth_chainId", [], signal));
+      const tip = hexToInt(await post(url, "eth_blockNumber", [], signal), "tip");
+      const height = tip - 3;
+      if (height < r.block) throw Error("Deployment not available");
+      const before = await readBlock(url, height, signal);
+      const call = (to, data) => post(url, "eth_call", [
+        { to, data }, "0x" + height.toString(16),
+      ], signal);
+      const project = await load(call, height, before.timestamp);
+      const after = await readBlock(url, height, signal);
+      if (before.hash !== after.hash) throw Error("Snapshot replaced");
+      return project;
+    } catch (err) {
+      if (!(err instanceof TransportError)) throw err;
+      lastError = err;
+    }
+  }
+  throw lastError ?? Error("Unavailable");
+}

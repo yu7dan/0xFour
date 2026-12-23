@@ -1,4 +1,5 @@
 import { readMarket, readBalance } from "./chain.mjs";
+import { readProject, pilotToken } from "./project.mjs";
 import { lookupOrder } from "./order.mjs";
 import { registration, checkRegistration } from "../verify-testnet.mjs";
 
@@ -6,6 +7,7 @@ const ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
 const HASH_RE = /^0x[0-9a-fA-F]{64}$/;
 const EXPLORER = "https://testnet.bscscan.com";
 const RPC_URL = "https://bsc-testnet-dataseed.bnbchain.org";
+const PROJECT_STAGES = new Set(["commit", "reveal", "curve", "pool"]);
 
 const translations = {
   en: {
@@ -48,7 +50,65 @@ const translations = {
     "market.viewToken": "Token ↗",
     "market.viewCreator": "Creator ↗",
     "market.viewTx": "Transaction ↗",
+    "market.viewProject": "View project",
     "market.blockLink": "Block {block} ↗",
+    "project.title": "Project details",
+    "project.subtitle":
+      "Look up a 0xFour contract to see its sale progress and trading stage.",
+    "project.readOnly": "Read-only · Testnet",
+    "project.refresh": "Refresh",
+    "project.refreshing": "Refreshing…",
+    "project.addressLabel": "Token address",
+    "project.addressPlaceholder": "0x… (40 hex characters)",
+    "project.view": "View token",
+    "project.note":
+      "All figures are from the same block. Refresh for the latest data.",
+    "project.loading": "Loading token launch from public RPC…",
+    "project.errorTitle": "Could not load this token.",
+    "project.errorBody":
+      "The public RPC did not respond, or this address is not a supported launch. Check the address and retry.",
+    "project.retry": "Retry",
+    "project.stale":
+      "Refresh failed. Showing the previous snapshot, which may be out of date.",
+    "project.invalidLinkTitle": "Invalid project link.",
+    "project.invalidLinkBody":
+      "Direct links must use #project= followed by a 0x address with exactly 40 hex characters.",
+    "project.invalidAddress":
+      "Enter a valid 0x token address with 40 hex characters.",
+    "project.viewPilot": "View ORBIT97 test launch",
+    "project.testLaunch": "Test project",
+    "project.bscscan": "BscScan ↗",
+    "project.stageCommit": "Commit",
+    "project.stageReveal": "Reveal",
+    "project.stageCurve": "Curve",
+    "project.stagePool": "Pool",
+    "project.windowLabel": "Stage",
+    "project.windowCommit": "Commit ends {time}",
+    "project.windowReveal": "Reveal ends {time}",
+    "project.windowCurve": "Liquidity moves to the pool at sellout",
+    "project.windowPool": "Migrated to PancakeSwap V2",
+    "project.endsIn": "Ends in {duration}",
+    "project.endingNow": "Ending now",
+    "project.durationDays": "{n}d",
+    "project.durationHours": "{n}h",
+    "project.durationMinutes": "{n}m",
+    "project.durationSeconds": "{n}s",
+    "project.blockLabel": "Live block",
+    "project.progressTitle": "Sale progress",
+    "project.percentSold": "{percent} sold",
+    "project.saleAmount": "Sale amount",
+    "project.remaining": "Remaining",
+    "project.raisedTarget": "Raised / target",
+    "project.reveals": "Reveals",
+    "project.trades": "Curve trades",
+    "project.cap": "Allocation cap",
+    "project.gated": "Per identity",
+    "project.open": "Per wallet",
+    "project.directLink": "Direct link",
+    "project.copy": "Copy link",
+    "project.copied": "Direct link copied.",
+    "project.copyFailed":
+      "Could not copy. Select the link and copy manually.",
     "preset.title": "Live preset verification",
     "preset.subtitle":
       "Checks the public registration receipt, contract links and preset 900040001 on BSC Testnet.",
@@ -185,7 +245,62 @@ const translations = {
     "market.viewToken": "代币 ↗",
     "market.viewCreator": "创建者 ↗",
     "market.viewTx": "交易 ↗",
+    "market.viewProject": "查看项目",
     "market.blockLink": "区块 {block} ↗",
+    "project.title": "项目详情",
+    "project.subtitle":
+      "输入 0xFour 代币地址，查看发行进度和交易阶段。",
+    "project.readOnly": "只读 · 测试网",
+    "project.refresh": "刷新",
+    "project.refreshing": "刷新中…",
+    "project.addressLabel": "代币地址",
+    "project.addressPlaceholder": "0x…（40 位十六进制字符）",
+    "project.view": "查看代币",
+    "project.note":
+      "根据同一区块的合约数据计算。刷新后可查看最新进度。",
+    "project.loading": "正在通过公共 RPC 读取代币发射数据…",
+    "project.errorTitle": "无法读取该代币。",
+    "project.errorBody":
+      "公共 RPC 未响应，或该地址不是受支持的发射项目。请检查地址后重试。",
+    "project.retry": "重试",
+    "project.stale": "刷新失败。当前显示上一次快照，可能已过期。",
+    "project.invalidLinkTitle": "项目链接无效。",
+    "project.invalidLinkBody":
+      "项目链接必须使用 #project=，后接恰好 40 位十六进制字符的 0x 地址。",
+    "project.invalidAddress": "请输入有效的 0x 代币地址（40 位十六进制字符）。",
+    "project.viewPilot": "查看 ORBIT97 测试项目",
+    "project.testLaunch": "测试项目",
+    "project.bscscan": "BscScan ↗",
+    "project.stageCommit": "密封认购",
+    "project.stageReveal": "密封认购 · 揭晓中",
+    "project.stageCurve": "曲线交易",
+    "project.stagePool": "已毕业",
+    "project.windowLabel": "阶段说明",
+    "project.windowCommit": "认购截止 {time}",
+    "project.windowReveal": "揭晓截止 {time}",
+    "project.windowCurve": "公售代币售罄后自动建池",
+    "project.windowPool": "已迁移至 PancakeSwap V2 流动性池",
+    "project.endsIn": "剩余 {duration}",
+    "project.endingNow": "即将结束",
+    "project.durationDays": "{n}天",
+    "project.durationHours": "{n}小时",
+    "project.durationMinutes": "{n}分钟",
+    "project.durationSeconds": "{n}秒",
+    "project.blockLabel": "实时区块",
+    "project.progressTitle": "已售比例",
+    "project.percentSold": "已售 {percent}",
+    "project.saleAmount": "公售总量",
+    "project.remaining": "剩余",
+    "project.raisedTarget": "已筹 / 目标",
+    "project.reveals": "揭晓数",
+    "project.trades": "曲线成交笔数",
+    "project.cap": "认购上限",
+    "project.gated": "每个身份",
+    "project.open": "每个钱包",
+    "project.directLink": "项目链接",
+    "project.copy": "复制链接",
+    "project.copied": "已复制项目链接。",
+    "project.copyFailed": "复制失败，请手动选中链接复制。",
     "preset.title": "实时预设核对",
     "preset.subtitle":
       "在 BSC 测试网上核对公开注册回执、合约关联与预设 900040001。",
@@ -268,7 +383,7 @@ const translations = {
     "order.addressLink": "浏览器 ↗",
     "footer.network": "链 ID 97 · 仅限 tBNB",
     "footer.note":
-      "只读面板。不请求钱包签名，不发送交易，不存储数据，无统计追踪。",
+      "只读面板。无需签名。地址查询和交易查询均通过测试网公共节点完成。",
   },
 };
 
@@ -284,6 +399,14 @@ const state = {
   wallet: { account: null, chainId: null, status: "idle", errorKey: null },
   balance: { phase: "idle", address: null, value: null, formError: null },
   order: { phase: "idle", hash: null, data: null, formError: null },
+  project: {
+    requested: null,
+    data: null,
+    phase: "idle",
+    errorKey: null,
+    stale: false,
+    formError: null,
+  },
 };
 
 let lang = detectLang();
@@ -293,6 +416,7 @@ let connectGen = 0;
 let walletSyncGen = 0;
 let balanceGen = 0;
 let orderGen = 0;
+let projectGen = 0;
 let walletListening = false;
 const eventAttached = new WeakSet();
 
@@ -442,6 +566,586 @@ function applyStatic() {
   }
 }
 
+/* Project details */
+function defaultProjectAddress() {
+  return ADDR_RE.test(pilotToken) ? pilotToken : null;
+}
+
+function isPilotAddress(address) {
+  return (
+    typeof address === "string" &&
+    ADDR_RE.test(pilotToken) &&
+    address.toLowerCase() === pilotToken.toLowerCase()
+  );
+}
+
+function formatDecimalString(value) {
+  const [integer, fraction] = value.split(".");
+  return BigInt(integer).toLocaleString("en-US") + (fraction ? "." + fraction : "");
+}
+
+function formatSoldPercent(soldBps) {
+  const numeric = Number(soldBps);
+  const bps = Number.isFinite(numeric)
+    ? Math.max(0, Math.min(10000, Math.round(numeric)))
+    : 0;
+  const whole = Math.floor(bps / 100);
+  const fraction = bps % 100;
+  if (!fraction) return `${whole}%`;
+  const fractionText = String(fraction).padStart(2, "0").replace(/0+$/, "");
+  return `${whole}.${fractionText}%`;
+}
+
+function formatDuration(seconds) {
+  const numeric = Number(seconds);
+  if (!Number.isFinite(numeric)) return "";
+  const total = Math.max(0, Math.floor(numeric));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const parts = [];
+  if (days > 0) parts.push(t("project.durationDays", { n: days }));
+  if (hours > 0) parts.push(t("project.durationHours", { n: hours }));
+  if (parts.length < 2 && minutes > 0) {
+    parts.push(t("project.durationMinutes", { n: minutes }));
+  }
+  if (parts.length === 0) parts.push(t("project.durationSeconds", { n: secs }));
+  return parts.join(" ");
+}
+
+function stageWindowText(data) {
+  const now = Number(data.timestamp);
+  const relative = (end) => {
+    const diff = Number(end) - now;
+    if (!Number.isFinite(diff)) return "";
+    if (diff <= 0) return t("project.endingNow");
+    return t("project.endsIn", { duration: formatDuration(diff) });
+  };
+  if (data.stage === "commit") {
+    return `${t("project.windowCommit", {
+      time: formatTime(data.commitEnd),
+    })} · ${relative(data.commitEnd)}`;
+  }
+  if (data.stage === "reveal") {
+    return `${t("project.windowReveal", {
+      time: formatTime(data.revealEnd),
+    })} · ${relative(data.revealEnd)}`;
+  }
+  if (data.stage === "curve") return t("project.windowCurve");
+  return t("project.windowPool");
+}
+
+function stagePill(stage) {
+  const map = {
+    commit: ["pill-violet", "project.stageCommit"],
+    reveal: ["pill-warn", "project.stageReveal"],
+    curve: ["pill-lime", "project.stageCurve"],
+    pool: ["pill-neutral", "project.stagePool"],
+  };
+  const entry = map[stage] || ["pill-neutral", null];
+  return el(
+    "span",
+    `pill ${entry[0]}`,
+    entry[1] ? t(entry[1]) : textValue(stage),
+  );
+}
+
+function projectAvatar(data, pilot) {
+  if (pilot) {
+    const img = document.createElement("img");
+    img.className = "project-avatar";
+    img.src = "../cat.png";
+    img.alt = "";
+    img.width = 46;
+    img.height = 46;
+    return img;
+  }
+  const initial =
+    String(data.symbol || data.name || "?")
+      .trim()
+      .charAt(0)
+      .toUpperCase() || "?";
+  const badge = el("span", "project-avatar project-avatar-fallback", initial);
+  badge.setAttribute("aria-hidden", "true");
+  return badge;
+}
+
+function validProjectData(data, requested) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+  if (typeof data.address !== "string" || !ADDR_RE.test(data.address)) {
+    return false;
+  }
+  if (
+    typeof requested === "string" &&
+    ADDR_RE.test(requested) &&
+    data.address.toLowerCase() !== requested.toLowerCase()
+  ) {
+    return false;
+  }
+  if (typeof data.name !== "string" || typeof data.symbol !== "string") {
+    return false;
+  }
+  if (!PROJECT_STAGES.has(data.stage)) return false;
+  if (typeof data.gated !== "boolean") return false;
+  for (const key of [
+    "block",
+    "timestamp",
+    "commitEnd",
+    "revealEnd",
+    "soldBps",
+  ]) {
+    if (typeof data[key] !== "number" || !Number.isFinite(data[key])) {
+      return false;
+    }
+  }
+  if (data.soldBps < 0 || data.soldBps > 10000) return false;
+  for (const key of ["sale", "remaining", "raised", "target", "cap"]) {
+    if (typeof data[key] !== "string" || !/^\d+(?:\.\d+)?$/.test(data[key])) {
+      return false;
+    }
+  }
+  for (const key of ["reveals", "trades"]) {
+    if (typeof data[key] !== "string" || !/^\d+$/.test(data[key])) return false;
+  }
+  return true;
+}
+
+function directLinkFor(address) {
+  if (!ADDR_RE.test(address)) return "";
+  try {
+    const url = new URL(window.location.href);
+    url.hash = `project=${address}`;
+    return url.href;
+  } catch (error) {
+    return `#project=${address}`;
+  }
+}
+
+async function copyProjectLink(url, statusNode) {
+  let copied = false;
+  try {
+    if (
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === "function"
+    ) {
+      await navigator.clipboard.writeText(url);
+      copied = true;
+    }
+  } catch (error) {
+    copied = false;
+  }
+  if (!copied) {
+    const input = $("project-link");
+    if (input) {
+      try {
+        input.focus();
+        input.select();
+        if (typeof input.setSelectionRange === "function") {
+          input.setSelectionRange(0, input.value.length);
+        }
+        copied =
+          typeof document.execCommand === "function" &&
+          document.execCommand("copy");
+      } catch (error) {
+        copied = false;
+      }
+    }
+  }
+  if (statusNode && statusNode.isConnected) {
+    statusNode.classList.toggle("is-error", !copied);
+    statusNode.textContent = copied
+      ? t("project.copied")
+      : t("project.copyFailed");
+  }
+}
+
+function captionItem(labelKey, value) {
+  const item = el("span", "progress-caption-item");
+  item.append(el("span", null, `${t(labelKey)} `));
+  item.append(el("strong", null, value));
+  return item;
+}
+
+function buildTokenView(data) {
+  const view = el("div", "project-view");
+  const pilot = isPilotAddress(data.address);
+  const symbol = hasValue(data.symbol) ? String(data.symbol) : "—";
+
+  const top = el("div", "project-top");
+  top.append(projectAvatar(data, pilot));
+
+  const id = el("div", "project-id");
+  const nameRow = el("div", "project-name-row");
+  nameRow.append(el("h3", "project-name", textValue(data.name)));
+  nameRow.append(el("span", "project-symbol", textValue(data.symbol)));
+  nameRow.append(stagePill(data.stage));
+  if (pilot) {
+    nameRow.append(el("span", "pill pill-warn", t("project.testLaunch")));
+  }
+  id.append(nameRow);
+
+  const metaRow = el("div", "project-meta-row");
+  const shortAddr = el(
+    "code",
+    "project-addr",
+    `${data.address.slice(0, 6)}…${data.address.slice(-4)}`,
+  );
+  shortAddr.title = data.address;
+  metaRow.append(shortAddr);
+  const explorerHref = explorerAddress(data.address);
+  if (explorerHref) {
+    metaRow.append(externalLink(t("project.bscscan"), explorerHref));
+  }
+  id.append(metaRow);
+  top.append(id);
+  view.append(top);
+
+  const timeline = el("div", "project-window");
+  const windowMain = el("div", "project-window-main");
+  windowMain.append(
+    el("span", "project-timeline-label", t("project.windowLabel")),
+  );
+  windowMain.append(el("span", "project-timeline-value", stageWindowText(data)));
+  timeline.append(windowMain);
+
+  const blockWrap = el("div", "project-block");
+  const blockText = String(data.block);
+  const blockHref = explorerBlock(data.block);
+  if (blockHref) {
+    blockWrap.append(
+      externalLink(t("market.blockLink", { block: blockText }), blockHref),
+    );
+  }
+  timeline.append(blockWrap);
+  view.append(timeline);
+
+  const percentText = formatSoldPercent(data.soldBps);
+  const progress = el("div", "project-progress");
+  const progressHead = el("div", "progress-head");
+  progressHead.append(el("span", "progress-title", t("project.progressTitle")));
+  progressHead.append(el("span", "progress-percent", percentText));
+  progress.append(progressHead);
+
+  const bar = document.createElement("progress");
+  bar.className = "progress-bar";
+  bar.max = 100;
+  const numericPct = Number(data.soldBps) / 100;
+  bar.value = Number.isFinite(numericPct)
+    ? Math.max(0, Math.min(100, numericPct))
+    : 0;
+  bar.setAttribute("aria-label", t("project.progressTitle"));
+  bar.setAttribute(
+    "aria-valuetext",
+    t("project.percentSold", { percent: percentText }),
+  );
+  progress.append(bar);
+
+  const caption = el("div", "progress-caption");
+  caption.append(
+    captionItem(
+      "project.saleAmount",
+      `${formatDecimalString(data.sale)} ${symbol}`,
+    ),
+    captionItem(
+      "project.remaining",
+      `${formatDecimalString(data.remaining)} ${symbol}`,
+    ),
+  );
+  progress.append(caption);
+  view.append(progress);
+
+  const stats = el("div", "project-stats");
+  const raised = statBox("project.raisedTarget", formatDecimalString(data.raised), false);
+  raised.append(el("span", "stat-extra", "/ " + formatDecimalString(data.target) + " tBNB"));
+  stats.append(
+    raised,
+    statBox("project.reveals", formatDecimalString(data.reveals), false),
+    statBox("project.trades", formatDecimalString(data.trades), false),
+  );
+  const capBox = el("div", "stat");
+  capBox.append(el("span", "stat-label", t("project.cap")));
+  capBox.append(
+    el("span", "stat-value", `${formatDecimalString(data.cap)} ${symbol}`),
+  );
+  capBox.append(
+    el(
+      "span",
+      "stat-extra",
+      data.gated ? t("project.gated") : t("project.open"),
+    ),
+  );
+  stats.append(capBox);
+  view.append(stats);
+
+  const linkBox = el("div", "project-link-box");
+  const linkLabel = el(
+    "label",
+    "field-label project-link-label",
+    t("project.directLink"),
+  );
+  linkLabel.htmlFor = "project-link";
+  linkBox.append(linkLabel);
+  const linkRow = el("div", "project-link-row");
+  const linkInput = document.createElement("input");
+  linkInput.id = "project-link";
+  linkInput.type = "text";
+  linkInput.readOnly = true;
+  linkInput.className = "project-link-field";
+  linkInput.value = directLinkFor(data.address);
+  linkInput.addEventListener("focus", () => linkInput.select());
+  linkRow.append(linkInput);
+  const copyButton = el(
+    "button",
+    "btn btn-secondary btn-small",
+    t("project.copy"),
+  );
+  copyButton.type = "button";
+  copyButton.id = "project-copy";
+  const copyStatus = el("span", "copy-status");
+  copyStatus.id = "project-copy-status";
+  copyStatus.setAttribute("role", "status");
+  copyStatus.setAttribute("aria-live", "polite");
+  copyButton.addEventListener("click", () => {
+    copyProjectLink(linkInput.value, copyStatus);
+  });
+  linkRow.append(copyButton);
+  linkBox.append(linkRow);
+  linkBox.append(copyStatus);
+  view.append(linkBox);
+
+  return view;
+}
+
+function renderTokenFormError() {
+  const errorBox = $("project-error");
+  const input = $("project-input");
+  if (!errorBox || !input) return;
+  const key = state.project.formError;
+  if (key) {
+    errorBox.hidden = false;
+    errorBox.textContent = t(key);
+    input.setAttribute("aria-invalid", "true");
+  } else {
+    errorBox.hidden = true;
+    errorBox.textContent = "";
+    input.removeAttribute("aria-invalid");
+  }
+}
+
+function renderTokenCard() {
+  const refreshButton = $("project-refresh");
+  const refreshLabel = $("project-refresh-label");
+  const body = $("project-body");
+  if (!refreshButton || !body) return;
+  const project = state.project;
+  const loading = project.phase === "loading";
+  const canRefresh = ADDR_RE.test(project.requested || "");
+  refreshButton.disabled = loading || !canRefresh;
+  refreshButton.classList.toggle("is-loading", loading);
+  if (refreshLabel) {
+    refreshLabel.textContent = loading
+      ? t("project.refreshing")
+      : t("project.refresh");
+  }
+  renderTokenFormError();
+
+  body.setAttribute("aria-busy", loading ? "true" : "false");
+  body.replaceChildren();
+
+  if (project.phase === "invalid") {
+    const invalid = el("div", "state state-error");
+    invalid.append(el("strong", null, t("project.invalidLinkTitle")));
+    invalid.append(el("p", null, t("project.invalidLinkBody")));
+    const pilotAddress = defaultProjectAddress();
+    if (pilotAddress) {
+      const button = el(
+        "button",
+        "btn btn-primary btn-small",
+        t("project.viewPilot"),
+      );
+      button.type = "button";
+      button.addEventListener("click", () => navigateToProject(pilotAddress));
+      invalid.append(button);
+    }
+    body.append(invalid);
+    return;
+  }
+
+  if (project.phase === "loading" && !project.data) {
+    const loadingBox = el("div", "state state-loading");
+    loadingBox.append(el("span", "spinner"));
+    loadingBox.append(el("p", null, t("project.loading")));
+    body.append(loadingBox);
+    return;
+  }
+
+  if (project.phase === "error" && !project.data) {
+    const failure = el("div", "state state-error");
+    failure.append(el("strong", null, t("project.errorTitle")));
+    failure.append(el("p", null, t("project.errorBody")));
+    const retry = el("button", "btn btn-primary btn-small", t("project.retry"));
+    retry.type = "button";
+    retry.disabled = loading;
+    if (canRefresh) {
+      retry.addEventListener("click", () => loadTokenProject(project.requested));
+    }
+    failure.append(retry);
+    body.append(failure);
+    return;
+  }
+
+  if (!project.data) return;
+
+  if (project.phase === "error" || project.stale) {
+    const staleBox = el("div", "notice notice-warn");
+    staleBox.append(el("span", null, t("project.stale")));
+    const retry = el("button", "btn btn-small btn-warn", t("project.retry"));
+    retry.type = "button";
+    retry.disabled = loading;
+    if (canRefresh) {
+      retry.addEventListener("click", () => loadTokenProject(project.requested));
+    }
+    staleBox.append(retry);
+    body.append(staleBox);
+  }
+  body.append(buildTokenView(project.data));
+}
+
+function showInvalidProjectLink() {
+  projectGen++;
+  state.project = {
+    requested: null,
+    data: null,
+    phase: "invalid",
+    errorKey: null,
+    stale: false,
+    formError: null,
+  };
+  renderTokenCard();
+}
+
+async function loadTokenProject(address) {
+  const value = typeof address === "string" ? address : "";
+  if (!ADDR_RE.test(value)) {
+    showInvalidProjectLink();
+    return;
+  }
+  const gen = ++projectGen;
+  const previous = state.project;
+  const keepsData = Boolean(
+    previous.data &&
+      ADDR_RE.test(previous.data.address || "") &&
+      previous.data.address.toLowerCase() === value.toLowerCase(),
+  );
+  state.project = {
+    requested: value,
+    data: keepsData ? previous.data : null,
+    phase: "loading",
+    errorKey: null,
+    stale: false,
+    formError: null,
+  };
+  renderTokenCard();
+  try {
+    const data = await readProject(value);
+    if (gen !== projectGen) return;
+    if (!validProjectData(data, value)) {
+      throw new Error("Invalid project response");
+    }
+    state.project = {
+      requested: value,
+      data,
+      phase: "ready",
+      errorKey: null,
+      stale: false,
+      formError: null,
+    };
+  } catch (error) {
+    if (gen !== projectGen) return;
+    const previousData = keepsData ? previous.data : null;
+    state.project = {
+      requested: value,
+      data: previousData,
+      phase: "error",
+      errorKey: "project.errorTitle",
+      stale: Boolean(previousData),
+      formError: null,
+    };
+  }
+  renderTokenCard();
+}
+
+function projectFromHash() {
+  const raw =
+    typeof window.location.hash === "string"
+      ? window.location.hash.replace(/^#/, "")
+      : "";
+  if (!raw) return { present: false, value: null };
+  let params;
+  try {
+    params = new URLSearchParams(raw);
+  } catch (error) {
+    return { present: false, value: null };
+  }
+  if (!params.has("project")) return { present: false, value: null };
+  return { present: true, value: params.get("project") || "" };
+}
+
+function navigateToProject(address) {
+  if (!ADDR_RE.test(address)) return;
+  const current = projectFromHash();
+  if (
+    current.present &&
+    typeof current.value === "string" &&
+    current.value.toLowerCase() === address.toLowerCase()
+  ) {
+    const input = $("project-input");
+    if (input) input.value = address;
+    loadTokenProject(address);
+    return;
+  }
+  window.location.hash = `project=${address}`;
+}
+
+function applyProjectRoute() {
+  const route = projectFromHash();
+  const input = $("project-input");
+  if (!route.present) {
+    const pilotAddress = defaultProjectAddress();
+    if (!pilotAddress) {
+      showInvalidProjectLink();
+      return;
+    }
+    if (input) input.value = pilotAddress;
+    const current = state.project.requested;
+    if (
+      current &&
+      current.toLowerCase() === pilotAddress.toLowerCase() &&
+      state.project.phase !== "idle"
+    ) {
+      return;
+    }
+    loadTokenProject(pilotAddress);
+    return;
+  }
+  const value = typeof route.value === "string" ? route.value : "";
+  if (input) input.value = value;
+  if (!ADDR_RE.test(value)) {
+    showInvalidProjectLink();
+    return;
+  }
+  const current = state.project.requested;
+  if (
+    current &&
+    current.toLowerCase() === value.toLowerCase() &&
+    state.project.phase !== "idle"
+  ) {
+    return;
+  }
+  loadTokenProject(value);
+}
+
 /* Market window */
 async function loadMarket() {
   if (state.market.loading) return;
@@ -503,6 +1207,20 @@ function renderProject(project) {
   item.append(fields);
 
   const links = el("div", "project-links");
+  const token = project && project.token;
+  if (typeof token === "string" && ADDR_RE.test(token)) {
+    const viewButton = el(
+      "button",
+      "mini-link mini-btn",
+      t("market.viewProject"),
+    );
+    viewButton.type = "button";
+    viewButton.addEventListener("click", () => {
+      navigateToProject(token);
+      $("project-input")?.focus();
+    });
+    links.append(viewButton);
+  }
   const tokenHref = explorerAddress(project && project.token);
   const creatorHref = explorerAddress(project && project.creator);
   const txHref = explorerTx(project && project.tx);
@@ -1366,6 +2084,7 @@ async function queryOrder(hash) {
 function renderAll() {
   applyStatic();
   renderMarket();
+  renderTokenCard();
   renderOrder();
   renderWallet();
   renderBalance();
@@ -1388,7 +2107,47 @@ function init() {
       lang = next;
       renderAll();
     }
+    applyProjectRoute();
   });
+  window.addEventListener("hashchange", applyProjectRoute);
+
+  const projectRefresh = $("project-refresh");
+  if (projectRefresh) {
+    projectRefresh.addEventListener("click", () => {
+      const requested = state.project.requested;
+      const target = ADDR_RE.test(requested || "")
+        ? requested
+        : defaultProjectAddress();
+      if (target) loadTokenProject(target);
+    });
+  }
+
+  const projectForm = $("project-form");
+  if (projectForm) {
+    projectForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const input = $("project-input");
+      const value = input ? input.value.trim() : "";
+      if (!ADDR_RE.test(value)) {
+        state.project = { ...state.project, formError: "project.invalidAddress" };
+        renderTokenFormError();
+        return;
+      }
+      if (input) input.value = value;
+      state.project = { ...state.project, formError: null };
+      renderTokenFormError();
+      navigateToProject(value);
+    });
+  }
+  const projectInput = $("project-input");
+  if (projectInput) {
+    projectInput.addEventListener("input", () => {
+      if (state.project.formError) {
+        state.project = { ...state.project, formError: null };
+        renderTokenFormError();
+      }
+    });
+  }
 
   const refreshButton = $("market-refresh");
   if (refreshButton) refreshButton.addEventListener("click", loadMarket);
@@ -1449,6 +2208,7 @@ function init() {
   }
 
   renderAll();
+  applyProjectRoute();
   loadMarket();
 }
 
