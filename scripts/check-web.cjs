@@ -52,6 +52,12 @@ try {
         timeout: 90000,
       },
     );
+  if (process.argv[2] === "--portfolio-browser")
+    execFileSync(
+      process.execPath,
+      [path.join(__dirname, "check-portfolio-browser.cjs"), temp],
+      { stdio: "inherit", timeout: 120000 },
+    );
   console.log("Production build passed in an isolated directory.");
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });

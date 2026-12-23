@@ -11,7 +11,7 @@ import { TradeTerms, TradeResult } from "./TradeResult";
 import { OrderResult } from "./OrderResult";
 import { verifyExit, submitWalletExit, checkDeposit } from "@/lib/orderCheck";
 import { sealedTerms, pendingMinimums } from "@/lib/terms";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { explorerLink } from "@/lib/network";
 import { ethers } from "ethers";
 import { DICT, Lang } from "@/lib/i18n";
@@ -43,6 +43,13 @@ import {
 } from "@/lib/api";
 import type { DeviceVault } from "@/lib/deviceVault";
 import type { OrderWitness } from "@/lib/vaultBackup";
+import {
+  fundsReading,
+  positionReading,
+  tokenReading,
+  type BalanceReading,
+} from "@/lib/portfolio";
+import { usePortfolio } from "@/lib/usePortfolio";
 import { PublicRecord } from "./PublicRecord";
 import { PriceChart } from "./PriceChart";
 import {
@@ -264,13 +271,8 @@ function TerminalStage({
   const noQuote =
     quoteFailed === quoteKey || (quote?.key === quoteKey && !latest);
   const updateRequired = expired || priceMoved || !latest;
-  const [walletBnb, setWalletBnb] = useState<bigint | null>(null);
-  const [walletTok, setWalletTok] = useState<bigint | null>(null);
-
-  const [stealthBals, setStealthBals] = useState<Record<string, bigint>>({});
   const [payoutAddr, setPayoutAddr] = useState<string>(walletAddr);
 
-  const balanceRequest = React.useRef(0);
   useEffect(() => {
     setSwapNote(undefined);
     setReview(undefined);
@@ -281,9 +283,6 @@ function TerminalStage({
     setPayoutAddr(walletAddr);
     setExit("");
     setExitReceipt(null);
-    setWalletBnb(null);
-    setWalletTok(null);
-    setStealthBals({});
 
     setModal(null);
     setSaved(undefined);
@@ -356,53 +355,38 @@ function TerminalStage({
   }
   const zkEligible = !p?.zkEnabled || !!witnessFor();
 
-  // Load live balances (Wallet BNB, Wallet ERC20 and Stealth Vault balances)
-  const loadBalances = useCallback(async () => {
-    const request = ++balanceRequest.current;
-    if (!health || !walletAddr) return;
-    const provider = new ethers.JsonRpcProvider(health.rpcUrl, health.chainId, {
-      cacheTimeout: -1,
-    });
-    try {
-      const erc20 = new ethers.Contract(tk.address, ERC20_ABI, provider);
-      const router = new ethers.Contract(
-        health.addresses.router,
-        ZEROXFOUR_ROUTER_ABI,
-        provider,
-      );
-
-      const [bnbBal, tokBal] = await Promise.all([
-        provider.getBalance(walletAddr).catch(() => null),
-        erc20.balanceOf(walletAddr).catch(() => null),
-      ]);
-      if (request !== balanceRequest.current) return;
-      setWalletBnb(bnbBal);
-      setWalletTok(tokBal);
-
-      const sBalMap: Record<string, bigint> = {};
-      await Promise.all(
-        tokenStealthPositions.map(async (pos) => {
-          try {
-            const b = await router.stealthBalances(
-              pos.tokenAddress,
-              pos.stealthAddress,
-            );
-            sBalMap[pos.id] = BigInt(b);
-          } catch {
-            sBalMap[pos.id] = 0n;
-          }
-        }),
-      );
-      if (request === balanceRequest.current) setStealthBals(sBalMap);
-    } catch {
-    } finally {
-      provider.destroy();
-    }
-  }, [health, tk.address, walletAddr, tokenStealthPositions]);
-
-  useEffect(() => {
-    loadBalances();
-  }, [loadBalances, detail.blockTimestamp]);
+  // One scope-pinned balance pass for the wallet (BNB and this token) and all
+  // one-time positions. Failed reads stay unknown rather than becoming zero.
+  const balanceTokens = useMemo(() => [{ address: tk.address }], [tk.address]);
+  const holdings = usePortfolio(
+    health,
+    walletAddr,
+    balanceTokens,
+    tokenStealthPositions,
+  );
+  const bnbReading = fundsReading(holdings);
+  const tokReading = tokenReading(holdings, tk.address);
+  const balanceReading = railTab === "sell" ? tokReading : bnbReading;
+  const readingsLoading =
+    holdings.status === "loading" || holdings.status === "idle";
+  const readingsProblem =
+    holdings.status === "partial" || holdings.status === "unavailable";
+  const readingAmount = (reading: BalanceReading) =>
+    reading.state === "known"
+      ? fmtCompactNum(ethers.formatEther(reading.value), 7)
+      : reading.state === "loading"
+        ? "…"
+        : "—";
+  // An exit only confirms when the reviewed amount still matches a confirmed
+  // reading from the current scope.
+  const exitBalance = exitReview
+    ? positionReading(holdings, exitReview.id)
+    : null;
+  const exitConfirmed =
+    !!exitReview &&
+    exitBalance !== null &&
+    exitBalance.state === "known" &&
+    exitBalance.value === exitReview.amount;
 
   // Keep the form mounted through transient read failures. A prior quote
   // or confirmation must never become actionable after reconnecting.
@@ -732,7 +716,7 @@ function TerminalStage({
       setMin("");
 
       await onRefresh();
-      await loadBalances();
+      holdings.reload();
     } catch (err: any) {
       if (staged) {
         setInterrupted({
@@ -888,7 +872,7 @@ function TerminalStage({
         );
       }
       await onRefresh();
-      await loadBalances();
+      holdings.reload();
     } catch {
       notify(
         l(
@@ -913,6 +897,7 @@ function TerminalStage({
       swapLock.current ||
       !trade ||
       updateRequired ||
+      balanceUnavailable ||
       insufficient ||
       !fresh(trade, Date.now()) ||
       trade.sell !== selling ||
@@ -1086,7 +1071,8 @@ function TerminalStage({
       setSwapInput("");
       setQuote(undefined);
       onFill(fill);
-      await Promise.allSettled([onRefresh(), loadBalances()]);
+      await Promise.allSettled([onRefresh()]);
+      holdings.reload();
     } catch (err: any) {
       const text =
         err?.message === "Expired quote"
@@ -1129,6 +1115,17 @@ function TerminalStage({
   }
   function reviewExit(pos: StealthPosition, raw: boolean) {
     if (!health || !vault || busy) return;
+    const held = positionReading(holdings, pos.id);
+    if (held.state !== "known" || held.value <= 0n) {
+      notify(
+        l(
+          "Balance not confirmed. Retry before selling or withdrawing.",
+          "余额尚未确认，请重试后再卖出或提取。",
+        ),
+        "err",
+      );
+      return;
+    }
     try {
       const recipient = ethers.getAddress(payoutAddr.trim());
       if (
@@ -1144,7 +1141,7 @@ function TerminalStage({
       if (!raw && minimum <= 0n) throw Error("Invalid minimum");
       setExitReview({
         id: pos.id,
-        amount: stealthBals[pos.id],
+        amount: held.value,
         viaRelay: useRelayerExit,
         raw,
         recipient,
@@ -1188,7 +1185,7 @@ function TerminalStage({
         (await router.stealthBalances(pos.tokenAddress, pos.stealthAddress)) !==
         bal
       ) {
-        await loadBalances();
+        holdings.reload();
         return notify(
           l(
             "Balance changed. Review your position again.",
@@ -1268,7 +1265,7 @@ function TerminalStage({
         "ok",
       );
       await onRefresh();
-      await loadBalances();
+      holdings.reload();
     } catch (err: any) {
       if (!signed && walletRejected(err)) {
         notify(l("Wallet submission cancelled.", "已取消钱包提交。"), "err");
@@ -1280,7 +1277,8 @@ function TerminalStage({
           ),
           "err",
         );
-        await Promise.allSettled([onRefresh(), loadBalances()]);
+        await Promise.allSettled([onRefresh()]);
+        holdings.reload();
       } else notify(friendlyError(err, lang === "zh"), "err");
     } finally {
       provider.destroy();
@@ -1358,9 +1356,9 @@ function TerminalStage({
       Math.max(0.0001, parseFloat(tk.raiseAmount))) *
       100,
   );
-  const activeStealthCount = tokenStealthPositions.filter(
-    (pos) => (stealthBals[pos.id] || 0n) > 0n,
-  ).length;
+  // Any stored one-time account opens the tab, even while its balance is
+  // unreadable, so a failed read never hides the exit controls.
+  const stealthTabVisible = tokenStealthPositions.length > 0;
 
   const countdownTarget =
     phase === 0 ? p?.commitEnd : phase === 1 ? p?.revealEnd : null;
@@ -1368,16 +1366,18 @@ function TerminalStage({
     ? fmtCountdown(countdownTarget, liveNowTs)
     : null;
 
+  // Percent shortcuts only make sense from a confirmed balance. An unreadable
+  // balance must never be treated as zero.
   const setPctInput = (pct: number) => {
+    if (balanceReading.state !== "known") return;
     if (railTab === "buy") {
-      const b = walletBnb ?? 0n;
+      const b = balanceReading.value;
       const avail =
         b > ethers.parseEther("0.01") ? b - ethers.parseEther("0.01") : 0n;
       const val = (avail * BigInt(pct)) / 100n;
       setSwapInput(ethers.formatEther(val));
     } else {
-      const tok = walletTok ?? 0n;
-      const val = (tok * BigInt(pct)) / 100n;
+      const val = (balanceReading.value * BigInt(pct)) / 100n;
       setSwapInput(ethers.formatUnits(val, 18));
     }
   };
@@ -1390,13 +1390,15 @@ function TerminalStage({
   const px = price(tk),
     a = sealed ? actualSpend : swapInput,
     valid = a.length <= 80 && /^\d*\.?\d{0,18}$/.test(a) && +a > 0;
-  const balance = selling ? walletTok : walletBnb;
+  // A trade that depends on the wallet balance stays blocked until that
+  // balance is confirmed on the same pinned block.
+  const balanceUnavailable = !sealed && balanceReading.state !== "known";
   const insufficient =
     !!walletAddr &&
     !sealed &&
-    balance !== null &&
+    balanceReading.state === "known" &&
     valid &&
-    ethers.parseEther(a) > balance;
+    ethers.parseEther(a) > balanceReading.value;
   const amount = (n: bigint | null) =>
     n == null ? "—" : fmtCompactNum(ethers.formatEther(n), 7);
   const bnb = <Bnb />,
@@ -1507,7 +1509,7 @@ function TerminalStage({
             {sealed ? l("Order budget", "认购预算") : l("You pay", "支付")}
           </small>
           <small>
-            {l("Balance", "余额")} {amount(selling ? walletTok : walletBnb)}
+            {l("Balance", "余额")} {readingAmount(balanceReading)}
           </small>
         </div>
         <div className="between">
@@ -1529,7 +1531,11 @@ function TerminalStage({
         <div className="quick">
           {selling
             ? [10, 25, 50, 100].map((n) => (
-                <button key={n} onClick={() => setPctInput(n)}>
+                <button
+                  key={n}
+                  disabled={balanceReading.state !== "known"}
+                  onClick={() => setPctInput(n)}
+                >
                   {n === 100 ? "Max" : n + "%"}
                 </button>
               ))
@@ -1539,6 +1545,11 @@ function TerminalStage({
               ).map((x) => (
                 <button
                   key={x}
+                  disabled={
+                    !sealed &&
+                    x === "Max" &&
+                    balanceReading.state !== "known"
+                  }
                   onClick={() =>
                     sealed
                       ? setActualSpend(x)
@@ -1552,6 +1563,17 @@ function TerminalStage({
               ))}
         </div>
       </div>
+      {balanceUnavailable && (
+        <p role="status" className="notice">
+          {l(
+            "Wallet balance could not be read. Retry before trading.",
+            "暂时无法读取钱包余额，请重试后再交易。",
+          )}{" "}
+          <button type="button" className="mini gray" onClick={holdings.reload}>
+            {l("Retry", "重试")}
+          </button>
+        </p>
+      )}
       {!sealed && (
         <button
           className="flip"
@@ -1752,7 +1774,12 @@ function TerminalStage({
           busy ||
           (!!walletAddr &&
             !needsVault &&
-            (sealed ? !canOrder : !valid || insufficient || quoteOutWei <= 0n))
+            (sealed
+              ? !canOrder
+              : !valid ||
+                balanceUnavailable ||
+                insufficient ||
+                quoteOutWei <= 0n))
         }
         onClick={() =>
           !walletAddr
@@ -2414,7 +2441,7 @@ function TerminalStage({
                     >
                       {l("Sell", "卖出")}
                     </button>
-                    {activeStealthCount > 0 && (
+                    {stealthTabVisible && (
                       <button
                         className={railTab === "stealth" ? "current" : ""}
                         onClick={() => change("stealth")}
@@ -2547,32 +2574,80 @@ function TerminalStage({
                             : "钱包支付网络费，提交钱包与一次性账户将在链上公开关联。",
                         )}
                       </p>
-                      {tokenStealthPositions
-                        .filter((pos) => stealthBals[pos.id] > 0n)
-                        .map((pos) => (
-                          <div key={pos.id}>
-                            <KV label={shortAddr(pos.stealthAddress)}>
-                              {amount(stealthBals[pos.id])} {tk.symbol}
-                            </KV>
-                            <button
-                              className="gray"
-                              disabled={
-                                busy ||
-                                (useRelayerExit && relayPaused) ||
-                                !(+minExit > 0)
-                              }
-                              onClick={() => reviewExit(pos, false)}
-                            >
-                              {l("Sell all", "全部卖出")}
-                            </button>
-                            <button
-                              disabled={busy || (useRelayerExit && relayPaused)}
-                              onClick={() => reviewExit(pos, true)}
-                            >
-                              {l("Withdraw tokens", "提取代币")}
-                            </button>
-                          </div>
-                        ))}
+                      {readingsLoading && tokenStealthPositions.length > 0 && (
+                        <p role="status">
+                          {l(
+                            "Loading one-time balances…",
+                            "正在读取一次性账户余额…",
+                          )}
+                        </p>
+                      )}
+                      {!readingsLoading && (
+                        <>
+                          {readingsProblem && tokenStealthPositions.length > 0 && (
+                            <p role="alert" className="notice">
+                              {l(
+                                "One-time balances could not all be read. Retry before selling or withdrawing.",
+                                "部分一次性账户余额读取失败，请在卖出或提取前重试。",
+                              )}{" "}
+                              <button
+                                type="button"
+                                className="mini gray"
+                                onClick={holdings.reload}
+                              >
+                                {l("Retry balances", "重试读取余额")}
+                              </button>
+                            </p>
+                          )}
+                          {tokenStealthPositions.map((pos) => {
+                            const held = positionReading(holdings, pos.id);
+                            if (held.state === "known" && held.value === 0n)
+                              return null;
+                            const known = held.state === "known";
+                            return (
+                              <div key={pos.id}>
+                                <KV label={shortAddr(pos.stealthAddress)}>
+                                  {known
+                                    ? `${fmtCompactNum(ethers.formatEther(held.value), 7)} ${tk.symbol}`
+                                    : held.state === "loading"
+                                      ? "…"
+                                      : `— ${tk.symbol} · ${l("balance unreadable", "余额未确认")}`}
+                                </KV>
+                                <button
+                                  className="gray"
+                                  disabled={
+                                    busy ||
+                                    !known ||
+                                    (useRelayerExit && relayPaused) ||
+                                    !(+minExit > 0)
+                                  }
+                                  onClick={() => reviewExit(pos, false)}
+                                >
+                                  {l("Sell all", "全部卖出")}
+                                </button>
+                                <button
+                                  disabled={
+                                    busy ||
+                                    !known ||
+                                    (useRelayerExit && relayPaused)
+                                  }
+                                  onClick={() => reviewExit(pos, true)}
+                                >
+                                  {l("Withdraw tokens", "提取代币")}
+                                </button>
+                              </div>
+                            );
+                          })}
+                          {!tokenStealthPositions.length && (
+                            <p>
+                              {l(
+                                "No one-time accounts for this project.",
+                                "此项目暂无一次性账户。",
+                              )}
+                            </p>
+                          )}
+                        </>
+                      )}
                     </div>
                   )}
                 </>
@@ -2750,12 +2825,18 @@ function TerminalStage({
               "本次操作使用保险库内的一次性密钥签名，收款地址会公开。签名在 15 分钟后失效。",
             )}
           </p>
+          {!exitConfirmed && (
+            <p role="alert" className="notice">
+              {l(
+                "Balance changed or could not be confirmed. Close and review the position again.",
+                "余额已变化或尚未确认，请关闭后重新核对持仓。",
+              )}
+            </p>
+          )}
           <button
             className="wide primary"
             disabled={
-              busy ||
-              (exitReview.viaRelay && relayPaused) ||
-              stealthBals[exitReview.id] !== exitReview.amount
+              busy || (exitReview.viaRelay && relayPaused) || !exitConfirmed
             }
             onClick={handleStealthExit}
           >
@@ -2839,7 +2920,14 @@ function TerminalStage({
                       </p>
                     </>
                   )}
-                  {insufficient ? (
+                  {balanceUnavailable ? (
+                    <p role="status" className="notice">
+                      {l(
+                        "Wallet balance could not be read. Close and retry before confirming.",
+                        "暂时无法读取钱包余额，请关闭并重试后再确认。",
+                      )}
+                    </p>
+                  ) : insufficient ? (
                     <p role="status" className="error">
                       {l("Insufficient wallet balance", "钱包余额不足")}
                     </p>
