@@ -587,3 +587,183 @@ test("a snapshot reports the union of pruned blocks from its own streams", async
   );
   assert.deepEqual(snap.missing(), [12]);
 });
+
+test("a pruned block is filled from verified block receipts", async () => {
+  const { snapshot } = require("../backend/src/history.ts");
+  const { ethers } = fromBackend("ethers");
+  const iface = new ethers.Interface([
+    "event Ping(address indexed who, uint256 value)",
+  ]);
+  const event = iface.getEvent("Ping");
+  const contractAddress = "0x" + "11".repeat(20);
+  const who = "0x" + "22".repeat(20);
+  const data = ethers.AbiCoder.defaultAbiCoder().encode(["uint256"], [42n]);
+  const topics = [event.topicHash, ethers.zeroPadValue(who, 32)];
+  const filter = {
+    fragment: event,
+    getTopicFilter: async () => [event.topicHash, null],
+  };
+  const ticket = (n) => "0x" + String(n).padStart(64, "b");
+  async function run(block, patch = {}) {
+    const hash = ticket(block);
+    const tx = "0x" + String(block).padStart(64, "a");
+    const main = {
+      _network: { chainId: 97n },
+      async send() {
+        return "0x61";
+      },
+      async getBlock(n) {
+        if (n === block)
+          return {
+            number: n,
+            hash: patch.mainHash ?? hash,
+            transactions: patch.mainTxs ?? [tx],
+          };
+        if (n === block + 8)
+          return { number: n, hash: "0x" + "cc".repeat(32), transactions: [] };
+        return { number: n, hash: "0x" + "c" + String(n).padStart(63, "0"), transactions: [] };
+      },
+    };
+    const receipts = {
+      async send(method) {
+        if (method === "eth_chainId") return "0x61";
+        if (method === "eth_getBlockReceipts") return patch.receipts ?? [{
+          transactionHash: tx,
+          blockHash: hash,
+          blockNumber: "0x" + block.toString(16),
+          status: "0x1",
+          logs: [{
+            address: patch.logAddress ?? contractAddress,
+            topics: patch.logTopics ?? topics,
+            data,
+            transactionHash: tx,
+            blockNumber: "0x" + block.toString(16),
+            blockHash: hash,
+            logIndex: "0x10",
+            transactionIndex: "0x0",
+          }],
+        }];
+        throw Error("unexpected " + method);
+      },
+      async getBlock(n) {
+        return {
+          number: n,
+          hash: patch.backfillHash ?? hash,
+          transactions: patch.backfillTxs ?? [tx],
+        };
+      },
+    };
+    const contract = {
+      target: contractAddress,
+      interface: iface,
+      async queryFilter(_filter, from, to) {
+        if (from <= block && to >= block)
+          throw Object.assign(Error("could not coalesce"), {
+            info: { error: { code: 4444, message: "pruned history unavailable" } },
+          });
+        return [];
+      },
+    };
+    const head = { number: block + 8, hash: "0x" + "cc".repeat(32), parentHash: "0x" + "cd".repeat(32) };
+    const view = snapshot(main, head, { provider: receipts });
+    const rows = await view.logs(contract, filter, 1);
+    return { rows, missing: view.missing() };
+  }
+
+  // Verified receipts restore the block: parsed event, original log index.
+  const ok = await run(41);
+  assert.equal(ok.rows.length, 1);
+  assert.equal(ok.rows[0].blockNumber, 41);
+  assert.equal(ok.rows[0].index, 0x10);
+  assert.equal(ok.rows[0].args.who.toLowerCase(), who.toLowerCase());
+  assert.equal(ok.rows[0].args.value, 42n);
+  assert.deepEqual(ok.missing, []);
+
+  // A different canonical hash on the source is never used.
+  const wrongHash = await run(42, { backfillHash: "0x" + "ee".repeat(32) });
+  assert.deepEqual(wrongHash.rows, []);
+  assert.deepEqual(wrongHash.missing, [42]);
+
+  // The history node's own block hash changing mid-read is rejected too.
+  const movedHash = await run(43, { mainHash: "0x" + "ef".repeat(32) });
+  assert.deepEqual(movedHash.rows, []);
+  assert.deepEqual(movedHash.missing, [43]);
+
+  // A different transaction list cannot be stitched onto this block.
+  const wrongTxs = await run(44, { backfillTxs: ["0x" + "f".repeat(64)] });
+  assert.deepEqual(wrongTxs.rows, []);
+  assert.deepEqual(wrongTxs.missing, [44]);
+
+  // A receipt that does not belong to the block is rejected.
+  const foreign = await run(45, {
+    receipts: [{
+      transactionHash: "0x" + "f".repeat(64),
+      blockHash: ticket(45),
+      blockNumber: "0x2d",
+      status: "0x1",
+      logs: [],
+    }],
+  });
+  assert.deepEqual(foreign.rows, []);
+  assert.deepEqual(foreign.missing, [45]);
+
+  // Logs from another contract or topic do not satisfy this filter.
+  const otherContract = await run(46, { logAddress: "0x" + "99".repeat(20) });
+  assert.deepEqual(otherContract.rows, []);
+});
+
+test("backfill stops at its per-snapshot budget and leaves the rest as gaps", async () => {
+  const { snapshot } = require("../backend/src/history.ts");
+  const { ethers } = fromBackend("ethers");
+  const iface = new ethers.Interface([
+    "event Ping(address indexed who, uint256 value)",
+  ]);
+  const event = iface.getEvent("Ping");
+  const contractAddress = "0x" + "11".repeat(20);
+  const head = { number: 20, hash: "0x" + "cc".repeat(32), parentHash: "0x" + "cd".repeat(32) };
+  const hashes = new Map();
+  for (const n of [10, 16]) hashes.set(n, "0x" + String(n).padStart(64, "0"));
+  let receipts = 0;
+  const makeMain = () => ({
+    _network: { chainId: 97n },
+    async send() { return "0x61"; },
+    async getBlock(n) {
+      if (n === head.number) return { number: n, hash: head.hash, transactions: [] };
+      const hash = hashes.get(n) ?? "0x" + "c" + String(n).padStart(63, "0");
+      return { number: n, hash, transactions: [] };
+    },
+  });
+  const receiptsProvider = {
+    async send(method, params) {
+      if (method === "eth_chainId") return "0x61";
+      receipts++;
+      return [];
+    },
+    async getBlock(n) {
+      return { number: n, hash: hashes.get(n), transactions: [] };
+    },
+  };
+  const contract = {
+    target: contractAddress,
+    interface: iface,
+    async queryFilter(_filter, from, to) {
+      for (const n of [10, 16])
+        if (from <= n && n <= to)
+          throw Object.assign(Error("pruned"), { code: 4444 });
+      return [];
+    },
+  };
+  const filter = {
+    fragment: event,
+    getTopicFilter: async () => [event.topicHash, null],
+  };
+  const view = snapshot(makeMain(), head, { provider: receiptsProvider, maxBlocks: 1 });
+  assert.deepEqual(await view.logs(contract, filter, 1), []);
+  assert.equal(receipts, 1, "only one block was filled");
+  assert.deepEqual(view.missing(), [16]);
+
+  // A fresh provider starts its own scan: with no budget both blocks stay gaps.
+  const again = snapshot(makeMain(), head, { provider: receiptsProvider, maxBlocks: 0 });
+  assert.deepEqual(await again.logs(contract, filter, 1), []);
+  assert.deepEqual(again.missing(), [10, 16]);
+});
