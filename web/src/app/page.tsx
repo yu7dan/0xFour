@@ -94,6 +94,7 @@ export default function ZeroXFourApp() {
     vault,
     data,
     lock,
+    lockTicket,
     prompt,
     showPrompt,
     openSession,
@@ -968,7 +969,8 @@ export default function ZeroXFourApp() {
         <DeviceLock
           key={walletAddr + "-" + walletEpoch}
           zh={zh}
-          onOpen={(next) => {
+          ticket={lockTicket}
+          onOpen={(next, ticket) => {
             if (!active()) return next.lock();
             if (!walletAddr) {
               next.lock();
@@ -979,7 +981,7 @@ export default function ZeroXFourApp() {
                 ),
               );
             }
-            openSession(next);
+            openSession(next, ticket);
           }}
           close={() => showPrompt(false)}
         />

@@ -457,3 +457,130 @@ test("a lock broadcast changes a dedicated key without touching the vault", asyn
   // Storage failures never break a local lock.
   broadcastLock({ setItem: () => { throw Error("QuotaExceededError"); } });
 });
+
+test("a locked tab stays silent so the idle ticker cannot re-lock another tab", async () => {
+  const { LockCoordinator } = require("../web/src/lib/lockCoordinator.ts");
+  const signals = [];
+  const sink = { setItem: (k, v) => signals.push([k, v]) };
+  let clock = 1_000_000;
+  const now = () => clock;
+  const sessions = [];
+  const make = () => {
+    const s = { locked: false, lock() { this.locked = true; } };
+    sessions.push(s);
+    return s;
+  };
+  const tabA = new LockCoordinator(sink, () => {}, now, 1000);
+  const tabB = new LockCoordinator({ setItem: () => {} }, () => {}, now, 1000);
+
+  assert(tabA.open(make(), tabA.ticket));
+  clock += 1000;
+  tabA.tick();
+  assert.equal(signals.length, 1, "the idle timeout broadcasts once");
+  assert.equal(sessions[0].locked, true);
+  for (let i = 0; i < 20; i++) {
+    clock += 5000;
+    tabA.tick();
+  }
+  assert.equal(signals.length, 1, "a locked tab never broadcasts again");
+
+  // Another tab unlocks and stays unlocked through many idle polls.
+  assert(tabB.open(make(), tabB.ticket));
+  for (let i = 0; i < 20; i++) {
+    clock += 100;
+    tabA.tick();
+  }
+  assert.equal(signals.length, 1);
+  assert.equal(tabB.unlocked, true);
+  assert.equal(sessions[1].locked, false);
+});
+
+test("explicit lock and received lock do not echo, pagehide stays local", async () => {
+  const { LockCoordinator } = require("../web/src/lib/lockCoordinator.ts");
+  const signals = [];
+  const coordinator = new LockCoordinator(
+    { setItem: (k, v) => signals.push(k) },
+    () => {},
+    () => 5000,
+    60000,
+  );
+  let locked = 0;
+  const session = () => ({ lock() { locked++; } });
+  // Locking with nothing open does nothing and sends nothing.
+  assert.equal(coordinator.lock(true), false);
+  assert.equal(signals.length, 0);
+  coordinator.open(session(), coordinator.ticket);
+  assert.equal(coordinator.lock(true), true);
+  assert.equal(signals.length, 1, "explicit lock broadcasts once");
+  assert.equal(locked, 1);
+  // A second explicit lock on an already locked tab is a no-op.
+  assert.equal(coordinator.lock(true), false);
+  assert.equal(signals.length, 1);
+  // A lock received from another tab (or a storage clear) never echoes.
+  coordinator.open(session(), coordinator.ticket);
+  assert(coordinator.lockLocal());
+  assert.equal(signals.length, 1);
+  assert.equal(locked, 2);
+  // Closing the page locks this tab only.
+  coordinator.open(session(), coordinator.ticket);
+  assert(coordinator.lockLocal());
+  assert.equal(signals.length, 1);
+  assert.equal(locked, 3);
+  // A failed broadcast never prevents the local lock.
+  const failing = new LockCoordinator(
+    { setItem: () => { throw Error("QuotaExceededError"); } },
+    () => {},
+    () => 5000,
+    60000,
+  );
+  failing.open(session(), failing.ticket);
+  assert.equal(failing.lock(true), true);
+  assert.equal(failing.unlocked, false);
+});
+
+test("a lock that lands while the vault is opening discards the late session", async () => {
+  const { LockCoordinator } = require("../web/src/lib/lockCoordinator.ts");
+  const signals = [];
+  const coordinator = new LockCoordinator(
+    { setItem: () => signals.push(1) },
+    () => {},
+    () => 1000,
+    60000,
+  );
+  coordinator.open({ lock() {} }, coordinator.ticket);
+  const ticket = coordinator.ticket; // captured before DeviceVault.open starts
+  // Another tab locks while the asynchronous unlock is still running.
+  coordinator.lockLocal();
+  let lateLocked = false;
+  const opened = coordinator.open(
+    { lock() { lateLocked = true; } },
+    ticket,
+  );
+  assert.equal(opened, false);
+  assert.equal(lateLocked, true, "the session that raced the lock is closed");
+  assert.equal(coordinator.unlocked, false);
+  // A fresh ticket after the lock opens normally.
+  assert.equal(coordinator.open({ lock() {} }, coordinator.ticket), true);
+});
+
+test("activity after the idle deadline locks instead of extending the session", async () => {
+  const { LockCoordinator } = require("../web/src/lib/lockCoordinator.ts");
+  const signals = [];
+  let clock = 0;
+  const coordinator = new LockCoordinator(
+    { setItem: () => signals.push(1) },
+    () => {},
+    () => clock,
+    1000,
+  );
+  coordinator.open({ lock() {} }, coordinator.ticket);
+  clock = 999;
+  coordinator.tick();
+  assert.equal(coordinator.unlocked, true);
+  clock = 1000;
+  coordinator.touch();
+  assert.equal(coordinator.unlocked, false);
+  assert.equal(signals.length, 1, "the expired session broadcasts once on wake");
+  coordinator.touch();
+  assert.equal(signals.length, 1, "further activity on a locked tab is silent");
+});

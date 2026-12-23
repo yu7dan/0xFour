@@ -9,12 +9,11 @@ import {
 import { createRandomZkPass } from "@/lib/api";
 import {
   DeviceVault,
-  broadcastLock,
   deviceMode,
-  idleMs,
   lockKey,
   privateKeys,
 } from "@/lib/deviceVault";
+import { LockCoordinator } from "@/lib/lockCoordinator";
 import { Dialog, Icon } from "./UI";
 
 const noSession = () => null;
@@ -40,66 +39,67 @@ export function useDeviceLock() {
     session?.snapshot ?? noSession,
     noSession,
   );
-  const lockLocal = useCallback(() => {
-    session?.lock();
-    setSession(null);
-    showPrompt(false);
-  }, [session]);
+  // Constructed lazily: storage is not touched during server prerender.
+  const coordinator = useRef<LockCoordinator | null>(null);
+  const lockState = useCallback(() => {
+    if (!coordinator.current)
+      coordinator.current = new LockCoordinator(
+        { setItem: (k, v) => localStorage.setItem(k, v) },
+        (next) => {
+          setSession(next as DeviceVault | null);
+          if (!next) showPrompt(false);
+        },
+      );
+    return coordinator.current;
+  }, []);
   // An explicit lock, disconnect, account change or idle timeout also locks
   // every other tab on this browser. A lock already coming from another tab
-  // must not echo back, and closing one tab leaves the others open.
+  // must not echo back, a locked tab never broadcasts again, and closing one
+  // tab leaves the others open.
   const lock = useCallback(() => {
-    lockLocal();
-    try {
-      broadcastLock(localStorage);
-    } catch {}
-  }, [lockLocal]);
+    lockState().lock(true);
+  }, [lockState]);
+  const lockTicket = useCallback(() => lockState().ticket, [lockState]);
   useEffect(() => {
     checkLegacy();
-    let lastActive = Date.now();
-    const check = () => {
-      if (Date.now() - lastActive >= idleMs) lock();
-    };
-    const activity = () => {
-      check();
-      lastActive = Date.now();
-    };
+    const state = lockState();
+    const check = () => state.tick();
+    const activity = () => state.touch();
     const storage = (e: StorageEvent) => {
       if (
         e.key === null ||
         e.key === lockKey ||
         privateKeys.some((k) => k === e.key)
       ) {
-        lockLocal();
+        state.lockLocal();
         checkLegacy();
       }
     };
     const timer = setInterval(check, 5000);
     window.addEventListener("pointerdown", activity);
     window.addEventListener("keydown", activity);
-    window.addEventListener("pagehide", lockLocal);
+    window.addEventListener("pagehide", () => state.lockLocal());
     window.addEventListener("storage", storage);
     document.addEventListener("visibilitychange", check);
     return () => {
       clearInterval(timer);
       window.removeEventListener("pointerdown", activity);
       window.removeEventListener("keydown", activity);
-      window.removeEventListener("pagehide", lockLocal);
       window.removeEventListener("storage", storage);
       document.removeEventListener("visibilitychange", check);
     };
-  }, [lock, lockLocal, checkLegacy]);
+  }, [lockState, checkLegacy]);
   return {
     vault: data ? session : null,
     data,
     lock,
+    lockTicket,
     prompt,
     showPrompt,
     legacy,
     hasVault,
-    openSession: (next: DeviceVault) => {
-      checkLegacy();
-      setSession(next);
+    openSession: (next: DeviceVault, ticket: number) => {
+      if (lockState().open(next, ticket)) checkLegacy();
     },
   };
 }
@@ -107,10 +107,14 @@ export function useDeviceLock() {
 export function DeviceLock({
   zh,
   onOpen,
+  ticket,
   close,
 }: {
   zh: boolean;
-  onOpen: (vault: DeviceVault) => void;
+  // `ticket` is read before the unlock starts; a lock that arrives while the
+  // vault is opening invalidates it and the new session is discarded.
+  onOpen: (vault: DeviceVault, ticket: number) => void;
+  ticket: () => number;
   close: () => void;
 }) {
   const [mode] = useState<ReturnType<typeof deviceMode> | "blocked">(() => {
@@ -145,6 +149,7 @@ export function DeviceLock({
       return setError(l("Passwords do not match.", "两次输入的密码不一致。"));
     const op = new AbortController();
     controller.current = op;
+    const started = ticket();
     setBusy(true);
     setError("");
     try {
@@ -161,7 +166,7 @@ export function DeviceLock({
       }
       setPassword("");
       setRepeat("");
-      onOpen(session);
+      onOpen(session, started);
       close();
     } catch (err) {
       if (op.signal.aborted) return;
