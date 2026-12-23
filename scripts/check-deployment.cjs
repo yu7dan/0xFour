@@ -19,7 +19,7 @@ const {
 async function checkMarkets(m, profile, data) {
   const {
     createMarketApi,
-    historyEndpoint,
+    testnetMarkets,
   } = require("../backend/src/markets.ts");
   const { configuration } = require("../backend/src/runtime.ts");
   const { checkVolume } = require("../backend/src/state.ts");
@@ -32,21 +32,15 @@ async function checkMarkets(m, profile, data) {
   });
   if (testnet && process.env.ZEROXFOUR_STATE_DIR)
     checkVolume(process.env.ZEROXFOUR_STATE_DIR, api);
-  const provider = new JsonRpcProvider(
-    testnet ? historyEndpoint : m.rpcUrl,
-    undefined,
-    {
-      cacheTimeout: -1,
-    },
-  );
+  const provider = testnet ? null : new JsonRpcProvider(m.rpcUrl, undefined, {
+    cacheTimeout: -1,
+  });
+  const metadata = path.join(data, "metadata");
+  const markets = testnet
+    ? testnetMarkets(m, api, metadata)
+    : createMarketApi(m, provider, api, metadata);
   try {
-    await inspectDeployment(m, profile, provider);
-    const { app } = createMarketApi(
-      m,
-      provider,
-      api,
-      path.join(data, "metadata"),
-    );
+    const { app } = markets;
     const start = performance.now();
     const list = await app.request("/api/tokens");
     if (!list.ok) throw new ConfigError("Could not load market data");
@@ -81,7 +75,8 @@ async function checkMarkets(m, profile, data) {
       checkedStages: [...phases],
     });
   } finally {
-    provider.destroy();
+    provider?.destroy();
+    markets.close?.();
   }
 }
 

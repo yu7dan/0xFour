@@ -129,18 +129,24 @@ export class History<T extends Row> {
 }
 
 type ChainEvent = Awaited<ReturnType<Contract["queryFilter"]>>[number];
-const history = new History<ChainEvent>(
-  Number(process.env.LOG_BLOCK_SPAN ?? 1000),
-);
-
-// Sparse launch events have a separate cursor so active token detail
-// streams cannot evict the deployment-wide index.
-const launches = new History<ChainEvent>(
-  Number(process.env.LOG_BLOCK_SPAN ?? 10000), 4, 3,
-);
+// A cursor must never be shared across history nodes, even when the two
+// report the same head. Each node verifies its own pages and block hashes.
+function streams() {
+  return {
+    history: new History<ChainEvent>(Number(process.env.LOG_BLOCK_SPAN ?? 1000)),
+    launches: new History<ChainEvent>(Number(process.env.LOG_BLOCK_SPAN ?? 10000), 4, 3),
+  };
+}
+const byProvider = new WeakMap<JsonRpcProvider, ReturnType<typeof streams>>();
 
 export function snapshot(provider: JsonRpcProvider, head: Block) {
   if (!head.hash) throw Error("Missing block hash");
+  let stores = byProvider.get(provider);
+  if (!stores) {
+    stores = streams();
+    byProvider.set(provider, stores);
+  }
+  const { history, launches } = stores;
   const ancestors = new Map<number, Promise<string>>();
   async function hash(height: number) {
     const block = await provider.getBlock(height);

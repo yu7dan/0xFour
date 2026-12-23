@@ -431,3 +431,73 @@ test("only content-matched, locally mirrored sample metadata is available on cha
   for (const url of [uri + "?test", uri.replace("yu7dan", "foreign"), uri.replace("9c90", "aaaa"), uri.replace("9c90", "../9c90")])
     assert.equal(await read(97, url), null);
 });
+
+const { marketFailover } = require("../backend/src/markets.ts");
+const marketSource = (read, check = async () => {}) => ({ check, read });
+const tokensPath = "/api/tokens";
+
+test("market fallback is read-only, never retries valid empty results, bad input or not-found", async () => {
+  let reads = 0, secondary = 0;
+  const app = marketFailover(marketSource(async path => {
+    reads++;
+    return path === tokensPath ? Response.json({ tokens: [] }) : new Response(null, { status: 404 });
+  }), marketSource(async () => { secondary++; throw Error("unexpected"); }));
+  assert.equal((await app.request(tokensPath + "/invalid")).status, 400);
+  assert.equal((await app.request(tokensPath, { method: "POST" })).status, 404);
+  assert.equal((await app.request("/api/create-sign")).status, 404);
+  assert.equal(reads, 0);
+  assert.deepEqual(await (await app.request(tokensPath)).json(), { tokens: [] });
+  assert.equal((await app.request(tokensPath + "/" + fixture().addresses.core)).status, 404);
+  assert.equal(reads, 2);
+  assert.equal(secondary, 0);
+});
+
+test("failover validates each endpoint and retries a whole public detail path, without a query or headers", async () => {
+  const calls = [];
+  const detail = tokensPath + "/" + fixture().addresses.core;
+  const primary = marketSource(async () => { calls.push("unreachable"); }, async () => {
+    calls.push("bad deployment");
+    throw Error("mismatched signer");
+  });
+  const alternate = marketSource(async (...args) => {
+    calls.push(args);
+    return Response.json({ token: "alternate" });
+  }, async () => { calls.push("verified"); });
+  const app = marketFailover(primary, alternate);
+  const result = await app.request(detail + "?debug=1", { headers: { "X-Private": "unrelated" } });
+  assert.deepEqual(await result.json(), { token: "alternate" });
+  assert.deepEqual(calls, ["bad deployment", "verified", [detail]]);
+  await app.request(tokensPath);
+  assert.deepEqual(calls.slice(3), ["verified", [tokensPath]]);
+});
+
+test("slow nodes share one deadline, failed reads cannot look like an empty launchpad", async () => {
+  const stuck = marketSource(() => new Promise(() => {}));
+  const bad = marketSource(async () => new Response(null, { status: 503 }));
+  const healthy = marketSource(async () => Response.json({ confirmed: true }));
+  const wrong = marketSource(healthy.read, async () => { throw Error("wrong chain"); });
+  for (const [a,b] of [[bad, wrong], [stuck, stuck], [bad, bad]]) {
+    const response = await marketFailover(a,b,40,5).request(tokensPath);
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).tokens, undefined);
+  }
+  for (const first of [stuck, bad]) {
+    const response = await marketFailover(first, healthy,100,5).request(tokensPath);
+    assert.deepEqual(await response.json(), { confirmed: true });
+  }
+});
+
+test("an empty log cursor from one market node never substitutes for a different node's page", async () => {
+  const { snapshot } = require("../backend/src/history.ts");
+  const h = head(10);
+  const node = () => ({ getBlock: async () => h });
+  const filter = { fragment: { name: "TokenCreated" }, getTopicFilter: async () => ["0x1234"] };
+  let calls = 0;
+  const scan = (rpc, logs) => snapshot(rpc,h).logs({
+    target: "sample", queryFilter: async () => { calls++; return logs; },
+  }, filter, 1);
+  assert.deepEqual(await scan(node(), []), []);
+  const expected = [row(6,0)];
+  assert.deepEqual(await scan(node(), expected), expected);
+  assert.equal(calls, 2);
+});

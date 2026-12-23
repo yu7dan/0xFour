@@ -1,5 +1,5 @@
 import { configuration, testnetKeys, budget, imageExt } from "./runtime";
-import { createMarketApi, historyEndpoint, ROUTER_ABI, TOKEN_UNIT } from "./markets";
+import { createMarketApi, testnetMarkets, ROUTER_ABI, TOKEN_UNIT } from "./markets";
 import { statePaths, atomicWrite, checkVolume, lockTestnet } from "./state";
 import { RelayJournal, RelayPending } from "./relayJournal";
 import { RelayQueue, QueueFull } from "./relay";
@@ -35,15 +35,8 @@ const {port: PORT, api: PUBLIC_BASE, chainId} = runtime;
 const deployment = JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8"));
 deployment.addresses = validateManifest(deployment, runtime.profile);
 const rpc = new ethers.JsonRpcProvider(deployment.rpcUrl, chainId, { cacheTimeout: -1 });
-// The transaction endpoint can accept broadcasts but omit eth_getLogs.
-// Pin the entire market snapshot (logs, contract reads, block hashes) to one
-// history-capable node. Never give that provider a signing account.
-const marketRpc = runtime.testnet
-  ? new ethers.JsonRpcProvider(historyEndpoint, chainId, { cacheTimeout: -1 })
-  : rpc;
 const proof = runtime.testnet ? verifyProofFiles(ZK_BUILD_DIR,deployment.proof) : null;
 await inspectDeployment(deployment, runtime.profile, rpc);
-if (marketRpc !== rpc) await inspectDeployment(deployment, runtime.profile, marketRpc);
 function signerKey(env: string, index: number) {
   if (process.env[env]) return process.env[env]!;
   const toolkit = createRequire(path.join(REPO_ROOT,"openfour-docs/developer/package.json"));
@@ -112,9 +105,10 @@ async function buildPoseidonMerkle(leaves: bigint[]) {
   return { root: root.toString(), rootHex };
 }
 
-const { app: marketApi, fetchMetadataSafe } = createMarketApi(
-  deployment, marketRpc, PUBLIC_BASE, META_DIR,
-);
+// Keep history nodes entirely separate from the transaction provider.
+const { app: marketApi, fetchMetadataSafe } = runtime.testnet
+  ? testnetMarkets(deployment, PUBLIC_BASE, META_DIR)
+  : createMarketApi(deployment, rpc, PUBLIC_BASE, META_DIR);
 const app = new Hono();
 app.use("*", cors({origin: runtime.origins}));
 const writes = budget(90);
