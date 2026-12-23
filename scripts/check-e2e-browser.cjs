@@ -443,27 +443,28 @@ async function main() {
     assert(/无法读取|读取失败|未确认|离线/.test(offlineText), "offline state is visible");
     assert(!offlineText.includes("暂无代币"), "offline is not shown as an empty portfolio");
 
-    // A second tab locks the shared vault and the first tab follows.
+    // A second tab starts locked and unlocking it gives that tab its own view.
     const second = await context.newPage();
     second.setDefaultTimeout(25000);
     await second.goto(WEB + "/#/portfolio");
-    // A new tab starts with no wallet session and a locked vault even though
-    // the vault data is in shared storage.
     await connect(second);
     await openVault(second);
     await second.getByText("可用余额").first().waitFor({ timeout: 20000 });
-    // Each tab owns its own unlocked session; locking one hides its balances.
+    // Locking in one tab locks the other tab on this browser too.
     await second.getByRole("button", { name: /^锁定$/ }).first().click();
     await second.getByText("私密资产").first().waitFor();
-    assert.equal(await second.getByText("可用余额").count(), 0);
+    await page.getByText("私密资产").first().waitFor({ timeout: 15000 });
+    assert.equal(await page.getByText("可用余额").count(), 0);
     await second.close();
-    // The first tab keeps its own session and can lock and unlock again.
+    // Locking the remaining tab broadcasts again, and unlock restores balances.
+    await openVault(page);
+    await page.getByText("可用余额").first().waitFor();
     await page.getByRole("button", { name: /^锁定$/ }).first().click();
     await page.getByText("私密资产").first().waitFor();
     assert.equal(await page.getByText("可用余额").count(), 0);
     await openVault(page);
     await page.getByText("可用余额").first().waitFor();
-    log("tab isolation and lock/unlock verified");
+    log("cross-tab lock broadcast and unlock verified");
 
   } finally {
     console.log("page errors:", errors.length ? errors : "none");

@@ -11,6 +11,16 @@ import type { LocalReceipt, StealthPosition, ZkIdentityPass } from "./api";
 export const deviceKey = "zeroxfour_device_v1";
 export const privateKeys = [deviceKey, ...Object.values(vaultKeys)];
 export const idleMs = 15 * 60 * 1000;
+// A lock broadcast between tabs of the same browser. Only a change matters;
+// the value never describes accounts, orders or keys.
+export const lockKey = "zeroxfour_lock_v1";
+export function broadcastLock(store: Storage) {
+  try {
+    store.setItem(lockKey, `${Date.now()}-${Math.random()}`);
+  } catch {
+    // Storage may be unavailable; this tab still locks locally.
+  }
+}
 const encoder = new TextEncoder();
 const aad = encoder.encode("0xFour-device-v1");
 const legacy = (store: Storage) =>
