@@ -10,7 +10,7 @@ import {
 import { TradeTerms, TradeResult } from "./TradeResult";
 import { OrderResult } from "./OrderResult";
 import { verifyExit, submitWalletExit, checkDeposit } from "@/lib/orderCheck";
-import { sealedTerms } from "@/lib/terms";
+import { sealedTerms, pendingMinimums } from "@/lib/terms";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { explorerLink } from "@/lib/network";
 import { ethers } from "ethers";
@@ -179,8 +179,6 @@ function TerminalStage({
 
   const [actualSpend, setActualSpend] = useState<string>("");
   const [minTokens, setMin] = useState("");
-  const terms = sealedTerms(actualSpend, minTokens, STANDARD_BUCKETS, tk);
-  const { bucket } = terms;
   const [minExit, setExit] = useState("");
   const [useRelayerExit, setUseRelayerExit] = useState(true);
   const [exitPending, setExitPending] = useState("");
@@ -496,6 +494,20 @@ function TerminalStage({
   const pendingReceipts = tokenReceipts.filter(
     (r) => commitStatuses[r.commitId] === 1,
   );
+  const pendingMinimum = pendingMinimums(tokenReceipts, commitStatuses, {
+    tokenAddress: tk.address,
+    committer: walletAddr,
+    gated: !!p?.zkEnabled,
+    zkSecretDec: p?.zkEnabled ? zkPass?.secretDec : undefined,
+  });
+  const terms = sealedTerms(
+    actualSpend,
+    minTokens,
+    STANDARD_BUCKETS,
+    tk,
+    pendingMinimum,
+  );
+  const { bucket } = terms;
   const expiredReceipts = pendingReceipts.filter((r) =>
     ["refund", "soldOut"].includes(stateOf(r)),
   );
@@ -1432,6 +1444,14 @@ function TerminalStage({
     terms.valid &&
     zkEligible &&
     Math.max(liveNowTs, blockTs) < (p?.commitEnd ?? 0);
+  const pendingMinText = fmtCompactNum(
+    ethers.formatEther(terms.pendingMinimum),
+    6,
+  );
+  const participantCapText = fmtCompactNum(
+    ethers.formatEther(terms.participantCap),
+    6,
+  );
   const show = () =>
     document.getElementById("action")?.scrollIntoView({ behavior: "smooth" });
   const mobile =
@@ -1592,12 +1612,25 @@ function TerminalStage({
               />
             </label>
           </div>
+          {!minTokens.trim() && (
+            <p className="hint">
+              {l(
+                "Enter a minimum token amount to enable order review.",
+                "请输入最少获得数量，以启用订单核对。",
+              )}
+            </p>
+          )}
           {valid && bucket ? (
             <div className="sealed-terms">
               <KV label={l("Upper bound before fees", "费前理论上限")}>
                 {fmtCompactNum(ethers.formatEther(terms.ceiling), 6)}{" "}
                 {tk.symbol}
               </KV>
+              {terms.pendingMinimum > 0n && (
+                <KV label={l("Pending order minimums", "已有订单最低接收量合计")}>
+                  {pendingMinText} {tk.symbol}
+                </KV>
+              )}
               {!terms.tooSmall && (
                 <div className="quick">
                   {[90, 95, 99].map((n) => (
@@ -1619,7 +1652,14 @@ function TerminalStage({
               <KV label={l("Unused at full spend", "足额成交剩余")}>
                 <Bnb>{terms.change}</Bnb>
               </KV>
-              {terms.tooSmall ? (
+              {terms.capExceeded ? (
+                <p className="error">
+                  {l(
+                    `Pending minimums total ${pendingMinText} of ${participantCapText} ${tk.symbol}. This order can require at most ${ethers.formatEther(terms.remainingCap)} ${tk.symbol}. Lower the minimum if there is room.`,
+                    `已有订单的最低接收量合计 ${pendingMinText}，个人上限为 ${participantCapText} ${tk.symbol}。本单最低接收量不能超过 ${ethers.formatEther(terms.remainingCap)} ${tk.symbol}。`,
+                  )}
+                </p>
+              ) : terms.tooSmall ? (
                 <p className="error">
                   {l(
                     "Budget below the project minimum",
@@ -1646,6 +1686,12 @@ function TerminalStage({
                 {l(
                   "Calculated locally at the starting price. Earlier fills, fees and your cumulative cap can reduce output. An unmet minimum prevents reveal.",
                   "按起始价在本机估算。先成交的订单、费用和累计限额会影响数量。未达到最低接收量时无法揭晓。",
+                )}
+              </p>
+              <p className="hint">
+                {l(
+                  "Pending minimums include only confirmed orders saved on this device. Earlier fills may consume more of the cap, and orders on another device may be absent.",
+                  "仅统计本机保存的已确认订单。先揭晓的订单可能占用更多额度，其他设备上的订单可能未计入。",
                 )}
               </p>
             </div>
@@ -2842,11 +2888,27 @@ function TerminalStage({
                   )}
                 </label>
               )}
+              {sealed && terms.capExceeded && (
+                <p role="alert" className="error">
+                  {l(
+                    "Pending orders saved on this device plus this order's minimum exceed your participant cap. Lower the minimum or wait for existing orders to settle.",
+                    "本机保存的待揭晓订单最低接收量与本单最低接收量合计超过个人累计限额。请降低最低接收量或等待已有订单完成。",
+                  )}
+                </p>
+              )}
               {sealed && (
                 <p className="notice">
                   {l(
                     "Keep this browser's receipt until you reveal. Orders fill in reveal order. After the fixed tranche, the curve price rises. Unfilled orders incur the timeout fee at expiry. Wallets rejecting BNB receive WBNB.",
                     "请保留本浏览器的凭证直到揭晓。订单按揭晓顺序成交，固定额度用完后价格沿曲线上升。未成交订单逾期退款会扣费。拒收 BNB 的钱包改收 WBNB。",
+                  )}
+                </p>
+              )}
+              {sealed && (
+                <p className="hint">
+                  {l(
+                    "The cap check covers only confirmed pending orders saved on this device. Earlier fills may consume more of the cap, and orders on another device may be absent.",
+                    "限额核对仅涵盖本机保存的已确认待揭晓订单。此前成交可能占用更多额度，其他设备上的订单可能未计入。",
                   )}
                 </p>
               )}

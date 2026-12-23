@@ -3,6 +3,12 @@ const assert = require("node:assert/strict");
 const { ethers: e } = require("../web/node_modules/ethers");
 const { parseRoute } = require("../web/src/lib/lifecycle.ts");
 const {
+  buildOrderQueue,
+  filterOrderQueue,
+  formatExactBnb,
+  parseExactBnb,
+} = require("../web/src/lib/orderQueue.ts");
+const {
   sealedTerms,
   durationSeconds,
   revealCalendar,
@@ -711,6 +717,253 @@ test("stalled market reads time out, release paired requests and allow recovery"
   assert.equal(abandoned.current(), false);
   assert.equal(abandoned.signal.aborted, true);
   abandoned.finish();
+});
+
+test("order queue phases respect exact commit and reveal block boundaries", () => {
+  const privacy = (patch = {}) => ({
+    commitEnd: 100,
+    revealEnd: 200,
+    lifecyclePhase: 1,
+    ...patch,
+  });
+  const qToken = (address, patch) => ({ address, symbol: "Q", privacy: privacy(patch) });
+  const a = addr(101);
+  const token = qToken(a);
+  const receipt = {
+    tokenAddress: a,
+    tokenSymbol: "Q",
+    commitId: e.id("boundary"),
+    commitHash: e.id("boundary-hash"),
+    committer,
+    bucketBnb: "0.05",
+    actualSpendBnb: "0.05",
+    createdAt: 1,
+  };
+  const statuses = { [receipt.commitId]: 1 };
+  const phaseAt = (block, tok = token) =>
+    buildOrderQueue([receipt], [tok], statuses, block).items[0];
+  assert.equal(phaseAt(99).phase, "waiting");
+  assert.equal(phaseAt(99).deadline, 100);
+  assert.equal(phaseAt(100).phase, "reveal");
+  assert.equal(phaseAt(199).phase, "reveal");
+  assert.equal(phaseAt(199).deadline, 200);
+  assert.equal(phaseAt(200).phase, "refund");
+  assert.equal(phaseAt(200).deadline, 200);
+  const soldOut = qToken(a, { lifecyclePhase: 3 });
+  assert.equal(phaseAt(150, soldOut).phase, "soldOut");
+  assert.equal(phaseAt(200, soldOut).phase, "refund");
+});
+
+test("order queue keeps unknown and stale states distinct from zero amounts", () => {
+  const a = addr(102);
+  const token = {
+    address: a,
+    symbol: "Q",
+    privacy: { commitEnd: 100, revealEnd: 200, lifecyclePhase: 1 },
+  };
+  const base = (n) => ({
+    tokenAddress: a,
+    tokenSymbol: "Q",
+    commitId: e.id("unknown-" + n),
+    commitHash: e.id("unknown-hash-" + n),
+    committer,
+    bucketBnb: "0.05",
+    actualSpendBnb: "0.05",
+    createdAt: n,
+  });
+  const checking = base(1);
+  const unconfirmed = base(2);
+  const unavailable = base(3);
+  const statuses = {
+    [unconfirmed.commitId]: 0,
+    [unavailable.commitId]: -1,
+  };
+  const q = buildOrderQueue(
+    [checking, unconfirmed, unavailable],
+    [token],
+    statuses,
+    100,
+  );
+  assert.equal(q.items.length, 3);
+  assert.ok(
+    q.items.every(
+      (item) =>
+        item.phase === "unknown" &&
+        !item.confirmed &&
+        item.amount === null &&
+        item.deadline === null,
+    ),
+  );
+  assert.equal(q.phases.unknown.count, 3);
+  assert.equal(q.phases.unknown.amount, null);
+  assert.equal(q.totals.unknownCount, 3);
+  assert.equal(q.totals.confirmedCount, 0);
+  assert.equal(q.totals.amount, null);
+  const missingToken = base(4);
+  const stale = buildOrderQueue(
+    [missingToken],
+    [],
+    { [missingToken.commitId]: 1 },
+    100,
+  );
+  assert.equal(stale.items[0].state, "unavailable");
+  assert.equal(stale.items[0].phase, "unknown");
+  const confirmed = base(5);
+  const mixed = buildOrderQueue(
+    [confirmed, unavailable],
+    [token],
+    { [confirmed.commitId]: 1, [unavailable.commitId]: -1 },
+    100,
+  );
+  assert.equal(mixed.totals.amount, "0.05");
+  assert.equal(mixed.totals.unknownCount, 1);
+  assert.equal(mixed.phases.unknown.amount, null);
+});
+
+test("order queue deduplicates repeated, draft and recovered receipts", () => {
+  const a = addr(103);
+  const token = {
+    address: a,
+    symbol: "Q",
+    privacy: { commitEnd: 100, revealEnd: 200, lifecyclePhase: 1 },
+  };
+  const receipt = {
+    tokenAddress: a,
+    tokenSymbol: "Q",
+    commitId: e.id("dup-id"),
+    commitHash: e.id("dup-hash"),
+    depositTx: e.id("dup-tx"),
+    committer,
+    bucketBnb: "0.1",
+    actualSpendBnb: "0.1",
+    createdAt: 1,
+  };
+  const statuses = { [receipt.commitId]: 1 };
+  const q = buildOrderQueue([receipt, { ...receipt }, { ...receipt }], [token], statuses, 100);
+  assert.equal(q.items.length, 1);
+  assert.equal(q.totals.amount, "0.1");
+  const draft = {
+    ...receipt,
+    commitId: e.id("draft-hash"),
+    commitHash: e.id("draft-hash"),
+    depositTx: undefined,
+    bucketBnb: "0.2",
+    actualSpendBnb: "0.2",
+  };
+  const recovered = {
+    ...draft,
+    commitId: e.id("recovered-id"),
+    depositTx: e.id("recovered-tx"),
+  };
+  const q2 = buildOrderQueue(
+    [draft, recovered],
+    [token],
+    { [draft.commitId]: -1, [recovered.commitId]: 1 },
+    100,
+  );
+  assert.equal(q2.items.length, 1);
+  assert.equal(q2.items[0].receipt.commitId, recovered.commitId);
+  assert.equal(q2.totals.amount, "0.2");
+});
+
+test("order queue sorts each phase by deadline urgency and totals only confirmed pending deposits", () => {
+  const mkToken = (n, patch) => ({
+    address: addr(110 + n),
+    symbol: "T" + n,
+    privacy: {
+      commitEnd: 100,
+      revealEnd: 200,
+      lifecyclePhase: 1,
+      ...patch,
+    },
+  });
+  const mkReceipt = (n, token, bucketBnb = "0.05") => ({
+    tokenAddress: token.address,
+    tokenSymbol: token.symbol,
+    commitId: e.id("sort-" + n),
+    commitHash: e.id("sort-hash-" + n),
+    committer,
+    bucketBnb,
+    actualSpendBnb: bucketBnb,
+    createdAt: n,
+  });
+  const revealLate = mkToken(1, { commitEnd: 100, revealEnd: 300 });
+  const revealSoon = mkToken(2, { commitEnd: 90, revealEnd: 250 });
+  const revealFirst = mkToken(3, { commitEnd: 80, revealEnd: 200 });
+  const waitingLate = mkToken(4, { commitEnd: 120, revealEnd: 400 });
+  const waitingSoon = mkToken(5, { commitEnd: 110, revealEnd: 400 });
+  const refundLate = mkToken(6, { commitEnd: 50, revealEnd: 90 });
+  const refundSoon = mkToken(7, { commitEnd: 50, revealEnd: 80 });
+  const soldLate = mkToken(8, { commitEnd: 50, revealEnd: 300, lifecyclePhase: 3 });
+  const soldSoon = mkToken(9, { commitEnd: 50, revealEnd: 250, lifecyclePhase: 3 });
+  const unknownToken = mkToken(10, { commitEnd: 100, revealEnd: 200 });
+  const items = [
+    mkReceipt(1, revealLate, "0.01"),
+    mkReceipt(2, revealSoon, "0.05"),
+    mkReceipt(3, revealFirst, "0.5"),
+    mkReceipt(4, waitingLate, "0.1"),
+    mkReceipt(5, waitingSoon, "0.2"),
+    mkReceipt(6, refundLate, "1"),
+    mkReceipt(7, refundSoon, "2"),
+    mkReceipt(8, soldLate, "0.01"),
+    mkReceipt(9, soldSoon, "0.05"),
+    mkReceipt(10, unknownToken, "0.5"),
+  ];
+  const tokens = [
+    revealLate,
+    revealSoon,
+    revealFirst,
+    waitingLate,
+    waitingSoon,
+    refundLate,
+    refundSoon,
+    soldLate,
+    soldSoon,
+    unknownToken,
+  ];
+  const statuses = {};
+  for (const r of items.slice(0, 9)) statuses[r.commitId] = 1;
+  const q = buildOrderQueue(items, tokens, statuses, 100);
+  assert.deepEqual(
+    filterOrderQueue(q, "reveal").map((x) => x.deadline),
+    [200, 250, 300],
+  );
+  assert.deepEqual(
+    filterOrderQueue(q, "refund").map((x) => x.deadline),
+    [80, 90],
+  );
+  assert.deepEqual(
+    filterOrderQueue(q, "waiting").map((x) => x.deadline),
+    [110, 120],
+  );
+  assert.deepEqual(
+    filterOrderQueue(q, "soldOut").map((x) => x.deadline),
+    [250, 300],
+  );
+  assert.deepEqual(
+    q.items.map((x) => x.phase),
+    [
+      "reveal",
+      "reveal",
+      "reveal",
+      "refund",
+      "refund",
+      "waiting",
+      "waiting",
+      "soldOut",
+      "soldOut",
+      "unknown",
+    ],
+  );
+  assert.equal(filterOrderQueue(q, "unknown").length, 1);
+  assert.equal(filterOrderQueue(q, "all").length, 10);
+  assert.equal(q.totals.amount, "3.92");
+  assert.equal(q.totals.confirmedCount, 9);
+  assert.equal(q.totals.unknownCount, 1);
+  assert.equal(q.totals.actionableCount, 5);
+  assert.equal(q.phases.unknown.amount, null);
+  assert.equal(formatExactBnb(parseExactBnb("0.010000000000000001")), "0.010000000000000001");
+  assert.equal(parseExactBnb("0.0000000000000000001"), null);
 });
 
 test("only matching, renderable project snapshots can resume the trading form", () => {

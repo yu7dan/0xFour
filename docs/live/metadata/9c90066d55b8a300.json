@@ -1,0 +1,10 @@
+{
+  "name": "Orbit Test Flight",
+  "symbol": "ORBIT97",
+  "description": "0xFour public integration test on BSC testnet. No monetary value. Sealed orders, timed reveal and refunds. Test tokens only.",
+  "image": "https://yu7dan.github.io/0xFour/cat.png",
+  "website": "https://yu7dan.github.io/0xFour/live/",
+  "cover": "",
+  "twitter": "",
+  "telegram": ""
+}

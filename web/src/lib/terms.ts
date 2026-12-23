@@ -15,6 +15,52 @@ function units(value: string) {
   }
 }
 
+export interface PendingMinimumReceipt {
+  commitId: string;
+  commitHash?: string;
+  tokenAddress: string;
+  committer: string;
+  minTokensOutWei: string;
+  witness?: { secretDec: string } | null;
+}
+
+// Sum the guaranteed minimums of confirmed, still-pending receipts saved on
+// this device. Gated launches only count the current ZK identity; never mix
+// identities or return identity material from this helper.
+export function pendingMinimums(
+  receipts: readonly PendingMinimumReceipt[],
+  statuses: Record<string, number | undefined>,
+  scope: {
+    tokenAddress: string;
+    committer: string;
+    gated: boolean;
+    zkSecretDec?: string;
+  },
+) {
+  const token = scope.tokenAddress?.toLowerCase() ?? "";
+  const committer = scope.committer?.toLowerCase() ?? "";
+  const identity = scope.zkSecretDec;
+  const seenIds = new Set<string>();
+  const seenHashes = new Set<string>();
+  let total = 0n;
+  for (const r of receipts) {
+    if (!r || statuses[r.commitId] !== 1) continue;
+    if (!token || r.tokenAddress?.toLowerCase() !== token) continue;
+    if (!committer || r.committer?.toLowerCase() !== committer) continue;
+    if (scope.gated && (!identity || r.witness?.secretDec !== identity))
+      continue;
+    const id = r.commitId?.toLowerCase();
+    const hash = r.commitHash?.toLowerCase();
+    if (!id || seenIds.has(id) || (hash && seenHashes.has(hash))) continue;
+    seenIds.add(id);
+    if (hash) seenHashes.add(hash);
+    const raw = r.minTokensOutWei;
+    if (typeof raw !== "string" || !/^\d{1,78}$/.test(raw)) continue;
+    total += BigInt(raw);
+  }
+  return total;
+}
+
 // Do not send a sealed budget to a quote endpoint. At the floor, before
 // fees and other orders, this is an upper bound, never a promised fill.
 export function sealedTerms(
@@ -22,6 +68,7 @@ export function sealedTerms(
   minimum: string,
   tiers: readonly string[],
   token: TokenItem,
+  pendingMinimum = 0n,
 ) {
   const spend = units(input);
   const bucket = spend > 0n ? (tiers.find((t) => units(t) >= spend) ?? "") : "";
@@ -30,21 +77,36 @@ export function sealedTerms(
   const available = units(token.remainingForSale);
   const maxBuy = units(token.maxBuyAmount ?? token.remainingForSale);
   const minBuy = units(token.minPurchase ?? "0");
+  const pending = pendingMinimum > 0n ? pendingMinimum : 0n;
+  const remainingCap = limit > pending ? limit - pending : 0n;
   const ceiling = [
     price ? (spend * 10n ** 18n) / price : 0n,
-    limit,
+    remainingCap,
     available,
     maxBuy,
   ].reduce((a, b) => (a < b ? a : b));
   const min = units(minimum);
+  const capExceeded =
+    limit > 0n &&
+    ((pending > 0n && pending >= limit) ||
+      (pending > 0n && min > 0n && pending + min > limit));
   const tooSmall = !ceiling || (ceiling < minBuy && ceiling < available);
   return {
     bucket,
     ceiling,
+    pendingMinimum: pending,
+    participantCap: limit,
+    remainingCap,
     tooSmall,
     tooHigh: min > ceiling,
+    capExceeded,
     low: min > 0n && min * 2n < ceiling,
-    valid: !!bucket && !tooSmall && min > 0n && min <= ceiling,
+    valid:
+      !!bucket &&
+      !tooSmall &&
+      !capExceeded &&
+      min > 0n &&
+      min <= ceiling,
     change: bucket ? formatEther(units(bucket) - spend) : "",
   };
 }
