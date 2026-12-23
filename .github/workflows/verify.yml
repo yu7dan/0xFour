@@ -37,6 +37,7 @@ jobs:
       - name: Verify proof and rebuild public demo
         run: |
           node scripts/check-public-proof.cjs
+          node scripts/check-invited-https.cjs
           node scripts/build-markets.cjs
           git diff --exit-code --stat -- docs/markets/{market.js,market.css,index.html,credits.txt}
       - name: Build production app
