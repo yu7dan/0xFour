@@ -1,5 +1,6 @@
 // Read-only list and detail routes. Do not import the server or signing credentials.
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { ethers } from "ethers";
 import { Hono } from "hono";
@@ -56,6 +57,7 @@ export const ROUTER_ABI = [
 
 export function createMarketApi(
   deployment: {
+    chainId?: number;
     addresses: Record<string, string>;
     presetId: string;
     deployBlock: number;
@@ -204,7 +206,21 @@ export function createMarketApi(
 
   // Metadata belongs to this deployment.
   async function fetchMetadataSafe(uri: string) {
-    // The local demo serves its own metadata. Never fetch arbitrary on-chain URLs.
+    // Public sample projects have an immutable local mirror shipped with the
+    // deployment. Never fetch a network address supplied by a token.
+    if (deployment.chainId === 97 && typeof uri === "string") {
+      const id = /^https:\/\/yu7dan\.github\.io\/0xFour\/live\/metadata\/([0-9a-f]{16})\.json$/.exec(uri)?.[1];
+      if (id) {
+        try {
+          const bytes = fs.readFileSync(new URL("../../docs/live/metadata/" + id + ".json", import.meta.url));
+          if (createHash("sha256").update(bytes).digest("hex").slice(0, 16) !== id)
+            return null;
+          return JSON.parse(bytes.toString("utf8"));
+        } catch {
+          return null;
+        }
+      }
+    }
     const prefix = publicBase + "/api/metadata/";
     if (!uri || !uri.startsWith(prefix)) return null;
     const filename = uri.slice(prefix.length);

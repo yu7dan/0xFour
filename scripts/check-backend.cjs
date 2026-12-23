@@ -420,3 +420,14 @@ test("market-only handlers distinguish an empty chain from an RPC failure and ex
   online = false;
   assert.equal((await get()).status, 503);
 });
+
+test("only content-matched, locally mirrored sample metadata is available on chain 97", async () => {
+  const { createMarketApi } = require("../backend/src/markets.ts");
+  const fixture = require("../docs/live/metadata/9c90066d55b8a300.json");
+  const uri = "https://yu7dan.github.io/0xFour/live/metadata/9c90066d55b8a300.json";
+  const read = (chainId, link) => createMarketApi({ chainId }, {}, "https://test.example", "").fetchMetadataSafe(link);
+  assert.deepEqual(await read(97, uri), fixture);
+  assert.equal(await read(31337, uri), null);
+  for (const url of [uri + "?test", uri.replace("yu7dan", "foreign"), uri.replace("9c90", "aaaa"), uri.replace("9c90", "../9c90")])
+    assert.equal(await read(97, url), null);
+});
