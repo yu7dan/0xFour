@@ -136,6 +136,12 @@ const translations = {
     "order.tx": "Deposit transaction",
     "order.hashNote":
       "Transaction hashes are sent to public BSC testnet nodes when queried.",
+    "order.samplesTitle": "ORBIT97 sample deposits",
+    "order.launchTx": "ORBIT97 launch tx ↗",
+    "order.samplesNote":
+      "Check either order on BSC Testnet. Test tokens have no monetary value.",
+    "order.sample1": "Demo deposit 1",
+    "order.sample2": "Demo deposit 2",
     "order.blockLink": "Block {block} ↗",
     "order.addressLink": "Explorer ↗",
     "footer.network": "Chain ID 97 · tBNB only",
@@ -253,6 +259,11 @@ const translations = {
     "order.checkedAt": "核对时间",
     "order.tx": "押金交易",
     "order.hashNote": "查询时交易哈希会发送至公共 BSC 测试网节点。",
+    "order.samplesTitle": "ORBIT97 链上订单",
+    "order.launchTx": "查看发行交易 ↗",
+    "order.samplesNote": "选择一笔订单，直接从 BSC 测试网核对。测试币无实际价值。",
+    "order.sample1": "认购订单 1",
+    "order.sample2": "认购订单 2",
     "order.blockLink": "区块 {block} ↗",
     "order.addressLink": "浏览器 ↗",
     "footer.network": "链 ID 97 · 仅限 tBNB",
@@ -1406,6 +1417,14 @@ function init() {
       renderOrder();
     });
   }
+  document.querySelectorAll("[data-order-sample]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const hash = button.dataset.orderSample || "";
+      const input = $("order-input");
+      if (input) input.value = hash;
+      queryOrder(hash);
+    });
+  });
 
   const balanceForm = $("balance-form");
   if (balanceForm) {

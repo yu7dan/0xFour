@@ -31,6 +31,7 @@ const sources = [
   ].map((n) => "scripts/" + n + ".cjs"),
   "ops/Caddyfile",
   "NOTICE.md",
+  "docs/live/metadata/9c90066d55b8a300.json",
 ];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 function packageBeta(destination, release, sha, settings, revision) {

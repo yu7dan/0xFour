@@ -1030,6 +1030,63 @@ h3 {
 }
 
 /* Order details */
+.sample-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--primary-line);
+  border-radius: 12px;
+  background: linear-gradient(135deg, #f4f1ff, #fbfaff);
+}
+
+.sample-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+}
+
+.sample-title {
+  color: var(--primary-strong);
+  font-size: 10.5px;
+  font-weight: 720;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+}
+
+.sample-note {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.sample-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.sample-btn {
+  flex: 1 1 150px;
+  min-width: 0;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 3px 7px;
+  text-align: left;
+  white-space: normal;
+}
+
+.sample-hash {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
+}
+
 .order-head {
   display: flex;
   align-items: center;
