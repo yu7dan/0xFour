@@ -5,7 +5,7 @@ import path from "node:path";
 import { ethers } from "ethers";
 import { Hono } from "hono";
 import { assertChain, inspectDeployment } from "./deployment";
-import { snapshot, TOKEN_CREATED } from "./history";
+import { snapshot, TOKEN_CREATED, type ReceiptBackfill } from "./history";
 
 export const historyEndpoint = "https://bsc-testnet-rpc.publicnode.com";
 export const TOKEN_UNIT = 10n ** 18n;
@@ -62,10 +62,12 @@ export function createMarketApi(
     addresses: Record<string, string>;
     presetId: string;
     deployBlock: number;
+    rpcUrl?: string;
   },
   marketRpc: ethers.JsonRpcProvider,
   publicBase: string,
   metadataDir: string,
+  backfill?: ReceiptBackfill,
 ) {
   const app = new Hono();
   const blockTsCache = new Map<string, number>();
@@ -542,7 +544,7 @@ export function createMarketApi(
       const provider = marketRpc;
       const latest = await provider.getBlock("latest");
       if (!latest?.hash) throw Error("Missing latest block");
-      const chain = snapshot(provider, latest);
+      const chain = snapshot(provider, latest, backfill);
       const latestTs = latest.timestamp;
       const cacheKey = `${m.addresses.core}:${latest.hash}`;
       const cached = tokensListCache.get(cacheKey);
@@ -593,7 +595,7 @@ export function createMarketApi(
       const tokenAddr = ethers.getAddress(c.req.param("address"));
       const latest = await provider.getBlock("latest");
       if (!latest?.hash) throw Error("Missing latest block");
-      const chain = snapshot(provider, latest);
+      const chain = snapshot(provider, latest, backfill);
       const latestTs = latest.timestamp;
       const cacheKey = `${m.addresses.core}:${tokenAddr.toLowerCase()}:${latest.hash}`;
       const cached = tokenDetailCache.get(cacheKey);
@@ -934,6 +936,18 @@ export function testnetMarkets(
   metadataDir: string,
 ) {
   if (deployment.chainId !== 97) throw Error("Testnet market requires chain 97");
+  // The history nodes pruned some old blocks (for example the first launch
+  // block). The deployment node still serves those blocks' receipts, so it is
+  // used only to fill single verified blocks, never as a market response.
+  const receiptTransport = new ethers.FetchRequest(
+    deployment.rpcUrl || "https://bsc-testnet-dataseed.bnbchain.org",
+  );
+  receiptTransport.timeout = 7500;
+  const receipts = new ethers.JsonRpcProvider(receiptTransport, 97, {
+    cacheTimeout: -1,
+    staticNetwork: true,
+  });
+  const backfill: ReceiptBackfill = { provider: receipts, maxBlocks: 8 };
   function source(url: string) {
     const transport = new ethers.FetchRequest(url);
     transport.timeout = 7500;
@@ -941,7 +955,13 @@ export function testnetMarkets(
       cacheTimeout: -1,
       staticNetwork: true, // check the actual network explicitly below
     });
-    const api = createMarketApi(deployment, provider, publicBase, metadataDir);
+    const api = createMarketApi(
+      deployment,
+      provider,
+      publicBase,
+      metadataDir,
+      backfill,
+    );
     let validUntil = 0;
     let pending: Promise<void> | undefined;
     async function check() {
@@ -961,8 +981,11 @@ export function testnetMarkets(
   const primary = source(historyEndpoint);
   const alternate = source("https://bsc-testnet.publicnode.com");
   return {
-    app: marketFailover(primary, alternate),
+    // The first scan of a long testnet chain from its deployment block takes
+    // tens of seconds on the history nodes. Results are cached per head after
+    // that, so the longer deadline only applies to that first request.
+    app: marketFailover(primary, alternate, 90_000),
     fetchMetadataSafe: primary.fetchMetadataSafe,
-    close() { primary.close(); alternate.close(); },
+    close() { primary.close(); alternate.close(); receipts.destroy(); },
   };
 }

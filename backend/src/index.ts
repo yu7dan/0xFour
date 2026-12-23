@@ -641,4 +641,20 @@ if (!runtime.testnet) app.post("/api/dev/advance-time", async (c) => {
 
 serve({ fetch: app.fetch, port: PORT, hostname: process.env.HOST || "127.0.0.1" }, () => {
   console.log(`0xFour Backend listening on ${PUBLIC_BASE}`);
+  if (runtime.testnet) {
+    // Warm the launch history once after start so the first visitor does not
+    // wait for the scan from the deployment block. Safe to ignore failures:
+    // ordinary requests retry and share the same pending scan.
+    let attempts = 0;
+    const warm = () => {
+      Promise.resolve(marketApi.request("/api/tokens"))
+        .then((r: Response) => {
+          if (!r.ok && ++attempts < 12) setTimeout(warm, 15000);
+        })
+        .catch(() => {
+          if (++attempts < 12) setTimeout(warm, 15000);
+        });
+    };
+    setTimeout(warm, 1000);
+  }
 });

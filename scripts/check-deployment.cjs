@@ -16,7 +16,7 @@ const {
 
 // Exercise the production handlers in memory without starting a listener,
 // accepting writes, loading accounts or requiring a funded relayer.
-async function checkMarkets(m, profile, data) {
+async function checkMarkets(m, profile, data, expected) {
   const {
     createMarketApi,
     testnetMarkets,
@@ -59,6 +59,40 @@ async function checkMarkets(m, profile, data) {
       throw new ConfigError("Incomplete history gap report");
     const listMs = Math.round(performance.now() - start);
     // Limit full detail probes to one project per visible phase.
+    // Optional expectation: a named project must be listed, with its detail.
+    for (const want of expected) {
+      const token = tokens.find(
+        (t) =>
+          (want.address
+            ? t.address.toLowerCase() === want.address.toLowerCase()
+            : true) &&
+          (want.symbol ? t.symbol === want.symbol : true),
+      );
+      if (!token)
+        throw new ConfigError(
+          "Expected project missing from market list: " +
+            (want.address || want.symbol),
+        );
+      const detail = await app.request("/api/tokens/" + token.address);
+      const body = await detail.json().catch(() => ({}));
+      if (
+        detail.status !== 200 ||
+        body.token?.address?.toLowerCase() !== token.address.toLowerCase() ||
+        body.token?.symbol !== token.symbol ||
+        !Array.isArray(body.activity)
+      )
+        throw new ConfigError(
+          "Expected project detail unavailable: " + token.address,
+        );
+      console.log("Expected project present", {
+        address: token.address,
+        symbol: token.symbol,
+        phase: token.privacy?.lifecyclePhase ?? null,
+        activity: body.activity.length,
+        commits: Array.isArray(body.commits) ? body.commits.length : null,
+        trades: Array.isArray(body.trades) ? body.trades.length : null,
+      });
+    }
     const phases = new Set();
     for (const token of tokens) {
       const phase = token.privacy?.lifecyclePhase ?? 2;
@@ -88,15 +122,31 @@ async function checkMarkets(m, profile, data) {
 }
 
 async function main() {
-  const profile = process.argv[2] || "local";
-  const markets = process.argv[3] === "--markets";
-  if (
-    !["local", "testnet"].includes(profile) ||
-    process.argv.length > (markets ? 4 : 3)
-  )
+  const argv = process.argv.slice(2);
+  const profile = argv[0] || "local";
+  let markets = false;
+  const expected = [];
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--markets") markets = true;
+    else if (arg === "--expect" && argv[i + 1]) {
+      const value = argv[++i];
+      expected.push(
+        /^0x[0-9a-fA-F]{40}$/.test(value)
+          ? { address: value }
+          : { symbol: value },
+      );
+    } else
+      throw new ConfigError(
+        "Usage: node scripts/check-deployment.cjs [local|testnet] [--markets] [--expect <address|symbol>]...",
+      );
+  }
+  if (!["local", "testnet"].includes(profile))
     throw new ConfigError(
-      "Usage: node scripts/check-deployment.cjs [local|testnet] [--markets]",
+      "Usage: node scripts/check-deployment.cjs [local|testnet] [--markets] [--expect <address|symbol>]...",
     );
+  if (expected.length && !markets)
+    throw new ConfigError("--expect requires --markets");
   const file = profile === "local" ? "local-fork.json" : "bsc-testnet.json";
   const { manifest, proof, data } = statePaths(
     path.resolve(__dirname, ".."),
@@ -119,7 +169,7 @@ async function main() {
   } finally {
     provider.destroy();
   }
-  if (markets) await checkMarkets(m, profile, data);
+  if (markets) await checkMarkets(m, profile, data, expected);
 }
 main().catch((err) => {
   console.error(
