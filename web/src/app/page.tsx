@@ -52,6 +52,8 @@ export default function ZeroXFourApp() {
 
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [tokens, setTokens] = useState<TokenItem[]>([]);
+  // Blocks whose logs the history node pruned. The list may be incomplete.
+  const [historyGaps, setHistoryGaps] = useState<number[]>([]);
   const [blockTs, setBlockTs] = useState<number>(Math.floor(Date.now() / 1000));
   const [wallOffset, setWallOffset] = useState<number>(0);
   const [liveNowTs, setLiveNowTs] = useState<number>(
@@ -187,7 +189,7 @@ export default function ZeroXFourApp() {
     try {
       const [h, r] = await Promise.all([
         apiGet<HealthInfo>("/api/health", read.signal),
-        apiGet<{ tokens: TokenItem[]; blockTimestamp: number }>("/api/tokens", read.signal),
+        apiGet<{ tokens: TokenItem[]; blockTimestamp: number; historyGaps?: number[] }>("/api/tokens", read.signal),
       ]);
       verifyMarket(
         h,
@@ -199,6 +201,11 @@ export default function ZeroXFourApp() {
       if (!read.current()) return;
       setHealth(h);
       setTokens(r.tokens);
+      setHistoryGaps(
+        Array.isArray(r.historyGaps)
+          ? r.historyGaps.filter((n) => Number.isSafeInteger(n))
+          : [],
+      );
       setOffline(false);
       setBlockTs(r.blockTimestamp);
       if (clock.current?.block !== r.blockTimestamp) {
@@ -688,6 +695,19 @@ export default function ZeroXFourApp() {
             <button className="gray" onClick={() => navigate("markets")}>
               {l("Markets", "返回市场")}
             </button>
+          </div>
+        )}
+        {view === "markets" && historyGaps.length > 0 && (
+          <div className="notice between" role="status">
+            <span className="inline">
+              <Icon name="info" />
+              {l(
+                `History node is missing logs for ${historyGaps.length} block` +
+                  (historyGaps.length === 1 ? "" : "s") +
+                  ` (${historyGaps.slice(0, 3).join(", ")}${historyGaps.length > 3 ? ", …" : ""}). Launches in those blocks cannot be listed yet; this retries automatically.`,
+                `历史节点暂时缺少 ${historyGaps.length} 个区块（${historyGaps.slice(0, 3).join("、")}${historyGaps.length > 3 ? " 等" : ""}）的日志，这些区块中的发行暂时无法列出。系统会自动重试。`,
+              )}
+            </span>
           </div>
         )}
         {view === "markets" && (
