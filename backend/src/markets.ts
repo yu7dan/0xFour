@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { ethers } from "ethers";
 import { Hono } from "hono";
+import { assertChain, inspectDeployment } from "./deployment";
 import { snapshot, TOKEN_CREATED } from "./history";
 
 export const historyEndpoint = "https://bsc-testnet-rpc.publicnode.com";
@@ -846,4 +847,105 @@ export function createMarketApi(
   });
 
   return { app, fetchMetadataSafe };
+}
+
+type ReadSource = {
+  check: () => Promise<unknown>;
+  read: (path: string) => Promise<Response>;
+};
+
+// One request, one complete snapshot. Responses from different nodes must
+// never be combined. Only public paths are passed through to the inner app.
+export function marketFailover(
+  primary: ReadSource,
+  alternate: ReadSource,
+  deadlineMs = 18500,
+  hedgeMs = 3500,
+) {
+  const app = new Hono();
+  let retryPrimaryAt = 0;
+  async function read(source: ReadSource, path: string) {
+    await source.check();
+    const response = await source.read(path);
+    if (![200, 400, 404].includes(response.status)) throw Error("Read failed");
+    return response;
+  }
+  app.on("GET", ["/api/tokens", "/api/tokens/:address"], async (c) => {
+    const address = c.req.param("address");
+    if (address !== undefined && !ethers.isAddress(address))
+      return c.json({ error: "Invalid token address" }, 400);
+    const path = address ? "/api/tokens/" + address : "/api/tokens";
+    const [first, second] = Date.now() < retryPrimaryAt
+      ? [alternate, primary] : [primary, alternate];
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    let hedge: ReturnType<typeof setTimeout> | undefined;
+    // Both reads share one deadline below the browser's 20 second timeout.
+    // Start the second only on failure or if the preferred node stalls.
+    const timeout = new Promise<never>((_, reject) => {
+      deadline = setTimeout(() => reject(Error("Market timeout")), deadlineMs);
+    });
+    try {
+      const lead = read(first, path);
+      const early = await Promise.race([
+        lead.catch(() => null),
+        new Promise<null>((resolve) => { hedge = setTimeout(() => resolve(null), hedgeMs); }),
+        timeout,
+      ]);
+      if (early) return early;
+      const winner = await Promise.race([
+        Promise.any([
+          lead.then(response => ({ source: first, response })),
+          read(second, path).then(response => ({ source: second, response })),
+        ]),
+        timeout,
+      ]);
+      retryPrimaryAt = winner.source === primary ? 0 : Date.now() + 30000;
+      return winner.response;
+    } catch {
+      return c.json({ error: "Market data unavailable. Retry shortly." }, 503);
+    } finally {
+      clearTimeout(deadline);
+      clearTimeout(hedge);
+    }
+  });
+  return app;
+}
+
+export function testnetMarkets(
+  deployment: Parameters<typeof createMarketApi>[0],
+  publicBase: string,
+  metadataDir: string,
+) {
+  if (deployment.chainId !== 97) throw Error("Testnet market requires chain 97");
+  function source(url: string) {
+    const transport = new ethers.FetchRequest(url);
+    transport.timeout = 7500;
+    const provider = new ethers.JsonRpcProvider(transport, 97, {
+      cacheTimeout: -1,
+      staticNetwork: true, // check the actual network explicitly below
+    });
+    const api = createMarketApi(deployment, provider, publicBase, metadataDir);
+    let validUntil = 0;
+    let pending: Promise<void> | undefined;
+    async function check() {
+      if (Date.now() < validUntil) return assertChain(provider, 97);
+      pending ??= inspectDeployment(deployment, "testnet", provider)
+        .then(() => { validUntil = Date.now() + 60000; })
+        .finally(() => { pending = undefined; });
+      return pending;
+    }
+    return {
+      check,
+      read: async (path: string) => api.app.request(path),
+      fetchMetadataSafe: api.fetchMetadataSafe,
+      close: () => provider.destroy(),
+    };
+  }
+  const primary = source(historyEndpoint);
+  const alternate = source("https://bsc-testnet.publicnode.com");
+  return {
+    app: marketFailover(primary, alternate),
+    fetchMetadataSafe: primary.fetchMetadataSafe,
+    close() { primary.close(); alternate.close(); },
+  };
 }
