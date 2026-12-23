@@ -10,6 +10,7 @@ const {
   refundBreakdown,
   getOrderTasks,
 } = require("../web/src/lib/lifecycle.ts");
+const { pendingMinimums, sealedTerms } = require("../web/src/lib/terms.ts");
 const address = "0x" + "Ab".repeat(20);
 const p = { commitEnd: 100, revealEnd: 200, lifecyclePhase: 1 };
 test("Project links round-trip only the public contract address", () => {
@@ -251,4 +252,193 @@ test("ambiguous deposits require review while rejected and reverted attempts do 
     sent,
   ]);
   assert.deepEqual(unresolvedDeposits(receipts, { a: 1, b: 2, d: 3 }), []);
+});
+
+const tokenA = "0x" + "11".repeat(20);
+const tokenB = "0x" + "22".repeat(20);
+const walletA = "0x" + "Aa".repeat(20);
+const walletB = "0x" + "Bb".repeat(20);
+const pendingReceipt = (id, minTokensOutWei, extra = {}) => ({
+  commitId: id,
+  commitHash: "hash-" + id,
+  tokenAddress: tokenA,
+  committer: walletA,
+  minTokensOutWei,
+  ...extra,
+});
+
+test("pending minimums count confirmed distinct receipts for the same project and wallet", () => {
+  const receipts = [
+    pendingReceipt("a", "1000000000000000000"),
+    pendingReceipt("b", "2500000000000000000"),
+    pendingReceipt("a", "1000000000000000000"),
+    pendingReceipt("c", "3000000000000000000", { committer: walletB }),
+    pendingReceipt("d", "4000000000000000000", { tokenAddress: tokenB }),
+    pendingReceipt("e", "5000000000000000000"),
+    pendingReceipt("f", "6000000000000000000"),
+    pendingReceipt("g", "7000000000000000000"),
+    pendingReceipt("h", "8000000000000000000"),
+    pendingReceipt("i", "9000000000000000000"),
+  ];
+  const statuses = {
+    a: 1,
+    b: 1,
+    c: 1,
+    d: 1,
+    e: 0,
+    f: -2,
+    g: 2,
+    h: 3,
+    i: -1,
+  };
+  assert.equal(
+    pendingMinimums(receipts, statuses, {
+      tokenAddress: tokenA,
+      committer: walletA,
+      gated: false,
+    }),
+    3500000000000000000n,
+  );
+  assert.equal(
+    pendingMinimums(
+      [
+        pendingReceipt("x", "10", { commitHash: "same" }),
+        pendingReceipt("y", "20", { commitHash: "same" }),
+      ],
+      { x: 1, y: 1 },
+      { tokenAddress: tokenA, committer: walletA, gated: false },
+    ),
+    10n,
+  );
+});
+
+test("gated pending minimums only count receipts matching the current ZK identity", () => {
+  const receipts = [
+    pendingReceipt("g1", "100", { witness: { secretDec: "secret-a" } }),
+    pendingReceipt("g2", "200", { witness: { secretDec: "secret-b" } }),
+    pendingReceipt("g3", "300"),
+    pendingReceipt("g4", "400", {
+      committer: walletB,
+      witness: { secretDec: "secret-a" },
+    }),
+    pendingReceipt("g5", "500", {
+      tokenAddress: tokenB,
+      witness: { secretDec: "secret-a" },
+    }),
+    pendingReceipt("g6", "600", { witness: { secretDec: "secret-a" } }),
+    pendingReceipt("g7", "700", { witness: { secretDec: "secret-a" } }),
+  ];
+  const statuses = {
+    g1: 1,
+    g2: 1,
+    g3: 1,
+    g4: 1,
+    g5: 1,
+    g6: 0,
+    g7: -2,
+  };
+  assert.equal(
+    pendingMinimums(receipts, statuses, {
+      tokenAddress: tokenA,
+      committer: walletA,
+      gated: true,
+      zkSecretDec: "secret-a",
+    }),
+    100n,
+  );
+  assert.equal(
+    pendingMinimums(receipts, statuses, {
+      tokenAddress: tokenA,
+      committer: walletA,
+      gated: true,
+      zkSecretDec: "secret-c",
+    }),
+    0n,
+  );
+});
+
+test("pending minimum sums preserve base-unit precision", () => {
+  const huge = "123456789012345678901234567890123456789";
+  const receipts = [
+    pendingReceipt("p1", huge),
+    pendingReceipt("p2", "1"),
+    pendingReceipt("p3", "999999999999999999"),
+  ];
+  assert.equal(
+    pendingMinimums(
+      receipts,
+      { p1: 1, p2: 1, p3: 1 },
+      { tokenAddress: tokenA, committer: walletA, gated: false },
+    ),
+    BigInt(huge) + 1n + 999999999999999999n,
+  );
+});
+
+test("sealed ceilings deduct pending minimums and cap by remaining sale amount", () => {
+  const tiers = ["0.01", "0.1", "0.5", "1.0", "2.0"];
+  const base = {
+    address: tokenA,
+    initialPrice: "0.0001",
+    remainingForSale: "10000",
+    maxBuyAmount: "10000",
+    minPurchase: "1",
+    privacy: { maxPerParticipant: "1000" },
+  };
+  const token = (extra = {}) => ({
+    ...base,
+    ...extra,
+    privacy: { ...base.privacy, ...(extra.privacy || {}) },
+  });
+  const pending = 400n * 10n ** 18n;
+  const atCap = sealedTerms("1", "600", tiers, token(), pending);
+  assert.equal(atCap.remainingCap, 600n * 10n ** 18n);
+  assert.equal(atCap.ceiling, 600n * 10n ** 18n);
+  assert.equal(atCap.capExceeded, false);
+  assert.equal(atCap.valid, true);
+  assert.equal(
+    sealedTerms("1", "600.000000000000000001", tiers, token(), pending)
+      .capExceeded,
+    true,
+  );
+  assert.equal(
+    sealedTerms("1", "600.000000000000000001", tiers, token(), pending).valid,
+    false,
+  );
+  assert.equal(sealedTerms("1", "1000", tiers, token(), 0n).valid, true);
+  assert.equal(
+    sealedTerms("1", "1000.000000000000000001", tiers, token(), 0n).valid,
+    false,
+  );
+  const scarce = sealedTerms(
+    "1",
+    "500",
+    tiers,
+    token({ remainingForSale: "500" }),
+    100n * 10n ** 18n,
+  );
+  assert.equal(scarce.ceiling, 500n * 10n ** 18n);
+  assert.equal(scarce.valid, true);
+  assert.equal((scarce.ceiling * 90n) / 100n, 450n * 10n ** 18n);
+  assert.equal((scarce.ceiling * 95n) / 100n, 475n * 10n ** 18n);
+  assert.equal((scarce.ceiling * 99n) / 100n, 495n * 10n ** 18n);
+  assert.equal(
+    sealedTerms(
+      "1",
+      "500.000000000000000001",
+      tiers,
+      token({ remainingForSale: "500" }),
+      100n * 10n ** 18n,
+    ).valid,
+    false,
+  );
+  const fullCap = sealedTerms(
+    "1",
+    "1",
+    tiers,
+    token(),
+    1000n * 10n ** 18n,
+  );
+  assert.equal(fullCap.ceiling, 0n);
+  assert.equal(fullCap.capExceeded, true);
+  assert.equal(fullCap.valid, false);
 });

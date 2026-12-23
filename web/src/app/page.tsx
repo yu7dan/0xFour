@@ -836,6 +836,7 @@ export default function ZeroXFourApp() {
         {(view === "vault" || view === "orders") &&
           (walletAddr && vault ? (
             <VaultView
+              onLookup={() => navigate("lookup")}
               lock={lock}
               key={walletAddr + "-" + walletEpoch}
               showOrders={view === "orders"}
