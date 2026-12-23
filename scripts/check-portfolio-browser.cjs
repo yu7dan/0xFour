@@ -584,6 +584,18 @@ async function runExercise(page, chain, errors, width) {
   await unlockVault(page);
   await text("1.5").waitFor();
 
+  // Switching the wallet's chain locks and removes the old account's view.
+  await switchAccount(accountA);
+  await page.evaluate(() => window.__wallet.emit("chainChanged", "0x38"));
+  await text("Private portfolio").waitFor();
+  assert.equal(await text("Available balance").count(), 0);
+  // Restore the expected chain for the steps that follow.
+  await page.evaluate(() => {
+    window.__wallet.emit("chainChanged", "0x7a69");
+  });
+  await unlockVault(page);
+  await text("1.5").waitFor();
+
   // Project detail: an unreadable wallet balance blocks the trade and retry
   // restores the normal flow.
   await page.evaluate(
