@@ -66,6 +66,31 @@ export async function addTestnet(
   return checkedAccount(provider, 97, account, zh);
 }
 
+// Called only by the explicit "Add local test network" action. A browser
+// wallet does not know chain 31337 until the user adds it; the RPC is the
+// same loopback endpoint the page itself reads. Always recheck the account.
+export async function addLocalFork(
+  provider: ethers.Eip1193Provider,
+  rpcUrl: string,
+  account: string,
+  zh = false,
+) {
+  if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(rpcUrl))
+    throw Error(zh ? "本地分叉地址无效。" : "Invalid local fork address.");
+  await provider.request({
+    method: "wallet_addEthereumChain",
+    params: [
+      {
+        chainId: "0x7a69",
+        chainName: "0xFour local fork",
+        nativeCurrency: { name: "Test BNB", symbol: "tBNB", decimals: 18 },
+        rpcUrls: [rpcUrl],
+      },
+    ],
+  });
+  return checkedAccount(provider, 31337, account, zh);
+}
+
 export function networkNumber(chain: unknown) {
   if (
     typeof chain !== "string" ||
