@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ethers } from "ethers";
 import { localSigner, friendlyError, type HealthInfo } from "./api";
 import {
+  addLocalFork,
   addTestnet,
   checkedAccount,
   connectAccount,
@@ -168,6 +169,8 @@ export function useWallet(
     if (!p || !chainId || current.current !== session) return;
     try {
       if (add && chainId === 97) await addTestnet(p, walletAddr, zh);
+      else if (add && chainId === 31337 && health?.rpcUrl)
+        await addLocalFork(p, health.rpcUrl, walletAddr, zh);
       else await checkedAccount(p, chainId, walletAddr, zh);
       if (current.current === session && session.network !== chainId)
         invalidate({ ...session, network: chainId });
