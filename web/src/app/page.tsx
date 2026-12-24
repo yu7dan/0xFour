@@ -628,6 +628,20 @@ export default function ZeroXFourApp() {
             )}
           </div>
         )}
+        {health?.chainId === 31337 && wrongNetwork && (
+          <div className="notice between">
+            <span className="inline">
+              <Icon name="info" />
+              {l(
+                "Local fork · Test funds only. A browser wallet does not know this network yet.",
+                "本地分叉 · 仅测试资产。浏览器钱包尚未添加此网络。",
+              )}
+            </span>
+            <button className="gray mini" onClick={() => switchMarket(true)}>
+              {l("Add local test network", "添加本地测试网络")}
+            </button>
+          </div>
+        )}
         {wrongNetwork && (
           <div className="notice between" role="status">
             {l(
