@@ -165,3 +165,62 @@ test("disconnect during verification blocks approval, late signatures are discar
   await assert.rejects(w.request(send), /changed/);
   assert.equal(methods.filter((m) => m === send.method).length, 1);
 });
+
+test("adding the local fork network only accepts the loopback RPC and rechecks", async () => {
+  const { addLocalFork } = require("../web/src/lib/wallet.ts");
+  const calls = [];
+  let chain = "0x1";
+  const provider = {
+    async request({ method, params }) {
+      calls.push(method);
+      if (method === "wallet_addEthereumChain") {
+        assert.equal(params[0].chainId, "0x7a69");
+        assert.equal(params[0].nativeCurrency.decimals, 18);
+        chain = "0x7a69";
+        return null;
+      }
+      if (method === "eth_chainId") return chain;
+      if (method === "eth_accounts") return [account];
+      throw Error("unexpected " + method);
+    },
+  };
+  assert.equal(
+    await addLocalFork(provider, "http://127.0.0.1:18545", account),
+    account,
+  );
+  assert.deepEqual(calls, [
+    "wallet_addEthereumChain",
+    "eth_chainId",
+    "eth_accounts",
+    "eth_chainId",
+  ]);
+  for (const bad of [
+    "https://rpc.example.org",
+    "http://10.0.0.5:8545",
+    "http://127.0.0.1",
+    "ws://127.0.0.1:8545",
+  ])
+    await assert.rejects(
+      addLocalFork(
+        { request: async () => null },
+        bad,
+        account,
+      ),
+      /Invalid local fork/,
+    );
+  // A wallet that refuses to add, or lands on another chain, fails closed.
+  await assert.rejects(
+    addLocalFork(
+      {
+        request: async ({ method }) => {
+          if (method === "wallet_addEthereumChain") return null;
+          if (method === "eth_chainId") return "0x1";
+          return [account];
+        },
+      },
+      "http://127.0.0.1:18545",
+      account,
+    ),
+    /mismatch/i,
+  );
+});
