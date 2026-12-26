@@ -9,7 +9,7 @@ import {
   type Hex,
   type PublicClient,
 } from "viem";
-import { addressToField } from "@0xfour/circuits/constants";
+import { addressToField, DENOMINATIONS_WEI } from "@0xfour/circuits/constants";
 import { TicketMerkleTree } from "@0xfour/circuits/merkle";
 import {
   decodeRecoveryCode,
@@ -198,9 +198,13 @@ const REFUNDED_EVENT = getAbiEvent(POOL_ABI, "Refunded");
 const CLAIMED_EVENT = getAbiEvent(POOL_ABI, "Claimed");
 const ERC20_TRANSFER_EVENT = getAbiEvent(ERC20_ABI, "Transfer");
 
-function isValidUri(uri: string): boolean {
+function isValidUri(uri: string, chainId?: number): boolean {
   const trimmed = uri.trim();
-  return /^https:\/\/.+/.test(trimmed) || /^ipfs:\/\/.+/.test(trimmed);
+  if (/^https:\/\/.+/.test(trimmed) || /^ipfs:\/\/.+/.test(trimmed)) return true;
+  if ((chainId === 97 || chainId === 31337) && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/.+/.test(trimmed)) {
+    return true;
+  }
+  return false;
 }
 
 function mapVaultPhase(raw: number): VaultPhase {
@@ -960,7 +964,7 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
       const name = input.name?.trim() ?? "";
       const symbol = input.symbol?.trim() ?? "";
       const iconURI = input.iconURI?.trim() ?? "";
-      if (!name || !symbol || !isValidUri(iconURI)) {
+      if (!name || !symbol || !isValidUri(iconURI, config.chainId)) {
         throw new SdkClientError("invalidInput", { retryable: false });
       }
 
@@ -1045,7 +1049,14 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
       }
 
       const coreAddress = await getCoreAddress(op?.signal, snap.primaryClient);
-      const createFee = extractCreateFeeFromCreateArg(issued.createArg);
+      const createFee = verifyAndExtractCreateFee(issued.createArg, {
+        presetId: config.presetId,
+        name,
+        symbol,
+        tokenUri: iconURI,
+        raiseAmount: plan.raiseAmount,
+        customDataParams: initParams[5]!,
+      });
       op?.onProgress?.("signing");
 
       let hash: Hash;
@@ -1056,7 +1067,7 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
           functionName: "createToken",
           args: [issued.createArg, issued.signature],
           ...(createFee > 0n ? { value: createFee } : {}),
-          account: caller,
+          account: config.wallet!.account ?? caller,
           chain: config.wallet!.chain,
         });
       } catch (err) {
@@ -1137,7 +1148,7 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
           : rawLaunch.domainLaunch;
       const tier =
         rawLaunch.status === 0
-          ? DEFAULT_PLANS.findIndex((p) => p.d === state.d)
+          ? DENOMINATIONS_WEI.findIndex((d) => d === state.d)
           : rawLaunch.tier;
       if (tier < 0 || tier > 4) {
         throw new SdkClientError("unsupportedPreset", { retryable: false });
@@ -1257,7 +1268,7 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
           functionName: "join",
           args: [token, rec.commitment],
           value: state.d,
-          account: currentAccount,
+          account: config.wallet!.account ?? currentAccount,
           chain: config.wallet!.chain,
         });
       } catch (err) {
@@ -1991,7 +2002,7 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
           abi: POOL_ABI,
           functionName: "zkClaim",
           args: [token, decodedProof.pA, decodedProof.pB, decodedProof.pC, pubSignals],
-          account,
+          account: config.wallet!.account ?? account,
           chain: config.wallet!.chain,
         });
       } catch (err) {
@@ -2029,7 +2040,7 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
             abi: POOL_ABI,
             functionName: "finalize",
             args: [state.token],
-            account,
+            account: config.wallet!.account ?? account,
             chain: config.wallet!.chain,
           });
         } else if (action === "cancelExpired") {
@@ -2041,7 +2052,7 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
             abi: POOL_ABI,
             functionName: "cancelExpired",
             args: [state.token],
-            account,
+            account: config.wallet!.account ?? account,
             chain: config.wallet!.chain,
           });
         } else if (typeof action === "object" && action !== null && isAddress(action.refundFor)) {
@@ -2057,7 +2068,7 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
             abi: POOL_ABI,
             functionName: "refundFor",
             args: [state.token, participant],
-            account,
+            account: config.wallet!.account ?? account,
             chain: config.wallet!.chain,
           });
         } else {
@@ -2249,9 +2260,32 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
   return sdk;
 }
 
-function extractCreateFeeFromCreateArg(createArg: Hex): bigint {
+function verifyAndExtractCreateFee(
+  createArg: Hex,
+  expected: {
+    presetId: bigint;
+    name: string;
+    symbol: string;
+    tokenUri: string;
+    raiseAmount: bigint;
+    customDataParams: Hex;
+  }
+): bigint {
+  let decoded: {
+    presetId: bigint;
+    createFee: bigint;
+    presaleQuote: bigint;
+    initParams: {
+      name: string;
+      symbol: string;
+      tokenUri: string;
+      raiseAmount: bigint;
+      tradeParams: Hex;
+      customDataParams: Hex;
+    };
+  };
   try {
-    const [decoded] = decodeAbiParameters(
+    const [d] = decodeAbiParameters(
       [
         {
           type: "tuple",
@@ -2288,10 +2322,24 @@ function extractCreateFeeFromCreateArg(createArg: Hex): bigint {
       ],
       createArg
     );
-    return BigInt(decoded.createFee);
+    decoded = d as typeof decoded;
   } catch {
-    return 0n;
+    throw new SdkClientError("invalidInput", { retryable: false });
   }
+
+  if (
+    BigInt(decoded.presetId) !== expected.presetId ||
+    BigInt(decoded.presaleQuote) !== 0n ||
+    decoded.initParams.name !== expected.name ||
+    decoded.initParams.symbol !== expected.symbol ||
+    decoded.initParams.tokenUri !== expected.tokenUri ||
+    BigInt(decoded.initParams.raiseAmount) !== expected.raiseAmount ||
+    (decoded.initParams.tradeParams !== "0x" && decoded.initParams.tradeParams.length > 2) ||
+    decoded.initParams.customDataParams.toLowerCase() !== expected.customDataParams.toLowerCase()
+  ) {
+    throw new SdkClientError("invalidInput", { retryable: false });
+  }
+  return BigInt(decoded.createFee);
 }
 
 // --- Pure synchronous Base32 + SHA-256 helpers for synchronous `confirmBackup()` ---

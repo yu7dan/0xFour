@@ -1,6 +1,15 @@
-import { createPublicClient, createWalletClient, custom, http, type Address, type Hex, type WalletClient } from "viem";
+import {
+  createPublicClient,
+  createWalletClient,
+  custom,
+  http,
+  type Address,
+  type Hex,
+  type WalletClient,
+} from "viem";
 import { bscTestnet } from "viem/chains";
-import { createClient, type SDK } from "@0xfour/sdk";
+import { createClient, DEFAULT_PLANS, TESTNET_PLANS, type SDK } from "@0xfour/sdk";
+import { API_BASE, type ServiceHealth } from "./lib/marketApi.js";
 
 export interface WebRuntimeConfig {
   chainId: number;
@@ -16,23 +25,27 @@ export interface WebRuntimeConfig {
   deployBlock: bigint;
 }
 
-export function loadWebConfig(): WebRuntimeConfig {
+export function loadWebConfig(health?: ServiceHealth | null): WebRuntimeConfig {
   const e = import.meta.env;
-  const primaryRelay = e.VITE_RELAY_URL ?? "http://127.0.0.1:8787/api/relay";
+  const primaryRelay = e.VITE_RELAY_URL ?? `${API_BASE}/api/relay`;
   const secondaryRelay = e.VITE_RELAY_BACKUP_URL;
   return {
-    chainId: Number(e.VITE_CHAIN_ID ?? "97"),
-    registry: (e.VITE_REGISTRY ?? "0x0000000000000000000000000000000000001001") as Address,
-    pool: (e.VITE_POOL ?? "0x0000000000000000000000000000000000001004") as Address,
-    presetId: BigInt(e.VITE_PRESET_ID ?? "9004001"),
-    rpcPrimary: e.VITE_RPC_PRIMARY ?? "https://97.rpc.thirdweb.com",
-    rpcSecondary: e.VITE_RPC_SECONDARY ?? "https://bsc-testnet-rpc.publicnode.com",
+    chainId: Number(e.VITE_CHAIN_ID ?? health?.chainId ?? "97"),
+    registry: (e.VITE_REGISTRY ??
+      health?.addresses?.registry ??
+      "0xD5a5d8E709785d137FB904046785a80450eB2dE5") as Address,
+    pool: (e.VITE_POOL ??
+      health?.addresses?.pool ??
+      "0xd20ae26A39193cCBD3dB18965Af596D1a72C66b1") as Address,
+    presetId: BigInt(e.VITE_PRESET_ID ?? health?.presetId ?? "9004001"),
+    rpcPrimary: e.VITE_RPC_PRIMARY ?? "https://bsc-testnet-rpc.publicnode.com",
+    rpcSecondary: e.VITE_RPC_SECONDARY ?? "https://data-seed-prebsc-1-s1.bnbchain.org:8545",
     manifestUri: e.VITE_MANIFEST_URI ?? "/circuits/claim-manifest.json",
     manifestSha256: (e.VITE_MANIFEST_SHA256 ??
-      "0x0000000000000000000000000000000000000000000000000000000000000000") as Hex,
-    issuerUrl: e.VITE_ISSUER_URL ?? "http://127.0.0.1:8787/api/issue",
+      "0x63fd0a44f9cee32f4bf33d52b1e1f15528fade1dbfa065cdcbefff35d81cd83d") as Hex,
+    issuerUrl: e.VITE_ISSUER_URL ?? `${API_BASE}/api/issue`,
     relayUrls: secondaryRelay ? [primaryRelay, secondaryRelay] : [primaryRelay],
-    deployBlock: BigInt(e.VITE_DEPLOY_BLOCK ?? "0"),
+    deployBlock: BigInt(e.VITE_DEPLOY_BLOCK ?? health?.deployBlock ?? "150682007"),
   };
 }
 
@@ -46,6 +59,7 @@ export function buildWebSdk(cfg: WebRuntimeConfig, wallet?: WalletClient): SDK {
     pool: cfg.pool,
     presetId: cfg.presetId,
     deployBlock: cfg.deployBlock,
+    plans: cfg.chainId === 97 || cfg.chainId === 31337 ? [...DEFAULT_PLANS, ...TESTNET_PLANS] : DEFAULT_PLANS,
     rpc: [rpcA, rpcB],
     wallet,
     manifest: { uri: cfg.manifestUri, sha256: cfg.manifestSha256 },
@@ -60,7 +74,10 @@ export function buildWebSdk(cfg: WebRuntimeConfig, wallet?: WalletClient): SDK {
           initParams,
         }),
       });
-      if (!res.ok) throw new Error(`Issuer error ${res.status}`);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: `Issuer error ${res.status}` }));
+        throw new Error((err as { error?: string }).error || `Issuer error ${res.status}`);
+      }
       return res.json();
     },
     relays: cfg.relayUrls.map((url) => async (req) => {
@@ -80,15 +97,23 @@ export function buildWebSdk(cfg: WebRuntimeConfig, wallet?: WalletClient): SDK {
   });
 }
 
+export interface Eip1193Provider {
+  request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
+  on?: (event: string, listener: (...args: unknown[]) => void) => void;
+  removeListener?: (event: string, listener: (...args: unknown[]) => void) => void;
+}
+
+export function getInjectedEthereum(): Eip1193Provider | undefined {
+  return (globalThis as unknown as { ethereum?: Eip1193Provider }).ethereum;
+}
+
 export async function connectBrowserWallet(): Promise<{
   account: Address;
   chainId: number;
   wallet: WalletClient;
 }> {
-  const eth = (globalThis as unknown as { ethereum?: { request: (args: { method: string; params?: unknown[] }) => Promise<unknown> } }).ethereum;
-  if (!eth) {
-    throw new Error("no_browser_wallet");
-  }
+  const eth = getInjectedEthereum();
+  if (!eth) throw new Error("no_browser_wallet");
   const accounts = (await eth.request({ method: "eth_requestAccounts" })) as Address[];
   const chainHex = (await eth.request({ method: "eth_chainId" })) as string;
   const account = accounts[0];
