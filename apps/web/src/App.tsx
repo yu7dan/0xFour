@@ -19,9 +19,10 @@ import {
 import { Market } from "./components/Market.js";
 import { LaunchStudio } from "./components/LaunchStudio.js";
 import { TokenRoom } from "./components/TokenRoom.js";
+import { PortfolioView } from "./components/PortfolioView.js";
 import { Change, Icon } from "./components/UI.js";
 
-type RouteView = "markets" | "launch" | "token";
+type RouteView = "markets" | "launch" | "portfolio" | "token";
 
 export function App() {
   const [zh, setZh] = useState(true);
@@ -48,6 +49,8 @@ export function App() {
   const [walletChainId, setWalletChainId] = useState<number | null>(null);
   const [toast, setToast] = useState<{ msg: string; tone: "ok" | "err" } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const detailReqIdRef = useRef(0);
+  const detailAbortRef = useRef<AbortController | null>(null);
 
   const l = (en: string, cn: string) => (zh ? cn : en);
 
@@ -103,7 +106,31 @@ export function App() {
     };
   }, []);
 
-  const cfg = useMemo(() => loadWebConfig(health), [health]);
+  // Stabilize SDK config by primitive fields so periodic /health polls NEVER rebuild SDK or reset active modals/proofs!
+  const healthChainId = health?.chainId;
+  const healthRegistry = health?.addresses?.registry;
+  const healthPool = health?.addresses?.pool;
+  const healthPresetId = health?.presetId;
+  const healthDeployBlock = health?.deployBlock;
+
+  const cfg = useMemo(
+    () =>
+      loadWebConfig(
+        healthChainId != null || healthRegistry || healthPool || healthPresetId || healthDeployBlock
+          ? {
+              ok: true,
+              chainId: healthChainId,
+              presetId: healthPresetId,
+              deployBlock: healthDeployBlock,
+              addresses: {
+                ...(healthRegistry ? { registry: healthRegistry } : {}),
+                ...(healthPool ? { pool: healthPool } : {}),
+              },
+            }
+          : null
+      ),
+    [healthChainId, healthRegistry, healthPool, healthPresetId, healthDeployBlock]
+  );
   const sdk = useMemo(() => buildWebSdk(cfg, walletClient), [cfg, walletClient]);
 
   const loadMarkets = useCallback(async () => {
@@ -123,16 +150,25 @@ export function App() {
     }
   }, []);
 
-  const loadDetail = useCallback(async (addr: string) => {
+  const loadDetail = useCallback(async (addr: string, opts?: { silent?: boolean }) => {
     if (!addr) return;
-    setDetailLoading(true);
+    const reqId = ++detailReqIdRef.current;
+    detailAbortRef.current?.abort();
+    const ac = new AbortController();
+    detailAbortRef.current = ac;
+
+    if (!opts?.silent) setDetailLoading(true);
     try {
-      const d = await apiGet<TokenDetailResponse>(`/api/tokens/${addr}`);
+      const d = await apiGet<TokenDetailResponse>(`/api/tokens/${addr}`, ac.signal);
+      if (reqId !== detailReqIdRef.current || ac.signal.aborted) return;
       setDetail(d);
     } catch {
-      setDetail(null);
+      if (reqId !== detailReqIdRef.current || ac.signal.aborted) return;
+      if (!opts?.silent) setDetail(null);
     } finally {
-      setDetailLoading(false);
+      if (reqId === detailReqIdRef.current && !opts?.silent) {
+        setDetailLoading(false);
+      }
     }
   }, []);
 
@@ -144,8 +180,20 @@ export function App() {
 
   useEffect(() => {
     if (view === "token" && selectedToken) {
+      setDetail((cur) =>
+        cur && cur.token.address.toLowerCase() === selectedToken.toLowerCase() ? cur : null
+      );
       void loadDetail(selectedToken);
+      const id = window.setInterval(() => void loadDetail(selectedToken, { silent: true }), 6000);
+      return () => {
+        window.clearInterval(id);
+        detailReqIdRef.current++;
+        detailAbortRef.current?.abort();
+      };
     }
+    detailReqIdRef.current++;
+    detailAbortRef.current?.abort();
+    return undefined;
   }, [view, selectedToken, loadDetail]);
 
   // Sync URL hash cleanly (`#/token/0x...`, `#/launch`, `#/`)
@@ -164,6 +212,10 @@ export function App() {
         setView("launch");
         return;
       }
+      if (h === "#/portfolio" || h === "#/claim") {
+        setView("portfolio");
+        return;
+      }
       setView("markets");
     };
     applyHash();
@@ -177,9 +229,9 @@ export function App() {
     window.location.hash = `#/token/${addr}`;
   }
 
-  function openView(next: "markets" | "launch") {
+  function openView(next: "markets" | "launch" | "portfolio") {
     setView(next);
-    window.location.hash = next === "launch" ? "#/launch" : "#/";
+    window.location.hash = next === "launch" ? "#/launch" : next === "portfolio" ? "#/portfolio" : "#/";
   }
 
   async function handleConnect() {
@@ -253,6 +305,14 @@ export function App() {
           >
             <Icon name="rocket" size={15} />
             {l("Create Token", "发币工作室")}
+          </button>
+          <button
+            type="button"
+            className={view === "portfolio" ? "selected" : ""}
+            onClick={() => openView("portfolio")}
+          >
+            <Icon name="shield-check" size={15} />
+            {l("My Claims", "我的认购")}
           </button>
 
           <button type="button" className="ico" onClick={() => setZh((v) => !v)} title="Language">
@@ -345,10 +405,30 @@ export function App() {
           />
         )}
 
+        {view === "portfolio" && (
+          <PortfolioView
+            sdk={sdk}
+            tokens={tokens}
+            walletAddr={walletAddr}
+            walletChainId={walletChainId}
+            chainId={cfg.chainId}
+            onConnect={() => void handleConnect()}
+            onOpenToken={openToken}
+            onRefresh={() => void loadMarkets()}
+            notify={notify}
+            zh={zh}
+          />
+        )}
+
         {view === "token" && (
           <TokenRoom
             detail={detail}
             loading={detailLoading}
+            sdk={sdk}
+            walletAddr={walletAddr}
+            walletChainId={walletChainId}
+            onConnect={() => void handleConnect()}
+            notify={notify}
             zh={zh}
             theme={theme}
             ts={ts}

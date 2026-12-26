@@ -123,6 +123,7 @@ export interface IndexedTokenDetail {
   updatedAt: number;
   indexedBlock: number;
   headBlock: number;
+  headTimestamp?: number;
   gaps: { from: number; to: number }[];
 }
 
@@ -154,6 +155,7 @@ export class MarketIndexer {
   private readonly blockTsCache = new Map<number, number>();
   private syncing = false;
   private lastHeadBlock = 0n;
+  private lastHeadTimestamp = 0;
   private lastUpdatedAt = 0;
 
   constructor(opts: {
@@ -653,6 +655,12 @@ export class MarketIndexer {
     try {
       const latest = await this.client.getBlockNumber();
       this.lastHeadBlock = latest;
+      try {
+        const headBlk = await this.client.getBlock({ blockNumber: latest });
+        this.lastHeadTimestamp = Number(headBlk.timestamp);
+      } catch {
+        // Keep last observed head timestamp if block fetch fails transiently.
+      }
       const safeHead = latest > this.confirmations ? latest - this.confirmations : 0n;
       const prevIndexed = this.getIndexedBlock();
       const fromBlock = prevIndexed >= this.deployBlock ? prevIndexed + 1n : this.deployBlock;
@@ -765,6 +773,17 @@ export class MarketIndexer {
   countTokens(): number {
     const r = this.db.prepare("SELECT COUNT(*) as c FROM indexed_tokens").get() as { c: number };
     return Number(r.c);
+  }
+
+  listIndexedTokenAddresses(): { address: Address; customData: Address; createBlock: bigint }[] {
+    const rows = this.db
+      .prepare("SELECT address, custom_data, create_block FROM indexed_tokens ORDER BY create_block DESC")
+      .all() as { address: string; custom_data: string; create_block: number }[];
+    return rows.map((r) => ({
+      address: getAddress(r.address as Address),
+      customData: getAddress(r.custom_data as Address),
+      createBlock: BigInt(r.create_block),
+    }));
   }
 
   private async fetchMetadata(uri: string): Promise<TokenMetadataPayload | null> {
@@ -1165,6 +1184,7 @@ export class MarketIndexer {
       updatedAt: this.lastUpdatedAt || Date.now(),
       indexedBlock: Number(this.getIndexedBlock()),
       headBlock: Number(this.lastHeadBlock),
+      ...(this.lastHeadTimestamp > 0 ? { headTimestamp: this.lastHeadTimestamp } : {}),
       gaps: this.getGaps(),
     };
   }

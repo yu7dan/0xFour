@@ -11,11 +11,20 @@ export {
 } from "./store.js";
 export {
   RelayerService,
+  classifyClaimSimulationError,
+  type ClaimSimulationFailureReason,
   type IncomingRelayPayload,
   type RelayHttpResult,
   type RelayerChainAdapter,
 } from "./relayer.js";
-export { KeeperService, type KeeperAction, type KeeperChainAdapter } from "./keeper.js";
+export {
+  KeeperService,
+  KeeperScanner,
+  type KeeperAction,
+  type KeeperChainAdapter,
+  type KeeperScanLaunchState,
+  type KeeperScannerAdapter,
+} from "./keeper.js";
 export {
   CreationSignerService,
   type CreationSignerAdapter,

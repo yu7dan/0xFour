@@ -6,11 +6,109 @@
  * 4. Cross-process durable queue (max 4 in-flight, max 256 queued), pre-broadcast signedTx persistence,
  *    crash/restart reconciliation & same-nonce gas-bump replacement
  */
-import { encodeFunctionData, getAddress, isAddress, zeroAddress, type Address, type Hash, type Hex } from "viem";
+import {
+  decodeErrorResult,
+  encodeFunctionData,
+  getAddress,
+  isAddress,
+  zeroAddress,
+  type Address,
+  type Hash,
+  type Hex,
+} from "viem";
 import { POOL_ABI, decodeGroth16ProofForSolidity } from "@0xfour/sdk";
 import { sha256HexString } from "./crypto.js";
 import { SlidingWindowLimiter } from "./rate-limit.js";
-import { DurableJobStore, type JobRecord } from "./store.js";
+import { DurableJobStore, sanitizeErrorMessage, type JobRecord } from "./store.js";
+
+export type ClaimSimulationFailureReason =
+  | "alreadySpent"
+  | "invalidProof"
+  | "notReady"
+  | "rpcUnavailable";
+
+const PROOF_REVERT_ERRORS = new Set([
+  "InvalidProof",
+  "NonCanonicalSignal",
+  "RootMismatch",
+  "DomainMismatch",
+  "TierMismatch",
+  "InvalidRecipient",
+  "InvalidRelayerPacked",
+  "InvalidPayoutBind",
+  "UntrustedToken",
+  "ZeroAddress",
+]);
+
+/**
+ * Classifies `simulateContract(zkClaim)` errors using decoded ABI custom errors, raw 4-byte revert selectors,
+ * and transport/RPC fault detection so AlreadySpent / NotSettled / RPC timeouts NEVER collapse into `invalidProof`.
+ */
+export function classifyClaimSimulationError(err: unknown): {
+  ok: false;
+  reason: ClaimSimulationFailureReason;
+} {
+  let decodedName: string | undefined;
+  let revertData: Hex | undefined;
+  let sawContractRevert = false;
+  const messages: string[] = [];
+
+  // Walk viem error cause chain cleanly
+  const visited = new Set<unknown>();
+  let cur: unknown = err;
+  while (cur && typeof cur === "object" && !visited.has(cur)) {
+    visited.add(cur);
+    const rec = cur as Record<string, unknown>;
+    if (typeof rec.shortMessage === "string") messages.push(rec.shortMessage);
+    if (typeof rec.message === "string") messages.push(rec.message);
+    if (typeof rec.details === "string") messages.push(rec.details);
+    if (rec.name === "ContractFunctionRevertedError" || rec.code === 3) {
+      sawContractRevert = true;
+    }
+    const data = rec.data;
+    if (data && typeof data === "object" && typeof (data as Record<string, unknown>).errorName === "string") {
+      decodedName = String((data as Record<string, unknown>).errorName);
+      sawContractRevert = true;
+      break;
+    }
+    if (typeof data === "string" && /^0x[0-9a-fA-F]{8,}$/.test(data)) {
+      revertData = data as Hex;
+      sawContractRevert = true;
+    }
+    cur = rec.cause;
+  }
+
+  if (!decodedName && revertData) {
+    try {
+      const decoded = decodeErrorResult({ abi: POOL_ABI, data: revertData });
+      decodedName = decoded.errorName;
+    } catch {
+      // Unknown revert selector
+    }
+  }
+
+  if (decodedName === "AlreadySpent") return { ok: false, reason: "alreadySpent" };
+  if (decodedName === "NotSettled") return { ok: false, reason: "notReady" };
+  if (decodedName && PROOF_REVERT_ERRORS.has(decodedName)) {
+    return { ok: false, reason: "invalidProof" };
+  }
+
+  const combined = messages.join(" ").toLowerCase();
+  if (combined.includes("alreadyspent")) return { ok: false, reason: "alreadySpent" };
+  if (combined.includes("notsettled")) return { ok: false, reason: "notReady" };
+  if (
+    sawContractRevert ||
+    combined.includes("invalidproof") ||
+    combined.includes("execution reverted") ||
+    combined.includes("rootmismatch") ||
+    combined.includes("domainmismatch") ||
+    combined.includes("invalidpayoutbind")
+  ) {
+    return { ok: false, reason: "invalidProof" };
+  }
+
+  return { ok: false, reason: "rpcUnavailable" };
+}
 
 const BN254_FR =
   21888242871839275222246405745257275088548364400416034343698204186575808495617n;
@@ -32,7 +130,7 @@ export interface RelayerChainAdapter {
     token: Address;
     proof: Hex;
     signals: readonly [bigint, bigint, bigint, bigint, bigint, bigint, bigint];
-  }): Promise<{ ok: true } | { ok: false; reason: "alreadySpent" | "invalidProof" | "notReady" }>;
+  }): Promise<{ ok: true } | { ok: false; reason: ClaimSimulationFailureReason }>;
   signTransaction(tx: {
     to: Address;
     data: Hex;
@@ -49,8 +147,9 @@ export interface RelayerChainAdapter {
 }
 
 export type RelayHttpResult =
-  | { status: 200; body: { txHash: Hash; state: string } }
-  | { status: 400 | 409 | 429 | 503; retryAfterSeconds?: number; body: { error: string; switchRelay?: boolean } };
+  | { status: 200; body: { jobId?: string; txHash: Hash; state: string } }
+  | { status: 202; body: { jobId: string; state: string } }
+  | { status: 400 | 404 | 409 | 429 | 503; retryAfterSeconds?: number; body: { error: string; switchRelay?: boolean } };
 
 export class RelayerService {
   private readonly chainId: number;
@@ -60,6 +159,8 @@ export class RelayerService {
   private readonly chain: RelayerChainAdapter;
   private readonly instanceId: string;
   private readonly leaseMs: number;
+  private readonly stuckReplaceMs: number;
+  private readonly nowMs: () => number;
 
   constructor(opts: {
     chainId: number;
@@ -69,6 +170,8 @@ export class RelayerService {
     chain: RelayerChainAdapter;
     instanceId: string;
     leaseMs?: number;
+    stuckReplaceMs?: number;
+    nowMs?: () => number;
   }) {
     this.chainId = opts.chainId;
     this.pool = getAddress(opts.pool);
@@ -77,6 +180,8 @@ export class RelayerService {
     this.chain = opts.chain;
     this.instanceId = opts.instanceId;
     this.leaseMs = opts.leaseMs ?? 30_000;
+    this.stuckReplaceMs = opts.stuckReplaceMs ?? 60_000;
+    this.nowMs = opts.nowMs ?? (() => Date.now());
   }
 
   /**
@@ -116,15 +221,24 @@ export class RelayerService {
     const idempotencyKey = `relay:${this.chainId}:${this.pool.toLowerCase()}:${token.toLowerCase()}:${nullifier.toString()}`;
     const recipientDigest = sha256HexString(`${token.toLowerCase()}:${recipient.toLowerCase()}`);
 
-    // Fast path for already persisted idempotent or conflicting nullifier
+    // Fast path for already persisted idempotent or conflicting nullifier (ALWAYS inspect state BEFORE txHash!)
     const existing = this.store.getByIdempotencyKey(idempotencyKey);
     if (existing) {
       if (existing.recipientDigest !== recipientDigest) {
         return { status: 409, body: { error: "nullifier_recipient_conflict" } };
       }
-      if (existing.txHash) {
-        return { status: 200, body: { txHash: existing.txHash, state: existing.state } };
+      if ((existing.state === "confirmed" || existing.state === "broadcast") && existing.txHash) {
+        return { status: 200, body: { jobId: existing.publicJobId, txHash: existing.txHash, state: existing.state } };
       }
+      if (
+        existing.state === "queued" ||
+        existing.state === "reserved" ||
+        existing.state === "retryable" ||
+        existing.state === "pendingUnknown"
+      ) {
+        return { status: 202, body: { jobId: existing.publicJobId, state: existing.state } };
+      }
+      // If existing.state === "failed", fall through to fresh pre-validation & re-enqueue!
     }
 
     // 3. Full proof & eth_call pre-validation BEFORE persisting or allocating any nonce (RES-07!)
@@ -137,6 +251,9 @@ export class RelayerService {
           return { status: 200, body: { txHash: onChain.txHash, state: "confirmed" } };
         }
         return { status: 409, body: { error: "already_spent" } };
+      }
+      if (sim.reason === "rpcUnavailable") {
+        return { status: 503, retryAfterSeconds: 5, body: { error: "rpc_unavailable", switchRelay: true } };
       }
       return { status: 400, body: { error: sim.reason } };
     }
@@ -154,6 +271,7 @@ export class RelayerService {
       idempotencyKey,
       sender: this.chain.senderAddress,
       recipientDigest,
+      allowRetryFailed: true,
       payload: {
         to: this.pool,
         calldata,
@@ -177,23 +295,66 @@ export class RelayerService {
     if (enq.status === "conflict") {
       return { status: 409, body: { error: "nullifier_recipient_conflict" } };
     }
-    if (enq.status === "duplicate" && enq.job.txHash) {
-      return { status: 200, body: { txHash: enq.job.txHash, state: enq.job.state } };
+    if (
+      enq.status === "duplicate" &&
+      (enq.job.state === "confirmed" || enq.job.state === "broadcast") &&
+      enq.job.txHash
+    ) {
+      return { status: 200, body: { jobId: enq.job.publicJobId, txHash: enq.job.txHash, state: enq.job.state } };
     }
 
     // Trigger immediate worker drain for low latency
     await this.processNextBatch();
 
     const updated = this.store.getByIdempotencyKey(idempotencyKey);
-    if (updated?.txHash) {
-      return { status: 200, body: { txHash: updated.txHash, state: updated.state } };
+    if (
+      updated &&
+      (updated.state === "broadcast" || updated.state === "confirmed") &&
+      updated.txHash
+    ) {
+      return { status: 200, body: { jobId: updated.publicJobId, txHash: updated.txHash, state: updated.state } };
     }
-    // Queued cleanly under in-flight cap (<= 4 in-flight)
+    if (updated?.state === "failed") {
+      return {
+        status: 503,
+        body: { error: updated.lastError ? sanitizeErrorMessage(updated.lastError) : "relay_failed", switchRelay: true },
+      };
+    }
+    // Queued or pendingUnknown under in-flight cap: return 202 + jobId (NEVER a fake zero hash or unconfirmed failed hash!)
+    return {
+      status: 202,
+      body: {
+        jobId: updated?.publicJobId ?? enq.job.publicJobId,
+        state: updated?.state ?? "queued",
+      },
+    };
+  }
+
+  /**
+   * Public status lookup by opaque random jobId (zero IP / witness / depositor data).
+   */
+  getJobStatus(jobId: string):
+    | { status: 200; body: { jobId: string; state: string; txHash?: Hash; error?: string } }
+    | { status: 404; body: { error: "job_not_found" } } {
+    const job = this.store.getByPublicJobId(jobId);
+    if (!job || job.queue !== "relayer") {
+      return { status: 404, body: { error: "job_not_found" } };
+    }
+    const safeError =
+      job.state === "failed" && job.lastError
+        ? sanitizeErrorMessage(job.lastError)
+        : undefined;
+    const exposeTxHash =
+      (job.state === "broadcast" || job.state === "confirmed") && job.txHash
+        ? job.txHash
+        : undefined;
     return {
       status: 200,
       body: {
-        txHash: ("0x" + "00".repeat(32)) as Hash,
-        state: updated?.state ?? "queued",
+        jobId: job.publicJobId,
+        state: job.state,
+        ...(exposeTxHash ? { txHash: exposeTxHash } : {}),
+        ...(safeError ? { error: safeError } : {}),
       },
     };
   }
@@ -220,13 +381,19 @@ export class RelayerService {
   }
 
   private async executeClaimedJob(job: JobRecord, gasBumpLevel: number): Promise<void> {
+    let version = job.version;
     if (job.nonce === null) {
-      this.store.markState(job.id, "failed", { lastError: "missing_nonce", clearLease: true });
+      this.store.markState(job.id, "failed", {
+        lastError: "missing_nonce",
+        clearLease: true,
+        expectedVersion: version,
+        expectedLeaseOwner: this.instanceId,
+      });
       return;
     }
 
     try {
-      // Pre-sign and persist signedTx + txHash BEFORE broadcasting (crash-safe!)
+      // Pre-sign and persist signedTx + append-only candidateTxHashes BEFORE broadcasting (crash-safe & fenced!)
       const { signedTx, txHash } = await this.chain.signTransaction({
         to: job.payload.to,
         data: job.payload.calldata,
@@ -235,39 +402,94 @@ export class RelayerService {
         gasBumpLevel,
       });
 
-      this.store.recordSignedTx(job.id, txHash, {
-        ...job.payload,
-        signedTx,
-      });
+      const prevCandidates = job.payload.candidateTxHashes ?? [];
+      const candidateTxHashes: Hash[] = prevCandidates.includes(txHash)
+        ? [...prevCandidates]
+        : [...prevCandidates, txHash];
+      if (job.txHash && !candidateTxHashes.includes(job.txHash)) {
+        candidateTxHashes.unshift(job.txHash);
+      }
+
+      const rec = this.store.recordSignedTx(
+        job.id,
+        txHash,
+        {
+          ...job.payload,
+          signedTx,
+          candidateTxHashes,
+          gasBumpLevel,
+          lastAttemptAtMs: this.nowMs(),
+        },
+        { expectedVersion: version, expectedLeaseOwner: this.instanceId }
+      );
+      if (!rec.ok) return; // Lost lease/version fence — NEVER broadcast stale tx!
+      version = rec.version;
 
       await this.chain.broadcastRawTransaction(signedTx);
-      this.store.markState(job.id, "broadcast", { txHash });
+      this.store.markState(job.id, "broadcast", {
+        txHash,
+        expectedVersion: version,
+        expectedLeaseOwner: this.instanceId,
+      });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "broadcast_error";
-      // Never allocate a new nonce on unknown broadcast failure -> enter pendingUnknown for reconciliation!
-      this.store.markState(job.id, "pendingUnknown", { lastError: msg });
+      const msg = sanitizeErrorMessage(err) || "broadcast_error";
+      // Never allocate a new nonce on unknown broadcast failure -> enter pendingUnknown for replay/reconciliation!
+      this.store.markState(job.id, "pendingUnknown", {
+        lastError: msg,
+        expectedVersion: version,
+        expectedLeaseOwner: this.instanceId,
+      });
     }
   }
 
   /**
-   * Crash/restart reconciliation: inspects every reserved/broadcast/pendingUnknown job against chain state.
-   * Re-broadcasts or replaces ONLY with the EXACT SAME nonce and calldata if still stuck.
+   * Crash/restart reconciliation:
+   * - Atomically acquires recovery leases (never races with another active lease owner!)
+   * - Checks receipts across ALL candidate txHashes ever signed for the job's nonce
+   * - Replays persisted signedTx for pendingUnknown jobs on the EXACT SAME nonce
+   * - Replaces stuck pending txs with monotonically escalated gas-bump using lastAttemptAtMs backoff
    */
   async reconcileInFlight(opts?: { replaceStuckWithGasBump?: boolean }): Promise<void> {
-    const jobs = this.store.listByQueueAndStates("relayer", [
-      "reserved",
-      "broadcast",
-      "pendingUnknown",
-    ]);
+    const jobs = this.store.claimRecoveryJobs({
+      queue: "relayer",
+      leaseOwner: this.instanceId,
+      leaseMs: this.leaseMs,
+      states: ["reserved", "broadcast", "pendingUnknown"],
+    });
 
     for (const job of jobs) {
-      if (job.txHash) {
-        const status = await this.chain.getReceiptStatus(job.txHash);
-        if (status === "confirmed") {
-          this.store.markState(job.id, "confirmed", { clearLease: true });
+      let version = job.version;
+      const fence = () => ({ expectedVersion: version, expectedLeaseOwner: this.instanceId });
+
+      // Collect ALL candidate txHashes for this job's nonce (including earlier hashes superseded by gas-bump!)
+      const candidateSet = new Set<Hash>();
+      if (job.txHash) candidateSet.add(job.txHash);
+      for (const h of job.payload.candidateTxHashes ?? []) candidateSet.add(h);
+      const candidates = [...candidateSet];
+
+      if (candidates.length > 0) {
+        let confirmedHash: Hash | null = null;
+        let revertedHash: Hash | null = null;
+        for (const h of candidates) {
+          const status = await this.chain.getReceiptStatus(h);
+          if (status === "confirmed") {
+            confirmedHash = h;
+            break;
+          }
+          if (status === "reverted" && !revertedHash) {
+            revertedHash = h;
+          }
+        }
+
+        if (confirmedHash) {
+          this.store.markState(job.id, "confirmed", {
+            txHash: confirmedHash,
+            clearLease: true,
+            ...fence(),
+          });
           continue;
         }
-        if (status === "reverted") {
+        if (revertedHash) {
           // Verify whether nullifier was already spent for the same recipient by a concurrent submitter
           const token = job.payload.summary.token as Address;
           const nullifier = BigInt(String(job.payload.summary.nullifier));
@@ -277,11 +499,13 @@ export class RelayerService {
             this.store.markState(job.id, "confirmed", {
               txHash: onChain.txHash,
               clearLease: true,
+              ...fence(),
             });
           } else {
             this.store.markState(job.id, "failed", {
               lastError: onChain ? "conflict_other_recipient_won" : "reverted",
               clearLease: true,
+              ...fence(),
             });
           }
           continue;
@@ -299,20 +523,54 @@ export class RelayerService {
           this.store.markState(job.id, "confirmed", {
             txHash: onChain.txHash,
             clearLease: true,
+            ...fence(),
           });
         } else {
           this.store.markState(job.id, "failed", {
             lastError: "conflict_other_recipient_won",
             clearLease: true,
+            ...fence(),
           });
         }
         continue;
       }
 
-      // If crashed before broadcast (state === 'reserved' without txHash) or stuck and bump requested:
-      // Reuse the EXACT SAME nonce & calldata (NEVER allocate a new nonce!)
-      if (!job.txHash || opts?.replaceStuckWithGasBump) {
-        await this.executeClaimedJob(job, job.txHash ? 1 : 0);
+      const lastAttempt = job.payload.lastAttemptAtMs ?? job.createdAtMs;
+      const elapsedSinceAttempt = this.nowMs() - lastAttempt;
+      const shouldReplaceWithGasBump =
+        Boolean(opts?.replaceStuckWithGasBump) || elapsedSinceAttempt >= this.stuckReplaceMs;
+
+      // For pendingUnknown with persisted signedTx (when not yet eligible for gas-bump replacement):
+      // Re-broadcast the EXACT persisted signedTx on the exact same nonce (zero re-signing!)
+      if (job.state === "pendingUnknown" && job.payload.signedTx && job.txHash && !shouldReplaceWithGasBump) {
+        try {
+          await this.chain.broadcastRawTransaction(job.payload.signedTx);
+          const rec = this.store.recordSignedTx(
+            job.id,
+            job.txHash,
+            { ...job.payload, lastAttemptAtMs: this.nowMs() },
+            fence()
+          );
+          if (!rec.ok) continue;
+          version = rec.version;
+          this.store.markState(job.id, "broadcast", { txHash: job.txHash, ...fence() });
+        } catch (err) {
+          this.store.markState(job.id, "pendingUnknown", {
+            lastError: sanitizeErrorMessage(err) || "rebroadcast_error",
+            ...fence(),
+          });
+        }
+        continue;
+      }
+
+      // If crashed before signing/broadcast (no txHash/signedTx) or stuck past per-attempt backoff / bump requested:
+      // Reuse the EXACT SAME nonce & calldata with monotonically escalating gasBumpLevel!
+      if (!job.txHash || !job.payload.signedTx || shouldReplaceWithGasBump) {
+        const nextGasBump =
+          !job.txHash || !job.payload.signedTx
+            ? 0
+            : Math.min((job.payload.gasBumpLevel ?? 0) + 1, 5);
+        await this.executeClaimedJob({ ...job, version }, nextGasBump);
       }
     }
   }

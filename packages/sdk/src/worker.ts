@@ -11,18 +11,24 @@ import type { ProverWorkerMessage, ProverWorkerRequest } from "./prover.js";
 async function fetchVerifiedBytes(
   uri: string,
   expectedSha256: Hex,
-  fetchFn: typeof fetch
+  fetchFn: typeof fetch,
+  fallbackUri?: string
 ): Promise<Uint8Array> {
-  const res = await fetchFn(uri);
-  if (!res.ok) {
-    throw new Error("assetMismatch");
+  const candidates = fallbackUri && fallbackUri !== uri ? [uri, fallbackUri] : [uri];
+  for (const candidate of candidates) {
+    try {
+      const res = await fetchFn(candidate);
+      if (!res.ok) continue;
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      const actual = await sha256Hex(bytes);
+      if (normalizeHexHash(actual) === normalizeHexHash(expectedSha256)) {
+        return bytes;
+      }
+    } catch {
+      // Try fallback URI if provided.
+    }
   }
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  const actual = await sha256Hex(bytes);
-  if (normalizeHexHash(actual) !== normalizeHexHash(expectedSha256)) {
-    throw new Error("assetMismatch");
-  }
-  return bytes;
+  throw new Error("assetMismatch");
 }
 
 /**
@@ -39,7 +45,12 @@ export async function executeProverJob(
 
     const [wasmBytes, zkeyBytes, vkBytes] = await Promise.all([
       fetchVerifiedBytes(req.assets.wasmUri, req.assets.wasmSha256, fetchFn),
-      fetchVerifiedBytes(req.assets.zkeyUri, req.assets.zkeySha256, fetchFn),
+      fetchVerifiedBytes(
+        req.assets.zkeyUri,
+        req.assets.zkeySha256,
+        fetchFn,
+        req.assets.zkeyFallbackUri
+      ),
       fetchVerifiedBytes(req.assets.vkUri, req.assets.vkSha256, fetchFn),
     ]);
 

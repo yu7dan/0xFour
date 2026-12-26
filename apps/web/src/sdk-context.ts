@@ -8,8 +8,48 @@ import {
   type WalletClient,
 } from "viem";
 import { bscTestnet } from "viem/chains";
-import { createClient, DEFAULT_PLANS, TESTNET_PLANS, type SDK } from "@0xfour/sdk";
+import { createClient, DEFAULT_PLANS, SdkClientError, TESTNET_PLANS, type SDK } from "@0xfour/sdk";
 import { API_BASE, type ServiceHealth } from "./lib/marketApi.js";
+
+/**
+ * Maps Relayer HTTP status & structured error strings into exact SDK error codes
+ * so deterministic business rejections (409 already_spent, 400 invalidProof/notReady/etc.)
+ * NEVER masquerade as `relayUnavailable` or suggest self-paid gas fallback.
+ */
+export function mapRelayHttpError(status: number, errorCode?: string): SdkClientError {
+  const err = String(errorCode ?? "").toLowerCase();
+  if (status === 429 || err.includes("rate_limit")) {
+    return new SdkClientError("rateLimited", { retryable: true });
+  }
+  if (
+    status === 409 ||
+    err.includes("already_spent") ||
+    err.includes("alreadyspent") ||
+    err.includes("nullifier_recipient_conflict") ||
+    err.includes("conflict_other_recipient_won")
+  ) {
+    return new SdkClientError("alreadySpent", { retryable: false });
+  }
+  if (err.includes("invalidproof") || err.includes("invalid_proof") || err.includes("non_canonical_signal")) {
+    return new SdkClientError("proof", { retryable: false });
+  }
+  if (err.includes("notready") || err.includes("not_ready") || err.includes("notsettled")) {
+    return new SdkClientError("notReady", { retryable: true });
+  }
+  if (err.includes("unsafe_recipient") || err.includes("invalid_recipient")) {
+    return new SdkClientError("unsafeRecipient", { retryable: false });
+  }
+  if (err.includes("wrong_chain")) {
+    return new SdkClientError("wrongChain", { retryable: false });
+  }
+  if (err === "reverted") {
+    return new SdkClientError("reverted", { retryable: false });
+  }
+  if (status === 400) {
+    return new SdkClientError("invalidInput", { retryable: false });
+  }
+  return new SdkClientError("relayUnavailable", { retryable: true });
+}
 
 export interface WebRuntimeConfig {
   chainId: number;
@@ -80,19 +120,71 @@ export function buildWebSdk(cfg: WebRuntimeConfig, wallet?: WalletClient): SDK {
       }
       return res.json();
     },
-    relays: cfg.relayUrls.map((url) => async (req) => {
+    relays: cfg.relayUrls.map((url) => async (req, op) => {
+      const ZERO_HASH = "0x" + "00".repeat(32);
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: op?.signal,
         body: JSON.stringify({
           ...req,
           signals: req.signals.map((s) => s.toString()),
         }),
       });
-      if (res.status === 429) throw new Error("429 rate limit");
-      if (!res.ok) throw new Error(`Relay error ${res.status}`);
-      const data = (await res.json()) as { txHash: `0x${string}` };
-      return data.txHash;
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        throw mapRelayHttpError(res.status, err.error);
+      }
+      const data = (await res.json()) as {
+        jobId?: string;
+        txHash?: `0x${string}`;
+        state?: string;
+        error?: string;
+      };
+      // ALWAYS inspect job state BEFORE trusting txHash!
+      if (data.state === "failed") {
+        throw mapRelayHttpError(500, data.error);
+      }
+      const isBroadcastState =
+        data.state === "broadcast" ||
+        data.state === "confirmed" ||
+        (res.status === 200 && !data.state);
+      if (isBroadcastState && data.txHash && data.txHash !== ZERO_HASH) {
+        return data.txHash;
+      }
+      if (
+        (res.status === 202 ||
+          data.state === "queued" ||
+          data.state === "reserved" ||
+          data.state === "retryable" ||
+          data.state === "pendingUnknown") &&
+        data.jobId
+      ) {
+        op?.onProgress?.("queued");
+        const statusBase = url.replace(/\/+$/, "");
+        const deadline = Date.now() + 90_000;
+        while (Date.now() < deadline) {
+          if (op?.signal?.aborted) throw new SdkClientError("cancelled", { retryable: false });
+          await new Promise((r) => setTimeout(r, 1500));
+          if (op?.signal?.aborted) throw new SdkClientError("cancelled", { retryable: false });
+          const poll = await fetch(`${statusBase}/${data.jobId}`, { signal: op?.signal });
+          if (!poll.ok) {
+            const pollErr = (await poll.json().catch(() => ({}))) as { error?: string };
+            throw mapRelayHttpError(poll.status, pollErr.error);
+          }
+          const st = (await poll.json()) as { state: string; txHash?: `0x${string}`; error?: string };
+          if (st.state === "failed") throw mapRelayHttpError(500, st.error);
+          if (
+            (st.state === "broadcast" || st.state === "confirmed") &&
+            st.txHash &&
+            st.txHash !== ZERO_HASH
+          ) {
+            return st.txHash;
+          }
+        }
+        throw new SdkClientError("relayUnavailable", { retryable: true });
+      }
+      throw new SdkClientError("relayUnavailable", { retryable: true });
     }),
   });
 }
