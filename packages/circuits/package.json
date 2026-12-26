@@ -12,6 +12,8 @@
   },
   "scripts": {
     "build": "tsx scripts/build-circuits.ts",
+    "fetch:zkey": "tsx scripts/fetch-zkey.ts",
+    "ceremony:setup": "tsx scripts/setup-circuits.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx scripts/test-vectors-and-mutations.ts"
   },

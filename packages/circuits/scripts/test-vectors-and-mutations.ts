@@ -1,17 +1,19 @@
 /**
- * ZK-01, ZK-02, ZK-04 verification suite:
- * - Verifies RecoveryCode RFC 4648 58-char Base32 + checksum + HKDF rejection sampling
- * - Computes/verifies locked ARCHITECTURE.md §5.5 test vectors (index 0, 2, 4095, empty tree)
- * - Generates real Groth16 proof via snarkjs, verifies true, mutates ALL 7/7 public signals -> 7/7 false
- * - Verifies circuit rejects invalid witnesses (s=0, A=0, recipient=0, tier=5, relayerPacked!=0, indexBit=2, bad sibling)
- * - Verifies manifest SHA-256 lock and rejects tampered artifacts
+ * ZK-01, ZK-02, ZK-03, ZK-04 verification suite:
+ * - Verifies ALL locked hashes in `artifacts/claim-manifest.json` (`r1cs`, `wasm`, `zkey`, `verificationKey`,
+ *   `verifierSol`, `poseidon2BytecodeSol`) and verifies `ClaimVerifier.sol` preserves `GPL-3.0` SPDX
+ * - Verifies Blocker-5 side-effect-free validation & redacted error messages (`merkle.ts`, `recovery.ts`, `constants.ts`)
+ * - Verifies RecoveryCode RFC 4648 unpadded 58-char Base32 + checksum + HKDF rejection sampling
+ * - Strictly verifies ALL fields and ALL frozen Groth16 proofs in `vectors/claim-v1-vectors.json` against locked VK
+ * - Generates fresh Groth16 proofs (index 0, index 2 for B1 & competing B2, index 4095), mutates 7/7 public signals -> 7/7 false
+ * - Verifies circuit rejects 12/12 invalid witnesses
  */
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import * as snarkjs from "snarkjs";
 import {
+  assertCanonicalField,
   bigIntToBe32,
   BN254_FR,
   decodeRecoveryCode,
@@ -21,19 +23,48 @@ import {
   MERKLE_DEPTH,
   TicketMerkleTree,
 } from "../src/index.js";
-
-const PKG_DIR = path.resolve(import.meta.dirname, "..");
-const REPO_ROOT = path.resolve(PKG_DIR, "../..");
-const BUILD_DIR = path.join(PKG_DIR, "build");
-const ARTIFACTS_DIR = path.join(PKG_DIR, "artifacts");
-const VECTORS_PATH = path.join(PKG_DIR, "vectors/claim-v1-vectors.json");
+import {
+  BUILD_DIR,
+  ensurePinnedZkey,
+  POSEIDON_OUT,
+  readLockedManifest,
+  sha256File,
+  VECTORS_PATH,
+  VERIFIER_OUT,
+  VK_PATH,
+} from "./zkey-lib.js";
 
 function numToAddr(n: bigint): string {
   return `0x${n.toString(16).padStart(40, "0")}`;
 }
 
-function sha256File(filePath: string): string {
-  return `0x${crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex")}`;
+interface SolidityCalldata {
+  pA: [string, string];
+  pB: [[string, string], [string, string]];
+  pC: [string, string];
+  pubSignals: string[];
+}
+
+interface FrozenProofEntry {
+  index: number;
+  depositor: string;
+  recipient: string;
+  nullifier: string;
+  bind: string;
+  publicSignals: string[];
+  proof: snarkjs.Groth16Proof;
+  solidityCalldata: SolidityCalldata;
+}
+
+async function exportCalldata(proof: snarkjs.Groth16Proof, publicSignals: string[]): Promise<SolidityCalldata> {
+  const calldataRaw = await snarkjs.groth16.exportSolidityCallData(proof, publicSignals);
+  const [pA, pB, pC, pubSignals] = JSON.parse(`[${calldataRaw}]`) as [
+    [string, string],
+    [[string, string], [string, string]],
+    [string, string],
+    string[],
+  ];
+  return { pA, pB, pC, pubSignals };
 }
 
 async function buildFixture(
@@ -143,38 +174,201 @@ async function buildFixture(
   };
 }
 
+async function buildForkLaunchBundle(
+  opts: {
+    fixtureId: string;
+    pool: string;
+    token: string;
+    launchId: bigint;
+    tier: number;
+    recipients: [string, string, string];
+    competingRecipientForTicket0?: string;
+  },
+  wasmPath: string,
+  zkeyPath: string,
+  vk: Record<string, unknown>
+) {
+  const hasher = await getDomainHasher();
+  const D_L = hasher.domainLaunch(97n, opts.pool, opts.token, opts.launchId);
+  const tree = new TicketMerkleTree(hasher);
+  const commitments: string[] = [];
+  const leaves: string[] = [];
+  const roots: string[] = [];
+  const secrets: bigint[] = [];
+  const depositors: string[] = [];
+
+  for (let i = 0; i < 3; i++) {
+    const dep = numToAddr(100n + BigInt(i));
+    const seed = bigIntToBe32(BigInt(1000 + Number(opts.launchId) * 10 + i));
+    const { secret } = await deriveClaimSecret(seed, D_L);
+    const ct = hasher.commitment(D_L, dep, secret);
+    const leaf = hasher.ticketLeaf(D_L, dep, opts.tier, ct);
+    const ins = tree.insert(leaf);
+    commitments.push(ct.toString());
+    leaves.push(leaf.toString());
+    roots.push(ins.root.toString());
+    secrets.push(secret);
+    depositors.push(dep);
+  }
+
+  const proveTicket = async (index: number, recipient: string): Promise<FrozenProofEntry> => {
+    const mp = tree.proof(index);
+    const nul = hasher.nullifier(D_L, secrets[index]!, depositors[index]!);
+    const bind = hasher.payoutBind(D_L, nul, opts.tier, recipient, 0n);
+    const witness = {
+      finalRoot: mp.root.toString(),
+      D_L: D_L.toString(),
+      nullifier: nul.toString(),
+      tier: String(opts.tier),
+      recipient: BigInt(recipient).toString(),
+      relayerPacked: "0",
+      bind: bind.toString(),
+      s: secrets[index]!.toString(),
+      A: BigInt(depositors[index]!).toString(),
+      indexBits: mp.indexBits.map(String),
+      siblings: mp.siblings.map((x) => x.toString()),
+    };
+    const { proof, publicSignals } = await snarkjs.groth16.fullProve(witness, wasmPath, zkeyPath);
+    assert.equal(await snarkjs.groth16.verify(vk, publicSignals, proof), true, `${opts.fixtureId} proof[${index}] invalid`);
+    const solidityCalldata = await exportCalldata(proof, publicSignals);
+    return {
+      index,
+      depositor: depositors[index]!,
+      recipient,
+      nullifier: nul.toString(),
+      bind: bind.toString(),
+      publicSignals,
+      proof,
+      solidityCalldata,
+    };
+  };
+
+  const claims: FrozenProofEntry[] = [];
+  for (let i = 0; i < 3; i++) {
+    claims.push(await proveTicket(i, opts.recipients[i]!));
+  }
+  const competingClaim0 = opts.competingRecipientForTicket0
+    ? await proveTicket(0, opts.competingRecipientForTicket0)
+    : undefined;
+
+  return {
+    fixtureId: opts.fixtureId,
+    chainId: "97",
+    pool: opts.pool,
+    token: opts.token,
+    launchId: opts.launchId.toString(),
+    tier: opts.tier,
+    D_L: D_L.toString(),
+    finalRoot: tree.root.toString(),
+    commitments,
+    leaves,
+    roots,
+    claims,
+    ...(competingClaim0 ? { competingClaim0 } : {}),
+  };
+}
+
+function assertDeterministicMatch(actual: Record<string, unknown>, locked: Record<string, unknown>, label: string) {
+  const deterministicKeys = [
+    "fixtureId",
+    "chainId",
+    "pool",
+    "token",
+    "launchId",
+    "tier",
+    "N",
+    "index",
+    "depositor",
+    "recipient",
+    "relayerPacked",
+    "code",
+    "counter",
+    "s",
+    "D_L",
+    "emptyRoot",
+    "finalRoot",
+    "commitments",
+    "leaves",
+    "roots",
+    "indexBits",
+    "siblings",
+    "leaf",
+    "nullifier",
+    "bind",
+    "publicSignals",
+  ];
+  for (const key of deterministicKeys) {
+    if (key in actual || key in locked) {
+      assert.deepEqual(actual[key], locked[key], `${label}.${key} drifted from locked vectors`);
+    }
+  }
+}
+
 async function main() {
+  const r1csPath = path.join(BUILD_DIR, "claim.r1cs");
   const wasmPath = path.join(BUILD_DIR, "claim_js/claim.wasm");
-  const zkeyPath = path.join(BUILD_DIR, "claim_final.zkey");
-  const vkPath = path.join(ARTIFACTS_DIR, "claim_verification_key.json");
-  const manifestPath = path.join(ARTIFACTS_DIR, "claim-manifest.json");
-  const verifierSolPath = path.join(REPO_ROOT, "packages/contracts/src/verifiers/ClaimVerifier.sol");
+  const manifest = readLockedManifest();
+  const zkeyPath = await ensurePinnedZkey(manifest.hashes.zkey, manifest.setup?.phase2?.zkeyDownloadUrl);
 
+  assert(fs.existsSync(r1csPath), "Missing build/claim.r1cs; run pnpm --filter @0xfour/circuits build");
   assert(fs.existsSync(wasmPath), "Missing build/claim_js/claim.wasm; run pnpm --filter @0xfour/circuits build");
-  assert(fs.existsSync(zkeyPath), "Missing build/claim_final.zkey; run pnpm --filter @0xfour/circuits build");
 
-  // 1. ZK-04: Verify manifest hashes match local artifacts exactly.
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  assert.equal(manifest.hashes.wasm, sha256File(wasmPath), "WASM hash drift");
+  // 1. ZK-04: Verify ALL locked artifact hashes & GPL-3.0 SPDX preservation!
+  assert.equal(manifest.hashes.r1cs, sha256File(r1csPath), "r1cs hash drift");
+  assert.equal(manifest.hashes.wasm, sha256File(wasmPath), "wasm hash drift");
   assert.equal(manifest.hashes.zkey, sha256File(zkeyPath), "zkey hash drift");
-  assert.equal(manifest.hashes.verificationKey, sha256File(vkPath), "VK hash drift");
-  assert.equal(manifest.hashes.verifierSol, sha256File(verifierSolPath), "Verifier.sol hash drift");
-  const vk = JSON.parse(fs.readFileSync(vkPath, "utf8"));
+  assert.equal(manifest.hashes.verificationKey, sha256File(VK_PATH), "VK hash drift");
+  assert.equal(manifest.hashes.verifierSol, sha256File(VERIFIER_OUT), "ClaimVerifier.sol hash drift");
+  assert.equal(manifest.hashes.poseidon2BytecodeSol, sha256File(POSEIDON_OUT), "Poseidon2Bytecode.sol hash drift");
+  assert.match(
+    fs.readFileSync(VERIFIER_OUT, "utf8"),
+    /SPDX-License-Identifier:\s*GPL-3\.0/,
+    "ClaimVerifier.sol must keep original GPL-3.0 SPDX"
+  );
+  const vk = JSON.parse(fs.readFileSync(VK_PATH, "utf8"));
 
-  // 2. RecoveryCode RFC 4648 unpadded 58-char Base32 + checksum tests.
+  // 2. Blocker-5 strict validation, zero side-effects on error, and secret redaction tests!
+  const secretProbe = BN254_FR + 12345678901234567890n;
+  assert.throws(
+    () => assertCanonicalField(secretProbe, "secretScalar"),
+    (err: unknown) => {
+      assert(err instanceof RangeError);
+      assert(!err.message.includes(secretProbe.toString()), "Secret value leaked in RangeError message!");
+      return true;
+    }
+  );
+  assert.throws(() => assertCanonicalField(BN254_FR, "domainLaunch"), RangeError);
+  assert.throws(() => assertCanonicalField(-1n, "domainLaunch"), RangeError);
+
+  const hasher = await getDomainHasher();
+  const guardTree = new TicketMerkleTree(hasher);
+  const rootBefore = guardTree.root;
+  assert.throws(() => guardTree.insert(BN254_FR), RangeError);
+  assert.equal(guardTree.size, 0, "Failed insert(Fr) mutated tree.size");
+  assert.equal(guardTree.root, rootBefore, "Failed insert(Fr) mutated tree.root");
+  assert.throws(() => guardTree.insert(0n), /zero leaf/);
+  assert.equal(guardTree.size, 0, "Failed insert(0) mutated tree.size");
+  assert.equal(guardTree.root, rootBefore, "Failed insert(0) mutated tree.root");
+  assert.throws(() => guardTree.insert(-5n), RangeError);
+  assert.equal(guardTree.size, 0, "Failed insert(-5) mutated tree.size");
+
   const seed1 = bigIntToBe32(1n);
+  await assert.rejects(() => deriveClaimSecret(seed1, BN254_FR), RangeError);
+  await assert.rejects(() => deriveClaimSecret(seed1, -1n), RangeError);
+  await assert.rejects(() => deriveClaimSecret(new Uint8Array(31), 1n), /32 bytes/);
+
+  // 3. RecoveryCode RFC 4648 unpadded 58-char Base32 + checksum tests.
   const code1 = await encodeRecoveryCode(seed1);
   assert.equal(code1.startsWith("0x4-v1-"), true);
   assert.equal(code1.length, 7 + 58);
   const dec1 = await decodeRecoveryCode(`  ${code1} \n`);
   assert.deepEqual(dec1, seed1);
-  // Corrupt last character -> checksum/canonical error
   const badChar = code1.endsWith("A") ? "B" : "A";
   await assert.rejects(() => decodeRecoveryCode(code1.slice(0, -1) + badChar));
   await assert.rejects(() => decodeRecoveryCode("0x4-v2-" + code1.slice(7)));
   await assert.rejects(() => decodeRecoveryCode(code1.toLowerCase()));
 
-  // 3. Build ARCHITECTURE.md §5.5 fixtures (index 2 on N=3, index 0 on N=3, and index 4095 on N=4096!).
+  // 4. Build ARCHITECTURE.md §5.5 fixtures (index 2 with B1 & competing B2, index 0, index 4095).
   const baseParams = {
     chainId: 97n,
     pool: "0x0000000000000000000000000000000000000011",
@@ -184,12 +378,20 @@ async function main() {
     recipient: numToAddr(200n),
     relayerPacked: 0n,
   };
-
   const fix2 = await buildFixture("claim-v1-index2", { ...baseParams, leavesCount: 3, targetIndex: 2 });
+  const fix2CompetingB2 = await buildFixture("claim-v1-index2-competing-b2", {
+    ...baseParams,
+    leavesCount: 3,
+    targetIndex: 2,
+    recipient: numToAddr(201n),
+  });
+  assert.equal(
+    fix2.fixture.nullifier,
+    fix2CompetingB2.fixture.nullifier,
+    "Competing B2 proof must share identical nullifier"
+  );
   const fix0 = await buildFixture("claim-v1-index0", { ...baseParams, leavesCount: 3, targetIndex: 0 });
 
-  // Index 4095 fast check: build tree with 4096 synthetic leaves where index 4095 is our target ticket!
-  const hasher = await getDomainHasher();
   const D_L_4096 = hasher.domainLaunch(baseParams.chainId, baseParams.pool, baseParams.token, 8n);
   const fullTree = new TicketMerkleTree(hasher);
   for (let i = 0; i < 4095; i++) {
@@ -220,10 +422,13 @@ async function main() {
     siblings: mp4095.siblings.map((x) => x.toString()),
   };
 
-  // Generate real Groth16 proofs for index2, index0, and index4095!
+  // Generate fresh proofs using hash-pinned zkey!
   const prove2 = await snarkjs.groth16.fullProve(fix2.witnessInput, wasmPath, zkeyPath);
   assert.equal(await snarkjs.groth16.verify(vk, prove2.publicSignals, prove2.proof), true, "index2 proof invalid");
-  assert.deepEqual(prove2.publicSignals, fix2.fixture.publicSignals, "index2 publicSignals order mismatch");
+  assert.deepEqual(prove2.publicSignals, fix2.fixture.publicSignals);
+
+  const prove2B2 = await snarkjs.groth16.fullProve(fix2CompetingB2.witnessInput, wasmPath, zkeyPath);
+  assert.equal(await snarkjs.groth16.verify(vk, prove2B2.publicSignals, prove2B2.proof), true, "index2 B2 proof invalid");
 
   const prove0 = await snarkjs.groth16.fullProve(fix0.witnessInput, wasmPath, zkeyPath);
   assert.equal(await snarkjs.groth16.verify(vk, prove0.publicSignals, prove0.proof), true, "index0 proof invalid");
@@ -231,15 +436,14 @@ async function main() {
   const prove4095 = await snarkjs.groth16.fullProve(fix4095Input, wasmPath, zkeyPath);
   assert.equal(await snarkjs.groth16.verify(vk, prove4095.publicSignals, prove4095.proof), true, "index4095 proof invalid");
 
-  // 4. ZK-02: Mutate EACH of the 7 public signals (+1 mod Fr) -> 7/7 MUST fail verify!
+  // 5. ZK-02: Mutate ALL 7/7 public signals individually (+1 mod Fr) -> 7/7 MUST fail verify!
   for (let i = 0; i < 7; i++) {
     const mutated = [...prove2.publicSignals];
     mutated[i] = ((BigInt(mutated[i]!) + 1n) % BN254_FR).toString();
-    const ok = await snarkjs.groth16.verify(vk, mutated, prove2.proof);
-    assert.equal(ok, false, `ZK-02 FAIL: mutated publicSignal[${i}] unexpectedly verified`);
+    assert.equal(await snarkjs.groth16.verify(vk, mutated, prove2.proof), false, `ZK-02 FAIL on signal[${i}]`);
   }
 
-  // 5. ZK-02: Invalid witness mutations MUST fail witness/constraint generation!
+  // 6. ZK-02: 12/12 invalid witnesses MUST fail constraint satisfaction!
   const invalidCases: Array<[string, Record<string, unknown>]> = [
     ["s == 0", { ...fix2.witnessInput, s: "0" }],
     ["A == 0", { ...fix2.witnessInput, A: "0" }],
@@ -270,63 +474,152 @@ async function main() {
     );
   }
 
-  // Export Solidity calldata for index2 so Foundry can also verify the EXACT same proof on-chain!
-  const calldataRaw = await snarkjs.groth16.exportSolidityCallData(prove2.proof, prove2.publicSignals);
-  const [pA, pB, pC, pubSignals] = JSON.parse(`[${calldataRaw}]`) as [
-    [string, string],
-    [[string, string], [string, string]],
-    [string, string],
-    string[],
-  ];
-
-  const frozenBundle = {
-    version: 1,
-    depth: MERKLE_DEPTH,
-    emptyRoot: fix2.fixture.emptyRoot,
-    fixtures: {
-      index2: { ...fix2.fixture, solidityCalldata: { pA, pB, pC, pubSignals } },
-      index0: fix0.fixture,
-      index4095: {
-        fixtureId: "claim-v1-index4095",
-        chainId: baseParams.chainId.toString(),
-        pool: baseParams.pool,
-        token: baseParams.token,
-        launchId: "8",
-        tier: 4,
-        N: 4096,
-        index: 4095,
-        depositor: dep4095,
-        recipient: baseParams.recipient,
-        relayerPacked: "0",
-        code: await encodeRecoveryCode(seed4095),
-        counter: cnt4095,
-        s: sec4095.toString(),
-        D_L: D_L_4096.toString(),
-        finalRoot: mp4095.root.toString(),
-        leaf: leaf4095.toString(),
-        nullifier: nul4095.toString(),
-        bind: bind4095.toString(),
-        publicSignals: prove4095.publicSignals,
-      },
-    },
+  const index4095Fixture = {
+    fixtureId: "claim-v1-index4095",
+    chainId: baseParams.chainId.toString(),
+    pool: baseParams.pool,
+    token: baseParams.token,
+    launchId: "8",
+    tier: 4,
+    N: 4096,
+    index: 4095,
+    depositor: dep4095,
+    recipient: baseParams.recipient,
+    relayerPacked: "0",
+    code: await encodeRecoveryCode(seed4095),
+    counter: cnt4095,
+    s: sec4095.toString(),
+    D_L: D_L_4096.toString(),
+    finalRoot: mp4095.root.toString(),
+    leaf: leaf4095.toString(),
+    nullifier: nul4095.toString(),
+    bind: bind4095.toString(),
+    publicSignals: prove4095.publicSignals,
   };
 
-  fs.mkdirSync(path.dirname(VECTORS_PATH), { recursive: true });
-  if (!fs.existsSync(VECTORS_PATH) || process.env.UPDATE_VECTORS === "1") {
+  if (process.env.REGENERATE_VECTORS === "1") {
+    // Deterministic OpenFour BSC Testnet fork (block 150650540) Launch 1 & Launch 2 real Groth16 bundles!
+    const FORK_POOL = "0x9677DDc8b2AB7f639794083c2Bb98592e395e9C6";
+    const FORK_TOK1 = "0x22716B2729b92ebfa5764EC623470A033701555a";
+    const FORK_TOK2 = "0x45456Dd5daB1C0eD95eaE6fFc29e0558dB9122a2";
+
+    const forkLaunch1 = await buildForkLaunchBundle(
+      {
+        fixtureId: "fork-block-150650540-launch1-oversubscribed",
+        pool: FORK_POOL,
+        token: FORK_TOK1,
+        launchId: 5001n,
+        tier: 1,
+        recipients: [
+          "0x000000000000000000000000000000000000b001",
+          "0x000000000000000000000000000000000000b002",
+          "0x000000000000000000000000000000000000b003",
+        ],
+        competingRecipientForTicket0: "0x000000000000000000000000000000000000b099",
+      },
+      wasmPath,
+      zkeyPath,
+      vk
+    );
+    const forkLaunch2 = await buildForkLaunchBundle(
+      {
+        fixtureId: "fork-block-150650540-launch2-graduated",
+        pool: FORK_POOL,
+        token: FORK_TOK2,
+        launchId: 5002n,
+        tier: 2,
+        recipients: [
+          "0x000000000000000000000000000000000000b101",
+          "0x000000000000000000000000000000000000b102",
+          "0x000000000000000000000000000000000000b103",
+        ],
+      },
+      wasmPath,
+      zkeyPath,
+      vk
+    );
+
+    const frozenBundle = {
+      version: 1,
+      depth: MERKLE_DEPTH,
+      zkeySha256: manifest.hashes.zkey,
+      vkSha256: manifest.hashes.verificationKey,
+      emptyRoot: fix2.fixture.emptyRoot,
+      fixtures: {
+        index2: {
+          ...fix2.fixture,
+          proof: prove2.proof,
+          solidityCalldata: await exportCalldata(prove2.proof, prove2.publicSignals),
+        },
+        index2CompetingB2: {
+          ...fix2CompetingB2.fixture,
+          proof: prove2B2.proof,
+          solidityCalldata: await exportCalldata(prove2B2.proof, prove2B2.publicSignals),
+        },
+        index0: {
+          ...fix0.fixture,
+          proof: prove0.proof,
+          solidityCalldata: await exportCalldata(prove0.proof, prove0.publicSignals),
+        },
+        index4095: {
+          ...index4095Fixture,
+          proof: prove4095.proof,
+          solidityCalldata: await exportCalldata(prove4095.proof, prove4095.publicSignals),
+        },
+      },
+      forkFixtures: {
+        forkBlock: 150650540,
+        launch1: forkLaunch1,
+        launch2: forkLaunch2,
+      },
+    };
+    fs.mkdirSync(path.dirname(VECTORS_PATH), { recursive: true });
     fs.writeFileSync(VECTORS_PATH, JSON.stringify(frozenBundle, null, 2) + "\n");
-    console.log("Wrote frozen vectors to vectors/claim-v1-vectors.json");
+    console.log("Regenerated locked vectors/claim-v1-vectors.json");
   } else {
-    // Strictly compare deterministic fields (excluding randomized Groth16 proof points) against locked vectors!
-    const existing = JSON.parse(fs.readFileSync(VECTORS_PATH, "utf8"));
-    assert.equal(existing.emptyRoot, frozenBundle.emptyRoot, "emptyRoot drift vs locked vectors");
-    assert.deepEqual(existing.fixtures.index2.publicSignals, frozenBundle.fixtures.index2.publicSignals, "index2 publicSignals drift");
-    assert.deepEqual(existing.fixtures.index0.publicSignals, frozenBundle.fixtures.index0.publicSignals, "index0 publicSignals drift");
-    assert.deepEqual(existing.fixtures.index4095.publicSignals, frozenBundle.fixtures.index4095.publicSignals, "index4095 publicSignals drift");
-    console.log("Verified deterministic outputs match locked vectors/claim-v1-vectors.json 100%");
+    // STRICT VERIFICATION MODE: never mutate vectors; verify EVERY deterministic field AND EVERY frozen Groth16 proof!
+    assert(fs.existsSync(VECTORS_PATH), `Missing locked vectors at ${VECTORS_PATH}`);
+    const locked = JSON.parse(fs.readFileSync(VECTORS_PATH, "utf8"));
+    assert.equal(locked.zkeySha256, manifest.hashes.zkey, "Locked vectors zkeySha256 != manifest");
+    assert.equal(locked.vkSha256, manifest.hashes.verificationKey, "Locked vectors vkSha256 != manifest");
+    assert.equal(locked.emptyRoot, fix2.fixture.emptyRoot, "emptyRoot drift");
+
+    assertDeterministicMatch(fix2.fixture, locked.fixtures.index2, "fixtures.index2");
+    assertDeterministicMatch(fix2CompetingB2.fixture, locked.fixtures.index2CompetingB2, "fixtures.index2CompetingB2");
+    assertDeterministicMatch(fix0.fixture, locked.fixtures.index0, "fixtures.index0");
+    assertDeterministicMatch(index4095Fixture, locked.fixtures.index4095, "fixtures.index4095");
+
+    // Verify ALL frozen Groth16 proofs inside vectors/claim-v1-vectors.json against locked VK!
+    for (const key of ["index2", "index2CompetingB2", "index0", "index4095"] as const) {
+      const entry = locked.fixtures[key];
+      assert.equal(
+        await snarkjs.groth16.verify(vk, entry.publicSignals, entry.proof),
+        true,
+        `Frozen Groth16 proof fixtures.${key} FAILED against locked VK!`
+      );
+    }
+    for (const launchKey of ["launch1", "launch2"] as const) {
+      const lf = locked.forkFixtures[launchKey];
+      for (let i = 0; i < lf.claims.length; i++) {
+        assert.equal(
+          await snarkjs.groth16.verify(vk, lf.claims[i].publicSignals, lf.claims[i].proof),
+          true,
+          `Frozen fork proof ${launchKey}.claims[${i}] FAILED against locked VK!`
+        );
+      }
+      if (lf.competingClaim0) {
+        assert.equal(
+          await snarkjs.groth16.verify(vk, lf.competingClaim0.publicSignals, lf.competingClaim0.proof),
+          true,
+          `Frozen fork proof ${launchKey}.competingClaim0 FAILED against locked VK!`
+        );
+      }
+    }
+    console.log("Verified 100% of deterministic vectors & ALL 11 frozen Groth16 proofs against locked VK!");
   }
 
   console.log(
-    `ALL CIRCUIT TESTS PASSED: 3 valid proofs (index 0/2/4095), 7/7 public signal mutations rejected, ${invalidCases.length}/${invalidCases.length} invalid witnesses rejected, manifest locked!`
+    `ALL CIRCUIT TESTS PASSED: 4 fresh proofs + 11 frozen proofs verified, 7/7 signal mutations rejected, ${invalidCases.length}/${invalidCases.length} invalid witnesses rejected, manifest & GPL-3.0 SPDX locked!`
   );
   process.exit(0);
 }

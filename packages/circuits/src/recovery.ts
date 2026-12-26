@@ -3,7 +3,7 @@
  * and HKDF-SHA256 rejection-sampled secret derivation into (0, BN254_FR).
  * Works identically in Node.js and modern browsers via Web Crypto / subtle SHA-256.
  */
-import { BN254_FR } from "./constants.js";
+import { assertCanonicalField, BN254_FR } from "./constants.js";
 
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const RECOVERY_PREFIX = "0x4-v1-";
@@ -174,6 +174,7 @@ export async function deriveClaimSecret(
   maxAttempts = 1024
 ): Promise<{ secret: bigint; counter: number }> {
   if (seed.length !== 32) throw new Error("Seed must be 32 bytes");
+  assertCanonicalField(domainLaunch, "domainLaunch");
   const dlBytes = bigIntToBe32(domainLaunch);
   for (let counter = 0; counter < maxAttempts; counter++) {
     const info = concatBytes(dlBytes, u32ToBe4(counter));

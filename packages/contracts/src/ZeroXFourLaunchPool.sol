@@ -9,7 +9,7 @@ import {IOpenFourRegistry} from "./openfour/interfaces/IOpenFourRegistry.sol";
 import {IOpenFourToken} from "./openfour/interfaces/IOpenFourToken.sol";
 import {IOpenFourVault} from "./openfour/interfaces/IOpenFourVault.sol";
 import {IWrappedNative} from "./openfour/interfaces/IWrappedNative.sol";
-import {OpenFourTypes} from "./openfour/libraries/OpenFourTypes.sol";
+import {OpenFourTypes, ModuleEncodeSchema} from "./openfour/libraries/OpenFourTypes.sol";
 import {IZeroXFourCustomData} from "./interfaces/IZeroXFourCustomData.sol";
 import {IZeroXFourLaunchPool} from "./interfaces/IZeroXFourLaunchPool.sol";
 import {IClaimVerifier} from "./interfaces/IClaimVerifier.sol";
@@ -19,6 +19,11 @@ import {ZeroXFourDomainHash} from "./libraries/ZeroXFourDomainHash.sol";
 interface IZeroXFourPresetValidatorView {
     function trustedPool() external view returns (address);
     function wrappedNative() external view returns (address);
+}
+
+interface IZeroXFourTradeView {
+    function boundToken() external view returns (address);
+    function fourCore() external view returns (address);
 }
 
 /// @title ZeroXFourLaunchPool
@@ -57,6 +62,7 @@ contract ZeroXFourLaunchPool is ReentrancyGuard, IZeroXFourLaunchPool {
         address tradeModule;
         address migrateModule;
         address customData;
+        bytes32 presetSnapshotHash;
         uint256 launchId;
         uint256 domainLaunch;
         uint256 initialSaleAmount;
@@ -306,17 +312,45 @@ contract ZeroXFourLaunchPool is ReentrancyGuard, IZeroXFourLaunchPool {
         }
 
         _requireTokenMatchesImpl(token, tokRec, "token impl mismatch");
-        _requireModuleMatchesRegistry(tokenModule, preset.tokenModuleId, "tokenModule mismatch");
-        _requireModuleMatchesRegistry(vault, preset.vaultModuleId, "vaultModule mismatch");
-        _requireModuleMatchesRegistry(curveModule, preset.curveModuleId, "curveModule mismatch");
-        _requireModuleMatchesRegistry(tradeModule, preset.tradeModuleId, "tradeModule mismatch");
-        _requireModuleMatchesRegistry(migrateModule, preset.migrateModuleId, "migrateModule mismatch");
-        _requireModuleMatchesRegistry(customData, preset.customDataId, "customDataModule mismatch");
+        _requireModuleMatchesRegistry(
+            tokenModule, preset.tokenModuleId, IOpenFourRegistry.ModuleKind.Token, "token", false, "tokenModule mismatch"
+        );
+        _requireModuleMatchesRegistry(
+            vault, preset.vaultModuleId, IOpenFourRegistry.ModuleKind.Vault, "vault", false, "vaultModule mismatch"
+        );
+        _requireModuleMatchesRegistry(
+            curveModule, preset.curveModuleId, IOpenFourRegistry.ModuleKind.Curve, "curve", false, "curveModule mismatch"
+        );
+        _requireModuleMatchesRegistry(
+            tradeModule, preset.tradeModuleId, IOpenFourRegistry.ModuleKind.Trade, "trade", true, "tradeModule mismatch"
+        );
+        _requireModuleMatchesRegistry(
+            migrateModule,
+            preset.migrateModuleId,
+            IOpenFourRegistry.ModuleKind.Migrate,
+            "migrate",
+            false,
+            "migrateModule mismatch"
+        );
+        _requireModuleMatchesRegistry(
+            customData,
+            preset.customDataId,
+            IOpenFourRegistry.ModuleKind.CustomData,
+            "customData",
+            true,
+            "customDataModule mismatch"
+        );
 
         (bytes8 tradeTag,,) = IOpenFourToken(tradeModule).descriptor();
         (bytes8 customTag,,) = IOpenFourToken(customData).descriptor();
         if (tradeTag != TRADE_TAG_ID || customTag != CUSTOM_DATA_TAG_ID) {
             revert UntrustedToken("untrusted module tag");
+        }
+        if (
+            IZeroXFourTradeView(tradeModule).boundToken() != token
+                || IZeroXFourTradeView(tradeModule).fourCore() != address(core)
+        ) {
+            revert UntrustedToken("trade binding mismatch");
         }
 
         IOpenFourVault v = IOpenFourVault(vault);
@@ -338,6 +372,7 @@ contract ZeroXFourLaunchPool is ReentrancyGuard, IZeroXFourLaunchPool {
         if (launchId >= BN254_FR) revert UntrustedToken("launchId >= Fr");
 
         uint256 dL = ZeroXFourDomainHash.domainLaunch(poseidon2, block.chainid, address(this), token, launchId);
+        bytes32 snapHash = _computePresetSnapshotHash(preset);
 
         st.status = Status.Active;
         st.validator = preset.validator;
@@ -347,6 +382,7 @@ contract ZeroXFourLaunchPool is ReentrancyGuard, IZeroXFourLaunchPool {
         st.tradeModule = tradeModule;
         st.migrateModule = migrateModule;
         st.customData = customData;
+        st.presetSnapshotHash = snapHash;
         st.launchId = launchId;
         st.domainLaunch = dL;
         st.initialSaleAmount = saleAmount;
@@ -379,10 +415,17 @@ contract ZeroXFourLaunchPool is ReentrancyGuard, IZeroXFourLaunchPool {
         }
     }
 
-    function _requireModuleMatchesRegistry(address instance, bytes32 moduleKey, string memory errMsg) internal view {
+    function _requireModuleMatchesRegistry(
+        address instance,
+        bytes32 moduleKey,
+        IOpenFourRegistry.ModuleKind expectedKind,
+        string memory expectedSchemaKind,
+        bool requireSchemaKind,
+        string memory errMsg
+    ) internal view {
         IOpenFourRegistry.ModuleRecord memory rec = registry.getModule(moduleKey);
         address impl = registry.getModuleImplementation(moduleKey);
-        if (!rec.active || impl == address(0)) revert UntrustedToken(errMsg);
+        if (!rec.active || impl == address(0) || rec.kind != expectedKind) revert UntrustedToken(errMsg);
         (bytes8 instTag,, string memory instVer) = IOpenFourToken(instance).descriptor();
         (bytes8 implTag,,) = IOpenFourToken(impl).descriptor();
         if (
@@ -391,6 +434,52 @@ contract ZeroXFourLaunchPool is ReentrancyGuard, IZeroXFourLaunchPool {
         ) {
             revert UntrustedToken(errMsg);
         }
+
+        (bool okSchema, bytes memory schemaData) = instance.staticcall(abi.encodeWithSignature("moduleEncodeSchema()"));
+        if (okSchema && schemaData.length > 0) {
+            ModuleEncodeSchema memory schema = abi.decode(schemaData, (ModuleEncodeSchema));
+            if (bytes(schema.kind).length > 0) {
+                if (keccak256(bytes(schema.kind)) != keccak256(bytes(expectedSchemaKind))) {
+                    revert UntrustedToken(errMsg);
+                }
+            } else if (requireSchemaKind) {
+                revert UntrustedToken(errMsg);
+            }
+        } else if (requireSchemaKind) {
+            revert UntrustedToken(errMsg);
+        }
+    }
+
+    function _moduleSnapshotWord(bytes32 moduleKey, IOpenFourRegistry.ModuleKind expectedKind)
+        internal
+        view
+        returns (bytes32)
+    {
+        IOpenFourRegistry.ModuleRecord memory rec = registry.getModule(moduleKey);
+        address impl = registry.getModuleImplementation(moduleKey);
+        if (!rec.active || impl == address(0) || rec.kind != expectedKind) {
+            revert UntrustedToken("registry module drifted");
+        }
+        return keccak256(abi.encode(moduleKey, uint8(rec.kind), impl, keccak256(bytes(rec.metadata.version))));
+    }
+
+    function _computePresetSnapshotHash(OpenFourTypes.Preset memory preset) internal view returns (bytes32) {
+        IOpenFourRegistry.TokenImplRecord memory tokRec = registry.getTokenImpl(preset.tokenImplId);
+        if (tokRec.implementation == address(0)) revert UntrustedToken("missing tokenImpl");
+        return keccak256(
+            abi.encode(
+                preset.validator,
+                preset.tokenImplId,
+                tokRec.implementation,
+                keccak256(bytes(tokRec.version)),
+                _moduleSnapshotWord(preset.tokenModuleId, IOpenFourRegistry.ModuleKind.Token),
+                _moduleSnapshotWord(preset.vaultModuleId, IOpenFourRegistry.ModuleKind.Vault),
+                _moduleSnapshotWord(preset.curveModuleId, IOpenFourRegistry.ModuleKind.Curve),
+                _moduleSnapshotWord(preset.tradeModuleId, IOpenFourRegistry.ModuleKind.Trade),
+                _moduleSnapshotWord(preset.migrateModuleId, IOpenFourRegistry.ModuleKind.Migrate),
+                _moduleSnapshotWord(preset.customDataId, IOpenFourRegistry.ModuleKind.CustomData)
+            )
+        );
     }
 
     function _requireLiveTradingPreconditions(address token, LaunchState storage st) internal view {
@@ -430,6 +519,9 @@ contract ZeroXFourLaunchPool is ReentrancyGuard, IZeroXFourLaunchPool {
         OpenFourTypes.Preset memory preset = registry.getPreset(trustedPresetId);
         if (!preset.active) revert UntrustedToken("preset inactive");
         if (preset.validator != st.validator) revert UntrustedToken("validator drifted");
+        if (_computePresetSnapshotHash(preset) != st.presetSnapshotHash) {
+            revert UntrustedToken("registry preset drifted");
+        }
 
         IOpenFourVault v = IOpenFourVault(st.vault);
         if (v.phase() != OpenFourTypes.Phase.Trading) revert UntrustedToken("vault not Trading");

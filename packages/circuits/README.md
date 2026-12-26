@@ -14,12 +14,20 @@ Zero-knowledge Groth16 circuits, domain-separated BN254 Poseidon hashing, Depth-
   6. `relayerPacked` — `(uint160(relayer) << 16) | uint16(relayerFeeBps)`, constrained to `0` in v1 sponsored zero-fee mode
   7. `bind` — `H(2003, D_L, nullifier, tier, recipient, relayerPacked)`
 
-## Build & Verify
+## Deterministic Build & Verification
+
+`build` is strictly separated from `setup` and NEVER regenerates random proving keys or mutates locked artifacts:
 
 ```bash
-pnpm --filter @0xfour/circuits build
+pnpm --filter @0xfour/circuits build      # compiles circom (--O2 --inspect), fetches hash-pinned zkey, verifies all artifact digests
 pnpm --filter @0xfour/circuits typecheck
-pnpm --filter @0xfour/circuits test
+pnpm --filter @0xfour/circuits test       # verifies locked vectors, frozen proofs, fresh proofs, 7/7 mutations, 12/12 invalid witnesses
 ```
 
-> **Setup Notice**: The build script uses a deterministic dev/testnet-only Groth16 setup (`setupSource: "deterministic-dev-testnet-only-NOT-FOR-MAINNET"`). Mainnet deployments MUST use an auditable multi-party trusted setup ceremony.
+To resolve only the hash-pinned `claim_final.zkey` (from `~/.cache/0xfour/`, `ZEROXFOUR_ZKEY_PATH`, `ZEROXFOUR_ZKEY_URL`, or the release URL in `artifacts/claim-manifest.json`):
+
+```bash
+pnpm --filter @0xfour/circuits fetch:zkey
+```
+
+> **Setup & License Notice**: The pinned proving key uses a single-contributor dev/testnet setup (`deterministic-dev-testnet-only-NOT-FOR-MAINNET`, recorded in `artifacts/claim-manifest.json`). Mainnet deployments MUST use an auditable multi-party trusted setup ceremony. The generated Solidity verifier `packages/contracts/src/verifiers/ClaimVerifier.sol` retains `snarkjs`'s original `GPL-3.0` SPDX license.

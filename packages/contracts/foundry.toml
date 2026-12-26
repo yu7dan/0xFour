@@ -11,6 +11,7 @@ ffi = false
 gas_limit = "18446744073709551615"
 fs_permissions = [
   { access = "read-write", path = "../../evidence/gate05-fork" },
+  { access = "read-write", path = "../../evidence/gate1" },
   { access = "read", path = "../circuits/vectors" }
 ]
 remappings = [

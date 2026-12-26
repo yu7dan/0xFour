@@ -12,6 +12,9 @@ contract ZeroXFourPresetValidator is IOpenFourPresetValidator {
     uint16 public constant MIN_PARTICIPANTS = 3;
     uint16 public constant MAX_TREE_PARTICIPANTS = 4096;
     uint16 public constant MAX_ALLOWED_FEE_BPS = 2000;
+    uint64 public constant MAX_START_DELAY = 7 days;
+    uint64 public constant MAX_WINDOW_SECONDS = 7 days;
+    uint64 public constant MAX_GRACE_SECONDS = 7 days;
 
     error ZeroAddress();
     error UnsupportedQuoteAsset(address quoteAsset);
@@ -60,7 +63,10 @@ contract ZeroXFourPresetValidator is IOpenFourPresetValidator {
         if (cfg.capWei < cfg.denomination || cfg.capWei > maxTotal) {
             revert InvalidCap(cfg.capWei, cfg.denomination, maxTotal);
         }
-        if (cfg.windowSeconds == 0 || cfg.graceSeconds == 0) {
+        if (
+            cfg.startDelay > MAX_START_DELAY || cfg.windowSeconds == 0 || cfg.windowSeconds > MAX_WINDOW_SECONDS
+                || cfg.graceSeconds == 0 || cfg.graceSeconds > MAX_GRACE_SECONDS
+        ) {
             revert InvalidSchedule(cfg.windowSeconds, cfg.graceSeconds);
         }
         if (cfg.maxPriceWeiPerToken == 0 || cfg.maxFeeBps > MAX_ALLOWED_FEE_BPS) {

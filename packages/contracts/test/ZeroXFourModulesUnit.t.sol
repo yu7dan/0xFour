@@ -117,6 +117,42 @@ contract ZeroXFourModulesUnitTest is Test {
             )
         );
         validator.validate(9004001, p);
+
+        // Schedule upper bounds (> 7 days) revert in both Validator and CustomData!
+        bad = _validConfig();
+        bad.startDelay = 7 days + 1;
+        p.customDataParams = abi.encode(bad);
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourPresetValidator.InvalidSchedule.selector, uint64(300), uint64(3600)));
+        validator.validate(9004001, p);
+
+        bad = _validConfig();
+        bad.windowSeconds = 7 days + 1;
+        p.customDataParams = abi.encode(bad);
+        vm.expectRevert(
+            abi.encodeWithSelector(ZeroXFourPresetValidator.InvalidSchedule.selector, uint64(7 days + 1), uint64(3600))
+        );
+        validator.validate(9004001, p);
+
+        bad = _validConfig();
+        bad.graceSeconds = 7 days + 1;
+        p.customDataParams = abi.encode(bad);
+        vm.expectRevert(
+            abi.encodeWithSelector(ZeroXFourPresetValidator.InvalidSchedule.selector, uint64(300), uint64(7 days + 1))
+        );
+        validator.validate(9004001, p);
+
+        // maxFeeBps > 2000 & maxPriceWeiPerToken == 0 revert.
+        bad = _validConfig();
+        bad.maxFeeBps = 2001;
+        p.customDataParams = abi.encode(bad);
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourPresetValidator.InvalidPriceOrFee.selector, uint256(1e15), uint16(2001)));
+        validator.validate(9004001, p);
+
+        bad = _validConfig();
+        bad.maxPriceWeiPerToken = 0;
+        p.customDataParams = abi.encode(bad);
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourPresetValidator.InvalidPriceOrFee.selector, uint256(0), uint16(500)));
+        validator.validate(9004001, p);
     }
 
     function test_CustomDataInitOnceAndOnlyCoreHooks() public {

@@ -33,7 +33,7 @@ export const DENOMINATIONS_WEI = [
 
 export function assertCanonicalField(value: bigint, label: string): bigint {
   if (value < 0n || value >= BN254_FR) {
-    throw new RangeError(`${label} out of BN254 Fr range: ${value}`);
+    throw new RangeError(`${label} must be a canonical BN254 scalar field element`);
   }
   return value;
 }

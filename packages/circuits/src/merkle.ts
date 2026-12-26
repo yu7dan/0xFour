@@ -2,7 +2,7 @@
  * Depth-12 Poseidon Merkle tree matching on-chain incremental insertion and `claim.circom`.
  * Empty leaf = 0; level i parent = H(1003, i, left, right).
  */
-import { MAX_PARTICIPANTS, MERKLE_DEPTH } from "./constants.js";
+import { assertCanonicalField, MAX_PARTICIPANTS, MERKLE_DEPTH } from "./constants.js";
 import type { DomainHasher } from "./poseidon.js";
 
 export interface MerkleProof {
@@ -45,6 +45,7 @@ export class TicketMerkleTree {
   }
 
   insert(leaf: bigint): { index: number; root: bigint } {
+    assertCanonicalField(leaf, "leaf");
     if (leaf === 0n) throw new Error("Cannot insert zero leaf");
     const index = this.leavesList.length;
     if (index >= MAX_PARTICIPANTS) throw new Error("Merkle tree capacity (4096) exceeded");

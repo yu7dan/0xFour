@@ -92,9 +92,19 @@ contract MockToken is ERC20 {
     address public tradeModule;
     address public migrateModule;
     address public customData;
+    mapping(address => bool) public failTransferTo;
 
     constructor(string memory name_, string memory symbol_, uint256 reqId_) ERC20(name_, symbol_) {
         requestId = reqId_;
+    }
+
+    function setFailTransferTo(address to, bool fail_) external {
+        failTransferTo[to] = fail_;
+    }
+
+    function transfer(address to, uint256 value) public override returns (bool) {
+        if (failTransferTo[to]) revert("MockToken transfer failed");
+        return super.transfer(to, value);
     }
 
     function wire(
@@ -340,6 +350,15 @@ contract MockAlwaysPassVerifier is IClaimVerifier {
         returns (bool)
     {
         return true;
+    }
+}
+
+/// @dev Fast deterministic 2-to-1 field hash used ONLY inside `test_PRO07` (20,000+ stateful actions across 1,000 seeds)
+///      so conservation fuzzing executes the full 12-level Merkle tree + accounting in seconds; real `Poseidon2Bytecode`
+///      and real `ClaimVerifier` are verified in `ZK-01..03`, `PRO-08`, and all Fork tests.
+contract MockFastPoseidon2 is IPoseidon2 {
+    function poseidon(uint256[2] calldata input) external pure override returns (uint256) {
+        return uint256(keccak256(abi.encode(input[0], input[1]))) % ZeroXFourDomainHash.BN254_FR;
     }
 }
 
@@ -743,22 +762,93 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
         vm.expectRevert(ZeroXFourLaunchPool.InvalidProof.selector);
         vPool.zkClaim(vecToken, pA, pB, pC, swappedRec);
 
-        // Positive: ANY relayer (front-runner or backup relayer) submits exact proof -> delivers q ONLY to bound B (address(200))!
+        // ZK-03: Transfer failure rollback & retry!
+        // When token transfer to B1 reverts, spent[D_L][nullifier] MUST remain false and liability unchanged!
         address relayer1 = address(0x9E1A01);
         address freshB = address(uint160(pub[4]));
         assertEq(freshB.balance, 0);
         assertEq(vTok.balanceOf(freshB), 0);
 
+        vTok.setFailTransferTo(freshB, true);
+        vm.prank(relayer1);
+        vm.expectRevert(bytes("MockToken transfer failed"));
+        vPool.zkClaim(vecToken, pA, pB, pC, pub);
+        assertFalse(vPool.spent(fin.domainLaunch, pub[2]), "ZK-03: failed transfer consumed nullifier!");
+        assertEq(vPool.getLaunch(vecToken).unclaimedTokens, fin.unclaimedTokens);
+        assertEq(vPool.totalTokenLiability(vecToken), fin.tokensAcquired);
+        vTok.setFailTransferTo(freshB, false);
+
+        // ZK-03: Same-ticket competing-B race with TWO distinct valid real Groth16 proofs (B1 vs B2)!
+        uint256[2] memory pAB2 = [
+            vm.parseJsonUint(json, ".fixtures.index2CompetingB2.solidityCalldata.pA[0]"),
+            vm.parseJsonUint(json, ".fixtures.index2CompetingB2.solidityCalldata.pA[1]")
+        ];
+        uint256[2][2] memory pBB2 = [
+            [
+                vm.parseJsonUint(json, ".fixtures.index2CompetingB2.solidityCalldata.pB[0][0]"),
+                vm.parseJsonUint(json, ".fixtures.index2CompetingB2.solidityCalldata.pB[0][1]")
+            ],
+            [
+                vm.parseJsonUint(json, ".fixtures.index2CompetingB2.solidityCalldata.pB[1][0]"),
+                vm.parseJsonUint(json, ".fixtures.index2CompetingB2.solidityCalldata.pB[1][1]")
+            ]
+        ];
+        uint256[2] memory pCB2 = [
+            vm.parseJsonUint(json, ".fixtures.index2CompetingB2.solidityCalldata.pC[0]"),
+            vm.parseJsonUint(json, ".fixtures.index2CompetingB2.solidityCalldata.pC[1]")
+        ];
+        uint256[7] memory pubB2;
+        for (uint256 i = 0; i < 7; i++) {
+            pubB2[i] = vm.parseJsonUint(
+                json, string.concat(".fixtures.index2CompetingB2.solidityCalldata.pubSignals[", vm.toString(i), "]")
+            );
+        }
+        address freshB2 = address(uint160(pubB2[4]));
+        assertTrue(freshB2 != freshB && pubB2[2] == pub[2], "competing B2 must share nullifier");
+
+        // Reverse race in snapshot: B2 wins -> B1 reverts AlreadySpent and receives 0!
+        uint256 snapRace = vm.snapshotState();
+        vm.prank(relayer1);
+        vPool.zkClaim(vecToken, pAB2, pBB2, pCB2, pubB2);
+        assertEq(vTok.balanceOf(freshB2), fin.tokenPerTicket);
+        assertEq(vTok.balanceOf(freshB), 0);
+        vm.expectRevert(ZeroXFourLaunchPool.AlreadySpent.selector);
+        vPool.zkClaim(vecToken, pA, pB, pC, pub);
+        vm.revertToState(snapRace);
+
+        // Positive: ANY relayer submits B1 proof -> delivers q ONLY to bound B1; competing B2 & replay revert AlreadySpent!
         vm.prank(relayer1);
         vPool.zkClaim(vecToken, pA, pB, pC, pub);
         assertEq(vTok.balanceOf(freshB), fin.tokenPerTicket, "ZK-03: B did not receive exact q");
         assertEq(vTok.balanceOf(relayer1), 0, "ZK-03: relayer stole tokens");
 
-        // Replay by second relayer MUST revert AlreadySpent!
         address relayer2 = address(0x9E1A02);
         vm.prank(relayer2);
         vm.expectRevert(ZeroXFourLaunchPool.AlreadySpent.selector);
+        vPool.zkClaim(vecToken, pAB2, pBB2, pCB2, pubB2);
+        assertEq(vTok.balanceOf(freshB2), 0, "ZK-03: losing competing B2 received tokens");
+
+        vm.prank(relayer2);
+        vm.expectRevert(ZeroXFourLaunchPool.AlreadySpent.selector);
         vPool.zkClaim(vecToken, pA, pB, pC, pub);
+
+        // ZK-02: Cross-domain rejection on a second settled launch on the same pool (different token & launchId)!
+        (MockToken tokOther,, ZeroXFourCustomDataModule cdOther) =
+            _deployLaunchForPool(vPool, vecLaunchId + 1, 0.05 ether, 0.10 ether, 16, 0, 100, 200, 1e16, 500);
+        for (uint256 i = 0; i < 3; i++) {
+            address dep = address(uint160(300 + i));
+            vm.deal(dep, 1 ether);
+            vm.prank(dep);
+            vPool.join{value: 0.05 ether}(address(tokOther), i + 77);
+        }
+        vm.warp(cdOther.endTime());
+        vPool.finalize(address(tokOther));
+        vm.expectRevert(ZeroXFourLaunchPool.RootMismatch.selector);
+        vPool.zkClaim(address(tokOther), pA, pB, pC, pub);
+        uint256[7] memory patchedRootOther = _clone7(pub);
+        patchedRootOther[0] = vPool.getLaunch(address(tokOther)).finalRoot;
+        vm.expectRevert(ZeroXFourLaunchPool.DomainMismatch.selector);
+        vPool.zkClaim(address(tokOther), pA, pB, pC, patchedRootOther);
 
         // Additional signal guard checks: non-canonical >= Fr, domain mismatch, tier mismatch, zero recipient, bad bind, receive() rejection, double collectDust.
         uint256[7] memory nonCanon = _clone7(pub);
@@ -802,6 +892,136 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
             vm.expectRevert(ZeroXFourLaunchPool.NoDust.selector);
             vPool.collectDust(vecToken);
         }
+    }
+
+    /// @notice Blocker 6 & PRO-01/PRO-02/PRO-05: Registry ModuleKind mismatch, Trade boundToken/fourCore mismatch,
+    ///         post-bind Registry slot drift blocking join/finalize while keeping exits independent, and Vault phase states.
+    function test_PRO01_PRO02_PRO05_BindingGuardsRegistryDriftAndMigrationPhases() public {
+        // 1) Wrong ModuleKind in Registry rejected at bind!
+        uint256 snap = vm.snapshotState();
+        registry.setModule(ID_TRADE, address(tradeImpl), IOpenFourRegistry.ModuleKind.Curve, "1.0.0", true);
+        (MockToken badKindTok,,) = _deployLaunch(901, 0.05 ether, 0.10 ether, 8, 0, 100, 200, 1e16, 500);
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourLaunchPool.UntrustedToken.selector, "tradeModule mismatch"));
+        pool.bind(address(badKindTok));
+        vm.revertToState(snap);
+
+        // 2) Trade boundToken != token rejected at bind!
+        (MockToken wrongTradeTok, MockVault wv, ZeroXFourCustomDataModule wcd) =
+            _deployLaunch(902, 0.05 ether, 0.10 ether, 8, 0, 100, 200, 1e16, 500);
+        address mismatchedTrade = address(
+            new ERC1967Proxy(
+                address(tradeImpl),
+                abi.encodeCall(ZeroXFourTradeModule.init, (address(0xDEAD), address(core), "", "1.0.0"))
+            )
+        );
+        wrongTradeTok.wire(address(wv), address(tokModImpl), address(curveImpl), mismatchedTrade, address(migImpl), address(wcd), 1);
+        core.registerToken(
+            MockCore.RT({
+                presetId: PRESET_ID,
+                token: address(wrongTradeTok),
+                maxSupply: 10_000_000 ether,
+                saleAmount: 8_000_000 ether,
+                quoteAsset: address(wbnb),
+                vault: address(wv),
+                curveModule: address(curveImpl),
+                tradeModule: mismatchedTrade,
+                migrateModule: address(migImpl),
+                tokenModule: address(tokModImpl),
+                customData: address(wcd),
+                exists: true,
+                paused: false,
+                antiSniper: false
+            })
+        );
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourLaunchPool.UntrustedToken.selector, "trade binding mismatch"));
+        pool.bind(address(wrongTradeTok));
+
+        // 3) Trade fourCore != address(core) rejected at bind!
+        address wrongCoreTrade = address(
+            new ERC1967Proxy(
+                address(tradeImpl),
+                abi.encodeCall(ZeroXFourTradeModule.init, (address(wrongTradeTok), address(0xC0DE), "", "1.0.0"))
+            )
+        );
+        wrongTradeTok.wire(address(wv), address(tokModImpl), address(curveImpl), wrongCoreTrade, address(migImpl), address(wcd), 1);
+        core.registerToken(
+            MockCore.RT({
+                presetId: PRESET_ID,
+                token: address(wrongTradeTok),
+                maxSupply: 10_000_000 ether,
+                saleAmount: 8_000_000 ether,
+                quoteAsset: address(wbnb),
+                vault: address(wv),
+                curveModule: address(curveImpl),
+                tradeModule: wrongCoreTrade,
+                migrateModule: address(migImpl),
+                tokenModule: address(tokModImpl),
+                customData: address(wcd),
+                exists: true,
+                paused: false,
+                antiSniper: false
+            })
+        );
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourLaunchPool.UntrustedToken.selector, "trade binding mismatch"));
+        pool.bind(address(wrongTradeTok));
+
+        // 4) PRO-05 Vault non-Trading phases (SoldOut / MigratePending / Migrated / Terminal) rejected at bind & join!
+        (MockToken phaseTok, MockVault pv,) = _deployLaunch(903, 0.05 ether, 0.10 ether, 8, 0, 100, 200, 1e16, 500);
+        OpenFourTypes.Phase[4] memory blockedPhases = [
+            OpenFourTypes.Phase.SoldOut,
+            OpenFourTypes.Phase.MigratePending,
+            OpenFourTypes.Phase.Migrated,
+            OpenFourTypes.Phase.Terminal
+        ];
+        for (uint256 i = 0; i < blockedPhases.length; i++) {
+            pv.setState(blockedPhases[i], 0, 8_000_000 ether);
+            vm.expectRevert(abi.encodeWithSelector(ZeroXFourLaunchPool.UntrustedToken.selector, "vault not Trading"));
+            pool.bind(address(phaseTok));
+        }
+        pv.setState(OpenFourTypes.Phase.Trading, 0, 8_000_000 ether);
+
+        // 5) Post-bind Registry slot drift (module impl upgraded or deactivated) blocks join & finalize (at N>=3),
+        //    while cancelExpired + refundFor STILL SUCCEED!
+        (MockToken driftTok,, ZeroXFourCustomDataModule dcd) =
+            _deployLaunch(904, 0.05 ether, 0.15 ether, 8, 0, 100, 200, 1e16, 500);
+        address u1 = address(0x7101);
+        address u2 = address(0x7102);
+        address u3 = address(0x7103);
+        address u4 = address(0x7104);
+        vm.deal(u1, 1 ether);
+        vm.deal(u2, 1 ether);
+        vm.deal(u3, 1 ether);
+        vm.deal(u4, 1 ether);
+        vm.prank(u1);
+        pool.join{value: 0.05 ether}(address(driftTok), 11);
+        vm.prank(u2);
+        pool.join{value: 0.05 ether}(address(driftTok), 12);
+        vm.prank(u3);
+        pool.join{value: 0.05 ether}(address(driftTok), 13);
+
+        // Upgrade curve impl in Registry after bind -> snapshot drift!
+        MockDescriptorImpl altCurve = new MockDescriptorImpl("module.curve.bonding");
+        registry.setModule(ID_CURVE, address(altCurve), IOpenFourRegistry.ModuleKind.Curve, "1.0.1", true);
+
+        vm.prank(u4);
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourLaunchPool.UntrustedToken.selector, "registry preset drifted"));
+        pool.join{value: 0.05 ether}(address(driftTok), 14);
+
+        vm.warp(dcd.endTime());
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourLaunchPool.UntrustedToken.selector, "registry preset drifted"));
+        pool.finalize(address(driftTok));
+
+        // Independent exit works despite Registry drift!
+        vm.warp(dcd.deadline());
+        pool.cancelExpired(address(driftTok));
+        uint256 u1Before = u1.balance;
+        pool.refundFor(address(driftTok), u1);
+        assertEq(u1.balance - u1Before, 0.05 ether);
+        pool.refundFor(address(driftTok), u2);
+        pool.refundFor(address(driftTok), u3);
+
+        // Restore curve module.
+        registry.setModule(ID_CURVE, address(curveImpl), IOpenFourRegistry.ModuleKind.Curve, "1.0.0", true);
     }
 
     /// @notice PRO-03 & PRO-06: Exact timestamp boundaries (-1/0/+1), d±1, duplicate A, N=0/1/2 cancel, deadline cancel.
@@ -1032,13 +1252,28 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
         assertLt(gasUsed, 15_000_000, "PRO-08: finalize gas >= 50% block limit");
     }
 
-    /// @notice PRO-07: 1,000 deterministic fixed-seed stateful sequences (>= 20 actions each) across parallel launches,
-    ///         forced native balance injection, varied fees, fee-cap/slippage reverts, refunds, claims, and dust collection,
-    ///         checking exact 0-wei conservation & liability coverage at every single step.
+    struct FuzzStats {
+        uint256 totalActions;
+        uint256 feeCapReverts;
+        uint256 minOutReverts;
+        uint256 dupRefundReverts;
+        uint256 dupClaimReverts;
+        uint256 dupDustReverts;
+        uint256 nonZeroDustToken;
+        uint256 nonZeroDustBnb;
+        uint256 cancelledCount;
+        uint256 forcedEthInjections;
+    }
+
+    /// @notice PRO-07: 1,000 deterministic fixed-seed stateful sequences (>= 20 REAL non-empty actions each!)
+    ///         across parallel launches, forced native balance injection, varied fees, fee-cap & minOut reverts,
+    ///         duplicate refund/claim/dust reverts, explicit error-selector checks (zero silent catch!), and
+    ///         independent shadow liability reconciliation checking exact 0-wei conservation at every step.
     function test_PRO07_1000SeedStatefulConservationInvariants() public {
         MockAlwaysPassVerifier passVerifier = new MockAlwaysPassVerifier();
+        MockFastPoseidon2 fastHash = new MockFastPoseidon2();
         ZeroXFourLaunchPool invPool = new ZeroXFourLaunchPool(
-            address(registry), address(core), PRESET_ID, treasury, address(poseidon2), address(passVerifier)
+            address(registry), address(core), PRESET_ID, treasury, address(fastHash), address(passVerifier)
         );
         ZeroXFourPresetValidator invVal = new ZeroXFourPresetValidator(address(invPool), address(wbnb));
         registry.setPreset(
@@ -1061,28 +1296,54 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
             })
         );
 
-        uint256 nonZeroDustCount = 0;
+        FuzzStats memory totals;
         uint256 snap = vm.snapshotState();
 
         for (uint256 seed = 1; seed <= 1000; seed++) {
             vm.revertToState(snap);
-            nonZeroDustCount += this.runInvariantSeed(invPool, seed);
+            FuzzStats memory s = this.runInvariantSeed(invPool, seed);
+            assertGe(s.totalActions, 20, "PRO-07: seed executed < 20 real actions");
+            totals.totalActions += s.totalActions;
+            totals.feeCapReverts += s.feeCapReverts;
+            totals.minOutReverts += s.minOutReverts;
+            totals.dupRefundReverts += s.dupRefundReverts;
+            totals.dupClaimReverts += s.dupClaimReverts;
+            totals.dupDustReverts += s.dupDustReverts;
+            totals.nonZeroDustToken += s.nonZeroDustToken;
+            totals.nonZeroDustBnb += s.nonZeroDustBnb;
+            totals.cancelledCount += s.cancelledCount;
+            totals.forcedEthInjections += s.forcedEthInjections;
         }
 
-        assertGt(nonZeroDustCount, 0, "PRO-07: expected >= 1 non-zero rounding dust observation");
-        console2.log("PRO-07 1000-seed invariant fuzzing PASSED! Non-zero dust observations:", nonZeroDustCount);
+        assertGe(totals.totalActions, 20_000, "PRO-07: total real actions < 20,000");
+        assertGt(totals.feeCapReverts, 0, "PRO-07: zero FeeCapExceeded coverage");
+        assertGt(totals.minOutReverts, 0, "PRO-07: zero MinOutNotMet coverage");
+        assertGt(totals.dupRefundReverts, 0, "PRO-07: zero duplicate refund rejection coverage");
+        assertGt(totals.dupClaimReverts, 0, "PRO-07: zero duplicate claim rejection coverage");
+        assertGt(totals.dupDustReverts, 0, "PRO-07: zero duplicate dust rejection coverage");
+        assertGt(totals.nonZeroDustToken, 0, "PRO-07: zero non-zero token dust coverage");
+        assertGt(totals.nonZeroDustBnb, 0, "PRO-07: zero non-zero BNB dust coverage");
+        assertGt(totals.cancelledCount, 0, "PRO-07: zero cancellation coverage");
+        assertGt(totals.forcedEthInjections, 0, "PRO-07: zero forced ETH injection coverage");
+
+        console2.log("PRO-07 1000-seed invariant fuzzing PASSED! Real actions:", totals.totalActions);
+        console2.log("  feeCapReverts / minOutReverts:", totals.feeCapReverts, totals.minOutReverts);
+        console2.log("  dupRefund / dupClaim / dupDust:", totals.dupRefundReverts, totals.dupClaimReverts);
+        console2.log("  nonZeroDustToken / nonZeroDustBnb:", totals.nonZeroDustToken, totals.nonZeroDustBnb);
     }
 
-    function runInvariantSeed(ZeroXFourLaunchPool invPool, uint256 seed) external returns (uint256 dustHits) {
+    function runInvariantSeed(ZeroXFourLaunchPool invPool, uint256 seed) external returns (FuzzStats memory stats) {
         uint256 rng = uint256(keccak256(abi.encode(seed)));
 
         uint256 d = (rng & 1) == 0 ? 0.01 ether : 0.05 ether;
         uint256 cap1 = d * (1 + (rng % 4));
         uint256 cap2 = d * (1 + ((rng >> 4) % 3));
+        // maxPriceWeiPerToken = 1e15 wei/token -> normal 10_000 tokens/ETH (=1e14 wei/token) passes,
+        // while extreme low output 500 tokens/ETH (=2e15 wei/token) triggers MinOutNotMet!
         (MockToken tok1,, ZeroXFourCustomDataModule cd1) =
-            _deployLaunchForPool(invPool, seed * 2, d, cap1, 8, 0, 100, 200, 1e16, 500);
+            _deployLaunchForPool(invPool, seed * 2, d, cap1, 8, 0, 100, 200, 1e15, 500);
         (MockToken tok2,, ZeroXFourCustomDataModule cd2) =
-            _deployLaunchForPool(invPool, seed * 2 + 1, d, cap2, 8, 0, 100, 200, 1e16, 500);
+            _deployLaunchForPool(invPool, seed * 2 + 1, d, cap2, 8, 0, 100, 200, 1e15, 500);
 
         address[2] memory toks = [address(tok1), address(tok2)];
         uint64[2] memory ends = [cd1.endTime(), cd2.endTime()];
@@ -1090,85 +1351,239 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
         address[8][2] memory joined;
         uint256[2] memory joinedLen;
         uint256[2] memory claimedCount;
+        bool[2] memory dustCollected;
+        bool[2] memory countedCancel;
 
-        // 20 randomized stateful actions per seed.
-        for (uint256 step = 0; step < 20; step++) {
-            rng = uint256(keccak256(abi.encode(rng, step)));
+        // Independent shadow accounting for cross-checking global & per-launch liabilities!
+        uint256[2] memory shadowDeposited;
+        uint256[2] memory shadowNetSpent;
+        uint256[2] memory shadowPaidRefunds;
+        uint256[2] memory shadowPaidDustBnb;
+        uint256[2] memory shadowTokensAcquired;
+        uint256[2] memory shadowClaimedTokens;
+        uint256[2] memory shadowPaidDustToken;
+        uint256[2] memory lastClaimedNul;
+        address[2] memory lastClaimedRec;
+        address[2] memory lastRefundedAddr;
+
+        IPoseidon2 invHash = invPool.poseidon2();
+        uint256 guard = 0;
+        while (stats.totalActions < 20 && guard < 120) {
+            guard++;
+            rng = uint256(keccak256(abi.encode(rng, guard)));
             uint256 which = rng & 1;
             address tok = toks[which];
-            uint256 act = (rng >> 2) % 8;
+            ZeroXFourLaunchPool.LaunchState memory st = invPool.getLaunch(tok);
+            bool didAction = false;
 
-            if (act <= 2) {
-                // Join during window
-                if (block.timestamp < ends[which] && joinedLen[which] < 8) {
+            // Phase 1 (first 8 actions): actively populate both launches before closing windows so we get rich N>=3 & N<3 states!
+            if (stats.totalActions < 7 && block.timestamp < ends[which] && joinedLen[which] < 6) {
+                address u = address(uint160(0x50000 + seed * 16 + joinedLen[which]));
+                vm.deal(u, d);
+                vm.prank(u);
+                invPool.join{value: d}(tok, guard);
+                joined[which][joinedLen[which]] = u;
+                joinedLen[which]++;
+                shadowDeposited[which] += d;
+                didAction = true;
+            } else {
+                uint256 act = (rng >> 2) % 9;
+
+                if (act == 0 && block.timestamp < ends[which] && joinedLen[which] < 8) {
                     address u = address(uint160(0x50000 + seed * 16 + joinedLen[which]));
                     vm.deal(u, d);
                     vm.prank(u);
-                    try invPool.join{value: d}(tok, step + 1) {
-                        joined[which][joinedLen[which]] = u;
-                        joinedLen[which]++;
-                    } catch {}
-                }
-            } else if (act == 3) {
-                // Forced ETH injection (simulated coinbase/selfdestruct surplus) - must NEVER distort liabilities!
-                vm.deal(address(invPool), address(invPool).balance + (rng % 1000) + 1);
-            } else if (act == 4) {
-                // Advance time past end and attempt finalize with varied fee/change/revert settings
-                if (block.timestamp < ends[which]) vm.warp(ends[which]);
-                uint16 feeBps = uint16((rng >> 8) % 650); // occasionally > 500 -> tests fee-cap revert
-                uint256 chg = ((rng >> 16) % 3) == 0 ? ((rng >> 20) % 777) : 0;
-                core.setPricing(feeBps, 10_000 ether + ((rng >> 24) % 97), chg, ((rng >> 30) % 10) == 0);
-                try invPool.finalize(tok) {} catch {}
-                core.setPricing(100, 10_000 ether, 0, false);
-            } else if (act == 5) {
-                // Advance past deadline & cancelExpired if still active
-                if (block.timestamp < deadlines[which]) vm.warp(deadlines[which]);
-                try invPool.cancelExpired(tok) {} catch {}
-            } else if (act == 6) {
-                // Refund a joined participant
-                if (joinedLen[which] > 0) {
-                    address u = joined[which][(rng >> 8) % joinedLen[which]];
-                    try invPool.refundFor(tok, u) {} catch {}
-                }
-            } else {
-                // Claim or collectDust if Settled
-                ZeroXFourLaunchPool.LaunchState memory st = invPool.getLaunch(tok);
-                if (st.status == ZeroXFourLaunchPool.Status.Settled) {
+                    invPool.join{value: d}(tok, guard);
+                    joined[which][joinedLen[which]] = u;
+                    joinedLen[which]++;
+                    shadowDeposited[which] += d;
+                    didAction = true;
+                } else if (act == 1) {
+                    // Forced ETH injection (coinbase/selfdestruct surplus) - MUST NEVER alter tracked liabilities!
+                    vm.deal(address(invPool), address(invPool).balance + (rng % 1000) + 1);
+                    stats.forcedEthInjections++;
+                    didAction = true;
+                } else if (act == 2 && st.status == ZeroXFourLaunchPool.Status.Active && block.timestamp < deadlines[which]) {
+                    if (block.timestamp < ends[which]) vm.warp(ends[which]);
+                    uint256 mode = (rng >> 8) % 5;
+                    if (mode == 0 && joinedLen[which] >= 3) {
+                        // Force FeeCapExceeded (> 500 bps)
+                        core.setPricing(650, 10_000 ether, 0, false);
+                        try invPool.finalize(tok) {
+                            revert("PRO-07: expected FeeCapExceeded");
+                        } catch (bytes memory err) {
+                            assertEq(bytes4(err), ZeroXFourLaunchPool.FeeCapExceeded.selector, "wrong err on feeCap");
+                            stats.feeCapReverts++;
+                            didAction = true;
+                        }
+                        core.setPricing(100, 10_000 ether, 0, false);
+                    } else if (mode == 1 && joinedLen[which] >= 3) {
+                        // Force price/slippage bound revert (low tokensPerEth = 500 ether -> unit price 2e15 > maxPrice 1e15)
+                        core.setPricing(100, 500 ether, 0, false);
+                        try invPool.finalize(tok) {
+                            revert("PRO-07: expected slippage/MinOutNotMet");
+                        } catch (bytes memory err) {
+                            bool isSlip = keccak256(err) == keccak256(abi.encodeWithSignature("Error(string)", "MockCore: slippage"))
+                                || bytes4(err) == ZeroXFourLaunchPool.MinOutNotMet.selector;
+                            assertTrue(isSlip, "wrong err on minOut");
+                            stats.minOutReverts++;
+                            didAction = true;
+                        }
+                        core.setPricing(100, 10_000 ether, 0, false);
+                    } else {
+                        // Normal finalize (N < 3 cancels, N >= 3 settles with non-zero change/odd tokens to induce dust!)
+                        uint256 chg = ((rng >> 16) % 2) == 0 ? (((rng >> 20) % 777) + 1) : 0;
+                        core.setPricing(100, 10_000 ether + ((rng >> 24) % 97) + 1, chg, false);
+                        invPool.finalize(tok);
+                        core.setPricing(100, 10_000 ether, 0, false);
+                        ZeroXFourLaunchPool.LaunchState memory post = invPool.getLaunch(tok);
+                        if (post.status == ZeroXFourLaunchPool.Status.Settled) {
+                            shadowNetSpent[which] = post.netSpent;
+                            shadowTokensAcquired[which] = post.tokensAcquired;
+                        } else if (post.status == ZeroXFourLaunchPool.Status.Cancelled && !countedCancel[which]) {
+                            countedCancel[which] = true;
+                            stats.cancelledCount++;
+                        }
+                        didAction = true;
+                    }
+                } else if (act == 3 && st.status == ZeroXFourLaunchPool.Status.Active) {
+                    if (block.timestamp < deadlines[which]) vm.warp(deadlines[which]);
+                    invPool.cancelExpired(tok);
+                    if (!countedCancel[which]) {
+                        countedCancel[which] = true;
+                        stats.cancelledCount++;
+                    }
+                    didAction = true;
+                } else if (
+                    act == 4
+                        && (st.status == ZeroXFourLaunchPool.Status.Settled || st.status == ZeroXFourLaunchPool.Status.Cancelled)
+                        && joinedLen[which] > 0
+                ) {
+                    // Refund an unrefunded participant or explicitly test duplicate refund rejection!
+                    address target = address(0);
+                    for (uint256 idx = 0; idx < joinedLen[which]; idx++) {
+                        if (!invPool.hasRefunded(tok, joined[which][idx])) {
+                            target = joined[which][idx];
+                            break;
+                        }
+                    }
+                    if (target != address(0) && st.refundPerTicket > 0) {
+                        invPool.refundFor(tok, target);
+                        shadowPaidRefunds[which] += st.refundPerTicket;
+                        lastRefundedAddr[which] = target;
+                        didAction = true;
+                    } else if (lastRefundedAddr[which] != address(0)) {
+                        try invPool.refundFor(tok, lastRefundedAddr[which]) {
+                            revert("PRO-07: duplicate refund succeeded!");
+                        } catch (bytes memory err) {
+                            assertEq(bytes4(err), ZeroXFourLaunchPool.AlreadyRefunded.selector, "wrong err on dup refund");
+                            stats.dupRefundReverts++;
+                            didAction = true;
+                        }
+                    }
+                } else if (act == 5 && st.status == ZeroXFourLaunchPool.Status.Settled) {
                     if (claimedCount[which] < st.participantCount) {
                         uint256 nul = 1000 + claimedCount[which];
                         address rec = address(uint160(0x90000 + seed * 16 + claimedCount[which]));
-                        uint256 b = ZeroXFourDomainHash.payoutBind(poseidon2, st.domainLaunch, nul, st.tier, rec, 0);
+                        uint256 b = ZeroXFourDomainHash.payoutBind(invHash, st.domainLaunch, nul, st.tier, rec, 0);
                         uint256[7] memory sigs = [st.finalRoot, st.domainLaunch, nul, uint256(st.tier), uint256(uint160(rec)), 0, b];
                         uint256[2] memory zA;
                         uint256[2][2] memory zB;
                         uint256[2] memory zC;
                         invPool.zkClaim(tok, zA, zB, zC, sigs);
                         claimedCount[which]++;
+                        shadowClaimedTokens[which] += st.tokenPerTicket;
+                        lastClaimedNul[which] = nul;
+                        lastClaimedRec[which] = rec;
+                        didAction = true;
+                    } else if (lastClaimedNul[which] != 0) {
+                        // Explicit duplicate claim rejection check!
+                        uint256 nul = lastClaimedNul[which];
+                        address rec = lastClaimedRec[which];
+                        uint256 b = ZeroXFourDomainHash.payoutBind(invHash, st.domainLaunch, nul, st.tier, rec, 0);
+                        uint256[7] memory sigs = [st.finalRoot, st.domainLaunch, nul, uint256(st.tier), uint256(uint160(rec)), 0, b];
+                        uint256[2] memory zA;
+                        uint256[2][2] memory zB;
+                        uint256[2] memory zC;
+                        try invPool.zkClaim(tok, zA, zB, zC, sigs) {
+                            revert("PRO-07: duplicate claim succeeded!");
+                        } catch (bytes memory err) {
+                            assertEq(bytes4(err), ZeroXFourLaunchPool.AlreadySpent.selector, "wrong err on dup claim");
+                            stats.dupClaimReverts++;
+                            didAction = true;
+                        }
+                    }
+                } else if (act == 6 && st.status == ZeroXFourLaunchPool.Status.Settled) {
+                    if (!dustCollected[which] && (st.unpaidDustToken > 0 || st.unpaidDustBnb > 0)) {
+                        shadowPaidDustToken[which] += st.unpaidDustToken;
+                        shadowPaidDustBnb[which] += st.unpaidDustBnb;
+                        invPool.collectDust(tok);
+                        dustCollected[which] = true;
+                        didAction = true;
                     } else {
-                        try invPool.collectDust(tok) {} catch {}
+                        try invPool.collectDust(tok) {
+                            revert("PRO-07: duplicate/zero collectDust succeeded!");
+                        } catch (bytes memory err) {
+                            assertEq(bytes4(err), ZeroXFourLaunchPool.NoDust.selector, "wrong err on dup dust");
+                            stats.dupDustReverts++;
+                            didAction = true;
+                        }
+                    }
+                } else if (act == 7 && st.status == ZeroXFourLaunchPool.Status.Settled) {
+                    // Explicit double-finalize rejection check!
+                    try invPool.finalize(tok) {
+                        revert("PRO-07: double finalize succeeded!");
+                    } catch (bytes memory err) {
+                        assertEq(bytes4(err), ZeroXFourLaunchPool.AlreadyFinalized.selector, "wrong err on double finalize");
+                        didAction = true;
+                    }
+                } else if (act == 8 && st.status == ZeroXFourLaunchPool.Status.Active && block.timestamp >= ends[which]) {
+                    // Explicit join-after-end rejection check!
+                    address late = address(uint160(0xA0000 + guard));
+                    vm.deal(late, d);
+                    vm.prank(late);
+                    try invPool.join{value: d}(tok, guard) {
+                        revert("PRO-07: late join succeeded!");
+                    } catch (bytes memory err) {
+                        assertEq(bytes4(err), ZeroXFourLaunchPool.NotOpen.selector, "wrong err on late join");
+                        didAction = true;
                     }
                 }
             }
 
-            // Per-step global & per-launch conservation check!
-            assertGe(address(invPool).balance, invPool.totalNativeLiability(), "PRO-07: native solvency violated");
+            if (!didAction) continue;
+            stats.totalActions++;
+
+            // Independent per-step global & per-launch conservation + shadow liability check!
+            uint256 expectedTotalNative = 0;
             for (uint256 k = 0; k < 2; k++) {
                 address tk = toks[k];
-                assertGe(MockToken(tk).balanceOf(address(invPool)), invPool.totalTokenLiability(tk), "PRO-07: token solvency violated");
                 ZeroXFourLaunchPool.LaunchState memory s = invPool.getLaunch(tk);
+                uint256 expNativeK = shadowDeposited[k] - shadowNetSpent[k] - shadowPaidRefunds[k] - shadowPaidDustBnb[k];
+                uint256 expTokenK = shadowTokensAcquired[k] - shadowClaimedTokens[k] - shadowPaidDustToken[k];
+                expectedTotalNative += expNativeK;
+
+                assertEq(invPool.totalTokenLiability(tk), expTokenK, "PRO-07: shadow token liability mismatch");
+                assertGe(MockToken(tk).balanceOf(address(invPool)), expTokenK, "PRO-07: token solvency violated");
+
                 if (s.status == ZeroXFourLaunchPool.Status.Settled || s.status == ZeroXFourLaunchPool.Status.Cancelled) {
                     assertEq(s.totalDeposited, s.netSpent + s.paidRefunds + s.dueRefunds + s.dustBnb, "PRO-07: D conservation != 0 wei");
                     assertEq(s.tokensAcquired, s.claimedTokens + s.unclaimedTokens + s.dustToken, "PRO-07: T conservation != 0 wei");
+                    assertEq(s.dueRefunds + s.unpaidDustBnb, expNativeK, "PRO-07: native state != shadow");
+                    assertEq(s.unclaimedTokens + s.unpaidDustToken, expTokenK, "PRO-07: token state != shadow");
                     if (s.participantCount == 0) {
                         assertEq(s.dustToken, 0);
                         assertEq(s.dustBnb, 0);
                     } else {
                         assertLt(s.dustToken, s.participantCount);
                         assertLt(s.dustBnb, s.participantCount);
-                        if (s.dustToken > 0 || s.dustBnb > 0) dustHits++;
+                        if (s.dustToken > 0) stats.nonZeroDustToken++;
+                        if (s.dustBnb > 0) stats.nonZeroDustBnb++;
                     }
                 }
             }
+            assertEq(invPool.totalNativeLiability(), expectedTotalNative, "PRO-07: shadow native liability mismatch");
+            assertGe(address(invPool).balance, expectedTotalNative, "PRO-07: native solvency violated");
         }
     }
 }

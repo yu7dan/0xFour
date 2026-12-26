@@ -8,8 +8,8 @@
     "build": "forge build",
     "typecheck": "tsc --noEmit",
     "test": "forge test --no-match-contract 'ForkTest' -vv && tsx scripts/gate05-assertions.test.ts",
-    "test:spike:fork": "mkdir -p ../../evidence/gate05-fork && forge test --match-contract OpenFourSpikeForkTest --fork-url https://bsc-testnet.publicnode.com --fork-block-number 150650540 -vv",
-    "test:fork": "mkdir -p ../../evidence/gate05-fork && forge test --match-contract 'ForkTest' --fork-url https://bsc-testnet.publicnode.com --fork-block-number 150650540 -vv",
+    "test:spike:fork": "mkdir -p ../../evidence/gate05-fork && forge test --match-contract OpenFourSpikeForkTest --fork-url ${BSC_TESTNET_RPC_URL:-https://bsc-testnet-rpc.publicnode.com} --fork-block-number 150650540 -vv",
+    "test:fork": "mkdir -p ../../evidence/gate05-fork ../../evidence/gate1 && forge test --match-contract 'ForkTest' --fork-url ${BSC_TESTNET_RPC_URL:-https://bsc-testnet-rpc.publicnode.com} --fork-block-number 150650540 -vv",
     "spike:testnet": "tsx scripts/run-gate05-testnet.ts"
   },
   "dependencies": {
