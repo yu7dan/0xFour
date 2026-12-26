@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { formatEther, formatUnits, isAddress, type Address } from "viem";
 import type { LocalHandle, RecoveryCode, SDK, TicketStatus } from "@0xfour/sdk";
+import type { TradingClient } from "@0xfour/sdk/trading";
 import {
   explorerAddr,
   explorerTx,
@@ -12,6 +13,7 @@ import {
 import { decryptVoucherFile, encryptVoucherFile, MAX_VOUCHER_FILE_BYTES } from "../lib/voucherCrypto.js";
 import { PriceChart } from "./PriceChart.js";
 import { ClaimPanel } from "./ClaimPanel.js";
+import { TradePanel } from "./TradePanel.js";
 import {
   Avatar,
   Badge,
@@ -34,6 +36,7 @@ export function TokenRoom({
   detail,
   loading,
   sdk,
+  trading,
   walletAddr,
   walletChainId,
   onConnect,
@@ -49,6 +52,7 @@ export function TokenRoom({
   detail: TokenDetailResponse | null;
   loading: boolean;
   sdk: SDK;
+  trading: TradingClient;
   walletAddr: Address | null;
   walletChainId?: number | null;
   onConnect: () => void;
@@ -82,8 +86,8 @@ export function TokenRoom({
   const [joinBusy, setJoinBusy] = useState(false);
   const [joinStage, setJoinStage] = useState("");
 
-  // Post-settlement / cancelled panel state
-  const [settledTab, setSettledTab] = useState<"claim" | "refund">("claim");
+  // Post-settlement / cancelled panel state (trade tab default once settled/graduated!)
+  const [settledTab, setSettledTab] = useState<"trade" | "claim" | "refund">("trade");
   const [actionBusy, setActionBusy] = useState(false);
   const [refundAddrInput, setRefundAddrInput] = useState("");
 
@@ -705,14 +709,14 @@ export function TokenRoom({
             </div>
           )}
 
-          {/* Stage 1 & 2: Settled / Graduated — 0-Gas ZK Claim & Excess Refund Tabs */}
+          {/* Stage 1 & 2: Settled / Graduated — Live Buy/Sell Trading + 0-Gas ZK Claim + Excess Refund Tabs */}
           {(g === 1 || g === 2) && (
             <div className="panel stack" style={{ gap: 14 }}>
               <div className="between">
                 <h3>
                   {g === 2
-                    ? l("Graduated · Claim & Refund", "已毕业 PCS V2 · 领币与退款")
-                    : l("Settled · Claim & Refund", "已结算 · 领币与退款")}
+                    ? l("Graduated · Trade & Claim", "已毕业 PCS V2 · 交易与领币")
+                    : l("Settled · Trade & Claim", "已结算 · 内盘交易与领币")}
                 </h3>
                 <Badge token={token} zh={zh} />
               </div>
@@ -720,21 +724,43 @@ export function TokenRoom({
               <div className="tabs">
                 <button
                   type="button"
+                  className={settledTab === "trade" ? "selected" : ""}
+                  onClick={() => setSettledTab("trade")}
+                >
+                  {g === 2 ? l("PCS V2 Trade", "PCS 交易") : l("Curve Trade", "内盘交易")}
+                </button>
+                <button
+                  type="button"
                   className={settledTab === "claim" ? "selected" : ""}
                   onClick={() => setSettledTab("claim")}
                 >
-                  {l("0-Gas Private Claim", "0 Gas 隐私领币")}
+                  {l("0-Gas Claim", "0 Gas 领币")}
                 </button>
                 <button
                   type="button"
                   className={settledTab === "refund" ? "selected" : ""}
                   onClick={() => setSettledTab("refund")}
                 >
-                  {l("Excess Refund", "超额原路退款")}
+                  {l("Refund", "超额退款")}
                 </button>
               </div>
 
-              {settledTab === "claim" ? (
+              {settledTab === "trade" ? (
+                <TradePanel
+                  trading={trading}
+                  token={token.address}
+                  symbol={token.symbol}
+                  vaultPhase={token.vaultPhase}
+                  graduated={token.graduated}
+                  chainId={chainId}
+                  walletAddr={walletAddr}
+                  walletChainId={walletChainId}
+                  onConnect={onConnect}
+                  onTraded={onRefresh}
+                  notify={notify}
+                  zh={zh}
+                />
+              ) : settledTab === "claim" ? (
                 <ClaimPanel
                   sdk={sdk}
                   token={token.address}

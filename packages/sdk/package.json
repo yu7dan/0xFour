@@ -15,6 +15,10 @@
     "./worker": {
       "types": "./dist/worker.d.ts",
       "default": "./dist/worker.js"
+    },
+    "./trading": {
+      "types": "./dist/trading.d.ts",
+      "default": "./dist/trading.js"
     }
   },
   "files": [
