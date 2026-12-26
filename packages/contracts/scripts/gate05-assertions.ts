@@ -78,7 +78,6 @@ export type ExpectedCustomErrorName = keyof typeof CUSTOM_ERROR_SELECTORS;
 
 const NON_REVERT_RPC_ERROR_NAMES = new Set([
   "InvalidParamsRpcError",
-  "InvalidInputRpcError",
   "InvalidRequestRpcError",
   "ParseRpcError",
   "MethodNotFoundRpcError",
@@ -90,8 +89,13 @@ const NON_REVERT_RPC_ERROR_NAMES = new Set([
   "HttpRequestError",
   "TimeoutError",
   "WebSocketRequestError",
-  "RpcRequestError",
 ]);
+
+function nodeText(rec: Record<string, unknown>): string {
+  return [rec.shortMessage, rec.details, rec.message]
+    .filter((v): v is string => typeof v === "string")
+    .join(" ");
+}
 
 function isNonRevertRpcNode(rec: Record<string, unknown>): boolean {
   const name = typeof rec.name === "string" ? rec.name : "";
@@ -101,9 +105,8 @@ function isNonRevertRpcNode(rec: Record<string, unknown>): boolean {
   if (code !== undefined && code !== 3 && code !== -32000 && code !== -32015) {
     return true;
   }
-  if (code === -32000) {
-    const msg = `${typeof rec.shortMessage === "string" ? rec.shortMessage : ""} ${typeof rec.message === "string" ? rec.message : ""}`;
-    if (!/revert/i.test(msg)) return true;
+  if (code === -32000 && !/revert/i.test(nodeText(rec))) {
+    return true;
   }
   return false;
 }
@@ -117,8 +120,7 @@ function isAuthenticRevertNode(rec: Record<string, unknown>): boolean {
   const code = typeof rec.code === "number" ? rec.code : undefined;
   if (code === 3 || code === -32015) return true;
   if (code === -32000) {
-    const msg = `${typeof rec.shortMessage === "string" ? rec.shortMessage : ""} ${typeof rec.message === "string" ? rec.message : ""}`;
-    return /execution reverted|reverted/i.test(msg);
+    return /execution reverted|reverted|revert/i.test(nodeText(rec));
   }
   return false;
 }

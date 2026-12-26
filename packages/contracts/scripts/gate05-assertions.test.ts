@@ -10,7 +10,18 @@
  * - duplicate roles & manifest codeHash drifts rejected
  */
 import assert from "node:assert/strict";
-import { encodeAbiParameters, encodeEventTopics, parseAbi, zeroHash, type Address, type Hex } from "viem";
+import {
+  createPublicClient,
+  encodeAbiParameters,
+  encodeEventTopics,
+  http,
+  parseAbi,
+  parseEther,
+  zeroHash,
+  type Address,
+  type Hex,
+} from "viem";
+import { bscTestnet } from "viem/chains";
 import {
   assertDistinctRoles,
   assertExactCustomError,
@@ -298,7 +309,138 @@ async function run() {
     /ManifestMismatch/
   );
 
-  console.log("gate05-assertions.test.ts: ALL 11 NEGATIVE & POSITIVE REGRESSION CHECKS PASSED");
+  // 12. Real viem `http({ fetchFn })` + `simulateContract` end-to-end JSON-RPC envelope tests:
+  //     Covers real code=3, code=-32000 (revert), code=-32015 (revert), code=-32602 (InvalidParams),
+  //     code=-32000 (non-revert), and HTTP 502 transport failure through viem's exact error wrappers.
+  const simCoreAbi = parseAbi([
+    "function buyByBudget(address token,uint256 maxPayAmount,uint256 minAmountOut,uint256 options,bytes proof) payable",
+    "function buy(address token,uint256 amount,uint256 maxPayAmount,uint256 options,bytes proof) payable",
+  ]);
+  const mkMockClient = (rpcResponse: { status?: number; body: unknown }) =>
+    createPublicClient({
+      chain: bscTestnet,
+      transport: http("http://127.0.0.1:0", {
+        retryCount: 0,
+        fetchFn: async (_url, init) => {
+          const req = JSON.parse(String(init?.body ?? "{}")) as { id?: number };
+          return new Response(JSON.stringify({ jsonrpc: "2.0", id: req.id ?? 1, ...(rpcResponse.body as object) }), {
+            status: rpcResponse.status ?? 200,
+            headers: { "content-type": "application/json" },
+          });
+        },
+      }),
+    });
+
+  // 12a. code=3 execution reverted -> CoreErrBudgetNotExecutable PASSES through real viem wrappers
+  const viemCode3 = await assertExactCustomError(
+    "viem.code3.buyByBudget",
+    () =>
+      mkMockClient({
+        body: { error: { code: 3, message: "execution reverted", data: CUSTOM_ERROR_SELECTORS.CoreErrBudgetNotExecutable } },
+      }).simulateContract({
+        address: core,
+        abi: simCoreAbi,
+        functionName: "buyByBudget",
+        args: [token, parseEther("0.01"), 1n, 0n, "0x"],
+        value: parseEther("0.01"),
+      }),
+    "CoreErrBudgetNotExecutable"
+  );
+  assert.equal(viemCode3.selector, CUSTOM_ERROR_SELECTORS.CoreErrBudgetNotExecutable);
+
+  // 12b. code=-32000 execution reverted -> CoreErrTradeRejected PASSES through real viem wrappers
+  const viemCode32000 = await assertExactCustomError(
+    "viem.code-32000.buy",
+    () =>
+      mkMockClient({
+        body: { error: { code: -32000, message: "execution reverted", data: CUSTOM_ERROR_SELECTORS.CoreErrTradeRejected } },
+      }).simulateContract({
+        address: core,
+        abi: simCoreAbi,
+        functionName: "buy",
+        args: [token, parseEther("1000"), parseEther("0.01"), 0n, "0x"],
+        value: parseEther("0.01"),
+      }),
+    "CoreErrTradeRejected"
+  );
+  assert.equal(viemCode32000.selector, CUSTOM_ERROR_SELECTORS.CoreErrTradeRejected);
+
+  // 12c. code=-32015 VM execution error -> CoreErrSlippage PASSES through real viem wrappers
+  const viemCode32015 = await assertExactCustomError(
+    "viem.code-32015.slippage",
+    () =>
+      mkMockClient({
+        body: { error: { code: -32015, message: "VM execution error", data: CUSTOM_ERROR_SELECTORS.CoreErrSlippage } },
+      }).simulateContract({
+        address: core,
+        abi: simCoreAbi,
+        functionName: "buyByBudget",
+        args: [token, parseEther("0.01"), 1n, 0n, "0x"],
+        value: parseEther("0.01"),
+      }),
+    "CoreErrSlippage"
+  );
+  assert.equal(viemCode32015.selector, CUSTOM_ERROR_SELECTORS.CoreErrSlippage);
+
+  // 12d. code=-32602 InvalidParams carrying revert-like data -> MUST FAIL with UnexpectedNonRevertError
+  await assert.rejects(
+    () =>
+      assertExactCustomError(
+        "viem.code-32602.invalidParams",
+        () =>
+          mkMockClient({
+            body: { error: { code: -32602, message: "invalid argument 0", data: CUSTOM_ERROR_SELECTORS.CoreErrTradeRejected } },
+          }).simulateContract({
+            address: core,
+            abi: simCoreAbi,
+            functionName: "buy",
+            args: [token, parseEther("1000"), parseEther("0.01"), 0n, "0x"],
+            value: parseEther("0.01"),
+          }),
+        "CoreErrTradeRejected"
+      ),
+    /UnexpectedNonRevertError/
+  );
+
+  // 12e. code=-32000 non-revert message ("header not found") carrying data -> MUST FAIL
+  await assert.rejects(
+    () =>
+      assertExactCustomError(
+        "viem.code-32000.nonRevert",
+        () =>
+          mkMockClient({
+            body: { error: { code: -32000, message: "header not found", data: CUSTOM_ERROR_SELECTORS.CoreErrTradeRejected } },
+          }).simulateContract({
+            address: core,
+            abi: simCoreAbi,
+            functionName: "buy",
+            args: [token, parseEther("1000"), parseEther("0.01"), 0n, "0x"],
+            value: parseEther("0.01"),
+          }),
+        "CoreErrTradeRejected"
+      ),
+    /UnexpectedNonRevertError/
+  );
+
+  // 12f. HTTP 502 transport error -> MUST FAIL
+  await assert.rejects(
+    () =>
+      assertExactCustomError(
+        "viem.http502",
+        () =>
+          mkMockClient({ status: 502, body: { error: "Bad Gateway" } }).simulateContract({
+            address: core,
+            abi: simCoreAbi,
+            functionName: "buy",
+            args: [token, parseEther("1000"), parseEther("0.01"), 0n, "0x"],
+            value: parseEther("0.01"),
+          }),
+        "CoreErrTradeRejected"
+      ),
+    /UnexpectedNonRevertError/
+  );
+
+  console.log("gate05-assertions.test.ts: ALL 17 NEGATIVE & POSITIVE REGRESSION CHECKS PASSED");
 }
 
 run().catch((err) => {
