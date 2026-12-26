@@ -11,7 +11,6 @@ import dotenv from "dotenv";
 import {
   createPublicClient,
   createWalletClient,
-  decodeAbiParameters,
   decodeEventLog,
   encodeAbiParameters,
   encodeFunctionData,
@@ -37,6 +36,8 @@ import {
   assertManifestMatches,
   observeLockedEstimate,
   TRUSTED_BSC_TESTNET_MANIFEST,
+  verifyGraduationLogs,
+  verifySinglePoolTradeExecuted,
 } from "./gate05-assertions";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
@@ -598,24 +599,8 @@ async function main() {
     return { token: tokenAddr, receipt: rc };
   };
 
-  const countPoolTradeExecuted = (logs: readonly { address: Address; data: Hex; topics: readonly Hex[] }[], token: Address) => {
-    let count = 0;
-    for (const log of logs) {
-      if (log.address.toLowerCase() !== myCore.toLowerCase()) continue;
-      try {
-        const decoded = decodeEventLog({ abi: CORE_ABI, data: log.data, topics: log.topics as [Hex, ...Hex[]] });
-        if (decoded.eventName === "TradeExecuted") {
-          const a = decoded.args as { token: Address; trader: Address };
-          assert(getAddress(a.token) === token, "TradeExecuted wrong token");
-          assert(getAddress(a.trader) === myPool, "TradeExecuted wrong trader");
-          count++;
-        }
-      } catch {
-        // other event
-      }
-    }
-    return count;
-  };
+  const countPoolTradeExecuted = (logs: readonly { address: Address; data: Hex; topics: readonly Hex[] }[], token: Address) =>
+    verifySinglePoolTradeExecuted(logs, myCore, token, myPool);
 
   // --- OF-1: 6 locked estimates + exact sniper custom errors (eth_call) + eth_call finalize sim vs 3-confirm receipt ---
   const of1 = await createLaunch({
@@ -880,8 +865,6 @@ async function main() {
   // --- OF-4: Full sellout atomic native graduation on live BSC Testnet ---
   const of4 = of3Probe;
   const gradRc = await sendAndWait(deployerWallet, myPool, poolArt.abi, "finalize", [of4.token]);
-  const gradTradeCount = countPoolTradeExecuted(gradRc.logs, of4.token);
-  assert(gradTradeCount === 1, `OF-4: expected 1 TradeExecuted, got ${gradTradeCount}`);
 
   const gradState = (await publicClient.readContract({
     address: myPool,
@@ -894,47 +877,20 @@ async function main() {
   );
   assert(gradState.netSpent < parseEther("0.15"), "OF-4 live: expected P < U over-capacity change");
 
-  let migrateEventPair: Address | undefined;
-  let migrateTag: Hex | undefined;
-  let migrateCount = 0;
-  const phases: string[] = [];
-  for (const log of gradRc.logs) {
-    if (log.address.toLowerCase() !== myCore.toLowerCase()) continue;
-    try {
-      const decoded = decodeEventLog({ abi: CORE_ABI, data: log.data, topics: log.topics });
-      if (decoded.eventName === "PhaseTransition") {
-        const a = decoded.args as { token: Address; from: number; to: number };
-        assert(getAddress(a.token) === of4.token, "OF-4 PhaseTransition wrong token");
-        phases.push(`${a.from}->${a.to}`);
-      }
-      if (decoded.eventName === "MigrateExecuted") {
-        migrateCount++;
-        const a = decoded.args as {
-          presetId: bigint;
-          token: Address;
-          vault: Address;
-          migrateModule: Address;
-          migrateTagId: Hex;
-          migratedDataVersion: number;
-          encodedMigratedData: Hex;
-        };
-        assert(a.presetId === PRESET_ID, "OF-4 MigrateExecuted.presetId mismatch");
-        assert(getAddress(a.token) === of4.token, "OF-4 MigrateExecuted.token mismatch");
-        assert(getAddress(a.vault) === getAddress(gradState.vault), "OF-4 MigrateExecuted.vault mismatch");
-        assert(getAddress(a.migrateModule) === rtMigrateModule, "OF-4 MigrateExecuted.migrateModule mismatch");
-        assert(a.migrateTagId === TRUSTED_BSC_TESTNET_MANIFEST.expectedMigrateTagId, "OF-4 migrateTagId mismatch");
-        assert(a.migratedDataVersion === 1, "OF-4 migratedDataVersion mismatch");
-        migrateTag = a.migrateTagId;
-        const [pair] = decodeAbiParameters([{ type: "address" }], a.encodedMigratedData);
-        migrateEventPair = getAddress(pair);
-      }
-    } catch {
-      // non-matching event
-    }
-  }
-  assert(migrateCount === 1, `OF-4 expected 1 MigrateExecuted, got ${migrateCount}`);
-  assert(phases.join(",") === "1->5,5->2,2->3", `OF-4 unexpected phase transitions: ${phases.join(",")}`);
-  assert(migrateEventPair, "OF-4 MigrateExecuted pair missing");
+  const gradLogCheck = verifyGraduationLogs(gradRc.logs, {
+    core: myCore,
+    pool: myPool,
+    presetId: PRESET_ID,
+    token: of4.token,
+    vault: gradState.vault,
+    migrateModule: rtMigrateModule,
+    migrateTagId: TRUSTED_BSC_TESTNET_MANIFEST.expectedMigrateTagId,
+  });
+  const gradTradeCount = gradLogCheck.tradeExecutedCount;
+  const migrateCount = gradLogCheck.migrateExecutedCount;
+  const phases = gradLogCheck.phases;
+  const migrateTag = gradLogCheck.migrateTagId;
+  const migrateEventPair = gradLogCheck.pair;
 
   const pairFromFactory = getAddress(
     (await publicClient.readContract({

@@ -1,8 +1,18 @@
 /**
- * Strict manifest, role-separation, and exact custom-error assertion helpers for Gate 0.5 live harness.
- * Separated into a pure module so negative/fault regressions run automatically in CI (`pnpm test`).
+ * Strict manifest, role-separation, exact custom-error decoding, and Core event-log verification
+ * helpers for Gate 0.5 live harness. Separated into a pure module so negative/fault regressions
+ * run automatically in CI (`pnpm test`).
  */
-import { getAddress, keccak256, toBytes, type Address, type Hex } from "viem";
+import {
+  decodeAbiParameters,
+  decodeEventLog,
+  getAddress,
+  keccak256,
+  parseAbi,
+  toBytes,
+  type Address,
+  type Hex,
+} from "viem";
 
 export const TRUSTED_BSC_TESTNET_MANIFEST = {
   chainId: 97,
@@ -46,35 +56,126 @@ export const CUSTOM_ERROR_SELECTORS = {
   LaunchLocked: keccak256(toBytes("LaunchLocked()")).slice(0, 10) as Hex,
 } as const;
 
+export const CORE_EVENT_TOPICS = {
+  TradeExecuted: keccak256(
+    toBytes(
+      "TradeExecuted(address,address,uint256,bool,address,address,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"
+    )
+  ),
+  PhaseTransition: keccak256(toBytes("PhaseTransition(address,uint8,uint8,address)")),
+  MigrateExecuted: keccak256(
+    toBytes("MigrateExecuted(uint256,address,address,address,address,bytes8,uint256,uint256,bytes32,uint8,bytes)")
+  ),
+} as const;
+
+const CORE_EVENTS_ABI = parseAbi([
+  "event TradeExecuted(address indexed token,address indexed trader,uint256 indexed presetId,bool isBuy,address quoteAsset,address vault,uint256 requestedTokenAmount,uint256 tokenAmount,uint256 curveQuoteAmount,uint256 traderQuoteAmount,uint256 lastPrice,uint256 slippageLimit,uint256 protocolFee,uint256 taxFee,uint256 devFee,uint256 antiSniperFee,uint256 totalRaised,uint256 remainingForSale)",
+  "event PhaseTransition(address indexed token,uint8 from,uint8 to,address operator)",
+  "event MigrateExecuted(uint256 indexed presetId,address indexed caller,address indexed token,address vault,address migrateModule,bytes8 migrateTagId,uint256 totalRaised,uint256 remainingForSale,bytes32 hookDataHash,uint8 migratedDataVersion,bytes encodedMigratedData)",
+]);
+
 export type ExpectedCustomErrorName = keyof typeof CUSTOM_ERROR_SELECTORS;
 
+const NON_REVERT_RPC_ERROR_NAMES = new Set([
+  "InvalidParamsRpcError",
+  "InvalidInputRpcError",
+  "InvalidRequestRpcError",
+  "ParseRpcError",
+  "MethodNotFoundRpcError",
+  "MethodNotSupportedRpcError",
+  "InternalRpcError",
+  "ResourceNotFoundRpcError",
+  "ResourceUnavailableRpcError",
+  "LimitExceededRpcError",
+  "HttpRequestError",
+  "TimeoutError",
+  "WebSocketRequestError",
+  "RpcRequestError",
+]);
+
+function isNonRevertRpcNode(rec: Record<string, unknown>): boolean {
+  const name = typeof rec.name === "string" ? rec.name : "";
+  if (NON_REVERT_RPC_ERROR_NAMES.has(name)) return true;
+  const code = typeof rec.code === "number" ? rec.code : undefined;
+  // Standard JSON-RPC transport / parameter / server error codes (never EVM execution reverts).
+  if (code !== undefined && code !== 3 && code !== -32000 && code !== -32015) {
+    return true;
+  }
+  if (code === -32000) {
+    const msg = `${typeof rec.shortMessage === "string" ? rec.shortMessage : ""} ${typeof rec.message === "string" ? rec.message : ""}`;
+    if (!/revert/i.test(msg)) return true;
+  }
+  return false;
+}
+
+function isAuthenticRevertNode(rec: Record<string, unknown>): boolean {
+  if (isNonRevertRpcNode(rec)) return false;
+  const name = typeof rec.name === "string" ? rec.name : "";
+  if (name === "ContractFunctionRevertedError" || name === "RawContractError") {
+    return true;
+  }
+  const code = typeof rec.code === "number" ? rec.code : undefined;
+  if (code === 3 || code === -32015) return true;
+  if (code === -32000) {
+    const msg = `${typeof rec.shortMessage === "string" ? rec.shortMessage : ""} ${typeof rec.message === "string" ? rec.message : ""}`;
+    return /execution reverted|reverted/i.test(msg);
+  }
+  return false;
+}
+
+function readHexDataFromNode(rec: Record<string, unknown>): Hex | null {
+  for (const key of ["raw", "data"]) {
+    const val = rec[key];
+    if (typeof val === "string" && /^0x[0-9a-fA-F]{8,}$/.test(val)) {
+      return val.toLowerCase() as Hex;
+    }
+    if (val && typeof val === "object" && typeof (val as Record<string, unknown>).data === "string") {
+      const inner = (val as Record<string, unknown>).data as string;
+      if (/^0x[0-9a-fA-F]{8,}$/.test(inner)) {
+        return inner.toLowerCase() as Hex;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts raw EVM revert data ONLY from an authentic contract-revert error chain.
+ * Explicitly rejects non-revert JSON-RPC metadata (e.g. -32602 InvalidParams with arbitrary `.data`).
+ */
 export function extractRevertDataHex(err: unknown): Hex | null {
+  const chain: Record<string, unknown>[] = [];
   const seen = new Set<unknown>();
   let cur: unknown = err;
   while (cur && typeof cur === "object" && !seen.has(cur)) {
     seen.add(cur);
     const rec = cur as Record<string, unknown>;
-    for (const key of ["raw", "data"]) {
-      const val = rec[key];
-      if (typeof val === "string" && /^0x[0-9a-fA-F]{8,}$/.test(val)) {
-        return val.toLowerCase() as Hex;
-      }
-      if (val && typeof val === "object" && typeof (val as Record<string, unknown>).data === "string") {
-        const inner = (val as Record<string, unknown>).data as string;
-        if (/^0x[0-9a-fA-F]{8,}$/.test(inner)) {
-          return inner.toLowerCase() as Hex;
-        }
-      }
-    }
+    chain.push(rec);
     cur = rec.cause;
   }
+
+  // First: if ANY node in the error chain is an explicit non-revert RPC/transport error, reject immediately.
+  for (const node of chain) {
+    if (isNonRevertRpcNode(node)) {
+      return null;
+    }
+  }
+
+  // Second: extract revert hex ONLY from a node explicitly classified as an authentic EVM revert.
+  for (const node of chain) {
+    if (isAuthenticRevertNode(node)) {
+      const hex = readHexDataFromNode(node);
+      if (hex) return hex;
+    }
+  }
+
   return null;
 }
 
 /**
  * Executes `fn` expecting an exact EVM custom error selector.
  * - If `fn` succeeds -> throws `ExpectedRevertButSucceeded` OUTSIDE any catch block.
- * - If `fn` fails with RPC timeout / network / unknown error -> rethrows `UnexpectedNonRevertError`.
+ * - If `fn` fails with RPC timeout / InvalidParams (-32602) / non-revert error -> throws `UnexpectedNonRevertError`.
  * - If `fn` reverts with a different selector -> throws `UnexpectedRevertSelector`.
  */
 export async function assertExactCustomError(
@@ -110,7 +211,7 @@ export async function assertExactCustomError(
 }
 
 /**
- * Evaluates a locked-window `Tools.estimate*` call without conflating non-zero returns or RPC failures with reverts.
+ * Evaluates a locked-window `Tools.estimate*` call without conflating non-zero returns or RPC errors with reverts.
  */
 export async function observeLockedEstimate(
   label: string,
@@ -139,6 +240,143 @@ export async function observeLockedEstimate(
     throw new Error(`UnexpectedNonRevertError(${label}): estimate failed without revert data: ${String(caught)}`);
   }
   return { label, outcome: "reverted", selector: rawData.slice(0, 10).toLowerCase() as Hex, rawData };
+}
+
+export type RawLogEntry = { address: Address; data: Hex; topics: readonly Hex[] };
+
+/**
+ * Strictly verifies that `coreAddr` emitted EXACTLY 1 `TradeExecuted` log matching `(expectedToken, expectedPool)`.
+ * Pre-filters by `(emitter, topic0)` and NEVER wraps decoding or assertions in try/catch.
+ */
+export function verifySinglePoolTradeExecuted(
+  logs: readonly RawLogEntry[],
+  coreAddr: Address,
+  expectedToken: Address,
+  expectedPool: Address
+): number {
+  const normCore = getAddress(coreAddr).toLowerCase();
+  const normToken = getAddress(expectedToken);
+  const normPool = getAddress(expectedPool);
+
+  let count = 0;
+  for (const log of logs) {
+    if (log.address.toLowerCase() !== normCore) continue;
+    if (log.topics[0]?.toLowerCase() !== CORE_EVENT_TOPICS.TradeExecuted.toLowerCase()) continue;
+
+    const decoded = decodeEventLog({
+      abi: CORE_EVENTS_ABI,
+      eventName: "TradeExecuted",
+      data: log.data,
+      topics: log.topics as [Hex, ...Hex[]],
+    });
+    const args = decoded.args as { token: Address; trader: Address };
+    if (getAddress(args.token) !== normToken) {
+      throw new Error(`TradeExecutedMismatch: wrong token ${args.token} != ${normToken}`);
+    }
+    if (getAddress(args.trader) !== normPool) {
+      throw new Error(`TradeExecutedMismatch: wrong trader ${args.trader} != ${normPool}`);
+    }
+    count++;
+  }
+  if (count !== 1) {
+    throw new Error(`TradeExecutedCountMismatch: expected 1, got ${count}`);
+  }
+  return count;
+}
+
+/**
+ * Strictly verifies all Core graduation logs (`TradeExecuted`, `PhaseTransition`, `MigrateExecuted`).
+ * Pre-filters by `(emitter, topic0)` so decode/assertion failures ALWAYS throw outward.
+ */
+export function verifyGraduationLogs(
+  logs: readonly RawLogEntry[],
+  expected: {
+    core: Address;
+    pool: Address;
+    presetId: bigint;
+    token: Address;
+    vault: Address;
+    migrateModule: Address;
+    migrateTagId: Hex;
+  }
+): { tradeExecutedCount: number; migrateExecutedCount: number; phases: string[]; migrateTagId: Hex; pair: Address } {
+  const tradeExecutedCount = verifySinglePoolTradeExecuted(logs, expected.core, expected.token, expected.pool);
+
+  const normCore = getAddress(expected.core).toLowerCase();
+  const normToken = getAddress(expected.token);
+  const normVault = getAddress(expected.vault);
+  const normMigMod = getAddress(expected.migrateModule);
+
+  const phases: string[] = [];
+  let migrateExecutedCount = 0;
+  let migrateTagId: Hex | undefined;
+  let pair: Address | undefined;
+
+  for (const log of logs) {
+    if (log.address.toLowerCase() !== normCore) continue;
+    const topic0 = log.topics[0]?.toLowerCase();
+
+    if (topic0 === CORE_EVENT_TOPICS.PhaseTransition.toLowerCase()) {
+      const decoded = decodeEventLog({
+        abi: CORE_EVENTS_ABI,
+        eventName: "PhaseTransition",
+        data: log.data,
+        topics: log.topics as [Hex, ...Hex[]],
+      });
+      const args = decoded.args as { token: Address; from: number; to: number };
+      if (getAddress(args.token) !== normToken) {
+        throw new Error(`PhaseTransitionMismatch: foreign token ${args.token} != ${normToken}`);
+      }
+      phases.push(`${args.from}->${args.to}`);
+    } else if (topic0 === CORE_EVENT_TOPICS.MigrateExecuted.toLowerCase()) {
+      migrateExecutedCount++;
+      const decoded = decodeEventLog({
+        abi: CORE_EVENTS_ABI,
+        eventName: "MigrateExecuted",
+        data: log.data,
+        topics: log.topics as [Hex, ...Hex[]],
+      });
+      const args = decoded.args as {
+        presetId: bigint;
+        token: Address;
+        vault: Address;
+        migrateModule: Address;
+        migrateTagId: Hex;
+        migratedDataVersion: number;
+        encodedMigratedData: Hex;
+      };
+      if (args.presetId !== expected.presetId) {
+        throw new Error(`MigrateExecutedMismatch: presetId ${args.presetId} != ${expected.presetId}`);
+      }
+      if (getAddress(args.token) !== normToken) {
+        throw new Error(`MigrateExecutedMismatch: token ${args.token} != ${normToken}`);
+      }
+      if (getAddress(args.vault) !== normVault) {
+        throw new Error(`MigrateExecutedMismatch: vault ${args.vault} != ${normVault}`);
+      }
+      if (getAddress(args.migrateModule) !== normMigMod) {
+        throw new Error(`MigrateExecutedMismatch: migrateModule ${args.migrateModule} != ${normMigMod}`);
+      }
+      if (args.migrateTagId.toLowerCase() !== expected.migrateTagId.toLowerCase()) {
+        throw new Error(`MigrateExecutedMismatch: migrateTagId ${args.migrateTagId} != ${expected.migrateTagId}`);
+      }
+      if (args.migratedDataVersion !== 1) {
+        throw new Error(`MigrateExecutedMismatch: migratedDataVersion ${args.migratedDataVersion} != 1`);
+      }
+      migrateTagId = args.migrateTagId;
+      const [decodedPair] = decodeAbiParameters([{ type: "address" }], args.encodedMigratedData);
+      pair = getAddress(decodedPair);
+    }
+  }
+
+  if (migrateExecutedCount !== 1 || !migrateTagId || !pair) {
+    throw new Error(`MigrateExecutedCountMismatch: expected 1, got ${migrateExecutedCount}`);
+  }
+  if (phases.join(",") !== "1->5,5->2,2->3") {
+    throw new Error(`PhaseSequenceMismatch: expected 1->5,5->2,2->3, got ${phases.join(",")}`);
+  }
+
+  return { tradeExecutedCount, migrateExecutedCount, phases, migrateTagId, pair };
 }
 
 export function assertDistinctRoles(roles: Record<string, Address>): void {
