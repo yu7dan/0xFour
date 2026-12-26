@@ -66,6 +66,8 @@ function main() {
     "packages/sdk/package.json",
     "packages/openfour-widget/package.json",
     "examples/four-meme-host-demo/package.json",
+    "apps/keeper-relayer/package.json",
+    "apps/web/package.json",
   ];
   const graph = new Map<string, string[]>();
   for (const rel of pkgPaths) {
