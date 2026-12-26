@@ -1,0 +1,50 @@
+{
+  "circuit": "ZeroXFourClaimV1",
+  "protocolVersion": 1,
+  "depth": 12,
+  "publicSignalsOrder": [
+    "finalRoot",
+    "D_L",
+    "nullifier",
+    "tier",
+    "recipient",
+    "relayerPacked",
+    "bind"
+  ],
+  "nConstraints": 9854,
+  "nPubInputs": 7,
+  "nOutputs": 0,
+  "setupSource": "deterministic-dev-testnet-only-NOT-FOR-MAINNET",
+  "ptauPower": 14,
+  "setup": {
+    "ceremony": "deterministic-dev-testnet-only-NOT-FOR-MAINNET",
+    "ptau": {
+      "power": 14,
+      "file": "pot14_final.ptau",
+      "sha256": "0xa61a1c6d47f55aea43c691115992e15a9bb6c75242e4fa9236dbf66b4fdd7874",
+      "phase1Source": "snarkjs powersOfTau.newAccumulator(bn128, 14) + single dev contribution + preparePhase2 (remote Hermez ptau returned HTTP 403)",
+      "contributionName": "0xFour-v3-dev-testnet-ptau-contribution"
+    },
+    "phase2": {
+      "source": "snarkjs zKey.newZKey(claim.r1cs, pot14_final.ptau) + single dev zKey.contribute",
+      "contributionName": "0xFour-v3-dev-testnet-phase2",
+      "zkeyDownloadUrl": "https://github.com/yu7dan/0xFour/releases/download/circuits-v1/claim_final.zkey"
+    }
+  },
+  "toolchain": {
+    "circom": "circom compiler 2.2.3",
+    "node": "v24.22.3",
+    "snarkjs": "0.7.6",
+    "circomlib": "2.0.5",
+    "circomlibjs": "0.1.7"
+  },
+  "hashes": {
+    "r1cs": "0x7ac8330b725068e93a16f491e4a6e85dfac7ed38479714298541f97ed576fecd",
+    "wasm": "0x42ff1a1be3b7b673dcebbb576fa72604e0b621128536f83ac65906a0779fc6d9",
+    "ptau": "0xa61a1c6d47f55aea43c691115992e15a9bb6c75242e4fa9236dbf66b4fdd7874",
+    "zkey": "0x058c4cb13c837062c4e6fc98f31c89a179ca09f95cf9e89b7a3da439f4a54f18",
+    "verificationKey": "0xcf9a2d7e3d2c77baffae31f6d7996cdb90c76fb7e6fd6e97d2a94efc0ff7da08",
+    "verifierSol": "0x9aa07e554bb00ff748d53210f5c8493fc34fa85e2dee7aee07b6f4a1c8fafbb9",
+    "poseidon2BytecodeSol": "0xd40ad4ac0aa00a0cf5b6df8f9d8ec4416968c7f88bb508bd48d5553beb1af40c"
+  }
+}

@@ -8,7 +8,12 @@ optimizer = true
 optimizer_runs = 200
 via_ir = true
 ffi = false
-fs_permissions = [{ access = "read-write", path = "../../evidence/gate05-fork" }]
+gas_limit = "18446744073709551615"
+fs_permissions = [
+  { access = "read-write", path = "../../evidence/gate05-fork" },
+  { access = "read-write", path = "../../evidence/gate1" },
+  { access = "read", path = "../circuits/vectors" }
+]
 remappings = [
   "@openzeppelin/contracts/=node_modules/@openzeppelin/contracts/",
   "forge-std/=node_modules/forge-std/src/"

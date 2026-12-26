@@ -1,0 +1,30 @@
+{
+  "name": "@0xfour/circuits",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsx scripts/build-circuits.ts",
+    "fetch:zkey": "tsx scripts/fetch-zkey.ts",
+    "ceremony:setup": "tsx scripts/setup-circuits.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx scripts/test-vectors-and-mutations.ts"
+  },
+  "dependencies": {
+    "circomlib": "^2.0.5",
+    "circomlibjs": "^0.1.7",
+    "snarkjs": "^0.7.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}
