@@ -414,13 +414,13 @@ contract OpenFourSpikeForkTest is Test {
 
         address token = _createDefaultLaunch(0.5 ether, 0.05 ether, 0.10 ether, 1e15);
 
-        // 6 locked-window Tools.estimate* observations (external trader & pool) must return zero quotes.
-        (uint256 p1, uint256 t1) = _assertZeroLockedEstimate(token, sniper, true, false, 1_000_000 ether);
-        (uint256 p2, uint256 t2) = _assertZeroLockedEstimate(token, sniper, true, true, 0.05 ether);
-        (uint256 p3, uint256 t3) = _assertZeroLockedEstimate(token, sniper, false, false, 1_000_000 ether);
-        (uint256 p4, uint256 t4) = _assertZeroLockedEstimate(token, address(pool), true, false, 1_000_000 ether);
-        (uint256 p5, uint256 t5) = _assertZeroLockedEstimate(token, address(pool), true, true, 0.05 ether);
-        (uint256 p6, uint256 t6) = _assertZeroLockedEstimate(token, address(pool), false, false, 1_000_000 ether);
+        // 6 locked-window Tools.estimate* observations (external trader & pool) faithfully recording return vs revert.
+        string memory obs1 = _observeLockedEstimate("external.estimateBuy", token, sniper, true, false, 1_000_000 ether);
+        string memory obs2 = _observeLockedEstimate("external.estimateBuyByBudget", token, sniper, true, true, 0.05 ether);
+        string memory obs3 = _observeLockedEstimate("external.estimateSell", token, sniper, false, false, 1_000_000 ether);
+        string memory obs4 = _observeLockedEstimate("pool.estimateBuy", token, address(pool), true, false, 1_000_000 ether);
+        string memory obs5 = _observeLockedEstimate("pool.estimateBuyByBudget", token, address(pool), true, true, 0.05 ether);
+        string memory obs6 = _observeLockedEstimate("pool.estimateSell", token, address(pool), false, false, 1_000_000 ether);
 
         // Verify TradeModule returns LaunchLocked directly AND Core rejects both buy & buyByBudget.
         OpenFourTypes.TradeResult memory directEval = IOpenFourTradeModule(IOpenFourToken(token).tradeModule())
@@ -483,12 +483,12 @@ contract OpenFourSpikeForkTest is Test {
                 "{\n  \"forkBlock\": ",
                 vm.toString(block.number),
                 ",\n  \"slot0EmptyNormalized\": true,\n  \"slot1EmptyNormalized\": true,\n  \"observations\": [\n",
-                "    {\"label\":\"external.estimateBuy\",\"userPays\":\"", vm.toString(p1), "\",\"tokenAmount\":\"", vm.toString(t1), "\"},\n",
-                "    {\"label\":\"external.estimateBuyByBudget\",\"userPays\":\"", vm.toString(p2), "\",\"tokenAmount\":\"", vm.toString(t2), "\"},\n",
-                "    {\"label\":\"external.estimateSell\",\"userPays\":\"", vm.toString(p3), "\",\"tokenAmount\":\"", vm.toString(t3), "\"},\n",
-                "    {\"label\":\"pool.estimateBuy\",\"userPays\":\"", vm.toString(p4), "\",\"tokenAmount\":\"", vm.toString(t4), "\"},\n",
-                "    {\"label\":\"pool.estimateBuyByBudget\",\"userPays\":\"", vm.toString(p5), "\",\"tokenAmount\":\"", vm.toString(t5), "\"},\n",
-                "    {\"label\":\"pool.estimateSell\",\"userPays\":\"", vm.toString(p6), "\",\"tokenAmount\":\"", vm.toString(t6), "\"}\n  ]\n}\n"
+                "    ", obs1, ",\n",
+                "    ", obs2, ",\n",
+                "    ", obs3, ",\n",
+                "    ", obs4, ",\n",
+                "    ", obs5, ",\n",
+                "    ", obs6, "\n  ]\n}\n"
             )
         );
         vm.writeFile(
@@ -513,13 +513,14 @@ contract OpenFourSpikeForkTest is Test {
         );
     }
 
-    function _assertZeroLockedEstimate(
+    function _observeLockedEstimate(
+        string memory label,
         address token,
         address trader,
         bool isBuy,
         bool byBudget,
         uint256 amt
-    ) internal returns (uint256 userPays, uint256 tokenAmount) {
+    ) internal returns (string memory jsonRow) {
         bytes memory data;
         if (isBuy && byBudget) {
             data = abi.encodeCall(IOpenFourTools.estimateBuyByBudget, (token, trader, amt, 0, ""));
@@ -533,9 +534,14 @@ contract OpenFourSpikeForkTest is Test {
             TradeEstimate memory est = abi.decode(ret, (TradeEstimate));
             assertEq(est.userPays, 0, "OF-1: locked estimate returned non-zero userPays");
             assertEq(est.tokenAmount, 0, "OF-1: locked estimate returned non-zero tokenAmount");
-            return (est.userPays, est.tokenAmount);
+            return string.concat(
+                "{\"label\":\"", label, "\",\"outcome\":\"returned_zero\",\"userPays\":\"0\",\"tokenAmount\":\"0\"}"
+            );
         }
-        return (0, 0);
+        bytes4 sel = ret.length >= 4 ? bytes4(ret) : bytes4(0);
+        return string.concat(
+            "{\"label\":\"", label, "\",\"outcome\":\"reverted\",\"selector\":\"", vm.toString(sel), "\"}"
+        );
     }
 
     /// @notice OF-2: Identical validly signed createToken requests differing ONLY in requestId & presaleQuote.
@@ -590,7 +596,8 @@ contract OpenFourSpikeForkTest is Test {
         assertFalse(innerEval.allowed);
         assertEq(innerEval.revertData, abi.encodeWithSelector(ZeroXFourTradeModule.LaunchLocked.selector));
 
-        // Revert to clean pre-state and test identical name/symbol/params changing ONLY requestId & presaleQuote!
+        // Negative: identical name/symbol/params changing ONLY requestId & presaleQuote!
+        // Capture exact low-level revert bytes from Core.createToken so the actual negative call revert is recorded.
         vm.revertToState(snap);
 
         bytes memory presaleArgs = _buildCreateArgs(
@@ -607,9 +614,11 @@ contract OpenFourSpikeForkTest is Test {
         uint256 creatorBalBefore = creator.balance;
 
         vm.prank(creator);
-        vm.expectRevert(IOpenFourErrors.CoreErrTradeRejected.selector);
-        core.createToken{value: 0.05 ether}(presaleArgs, presaleSig);
-
+        (bool negOk, bytes memory negRet) = address(core).call{value: 0.05 ether}(
+            abi.encodeCall(IOpenFourCore.createToken, (presaleArgs, presaleSig))
+        );
+        assertFalse(negOk, "OF-2: presale createToken unexpectedly succeeded");
+        assertEq(bytes4(negRet), IOpenFourErrors.CoreErrTradeRejected.selector, "OF-2: unexpected revert selector");
         assertEq(creator.balance, creatorBalBefore, "OF-2: creator funds retained after revert");
 
         vm.createDir("../../evidence/gate05-fork/OF-2", true);
@@ -619,7 +628,14 @@ contract OpenFourSpikeForkTest is Test {
         );
         vm.writeFile(
             "../../evidence/gate05-fork/OF-2/rejection-trace.json",
-            "{\"requestId\":2002,\"presaleQuote\":\"50000000000000000\",\"innerTradeAllowed\":false,\"innerRevertData\":\"0x32da8005 (LaunchLocked)\",\"outerCoreRevert\":\"CoreErrTradeRejected\",\"survivingToken\":false,\"retainedCreatorFunds\":\"0\"}\n"
+            string.concat(
+                "{\"negativeCreateCall\":{\"requestId\":2002,\"presaleQuote\":\"50000000000000000\",\"reverted\":true,\"outerRevertData\":\"",
+                vm.toString(negRet),
+                "\",\"outerError\":\"CoreErrTradeRejected\",\"survivingToken\":false,\"retainedCreatorFunds\":\"0\"},",
+                "\"controlTradeModuleDirectCheck\":{\"allowed\":false,\"revertData\":\"",
+                vm.toString(innerEval.revertData),
+                "\",\"error\":\"LaunchLocked\"}}\n"
+            )
         );
         vm.writeFile(
             "../../evidence/gate05-fork/OF-2/result.json",
@@ -649,6 +665,7 @@ contract OpenFourSpikeForkTest is Test {
         assertEq(ceil110K, 111099999999999996, "OF-3: ceil(110K/100) mismatch");
 
         uint256[4] memory budgets = [fullCostK - 1, fullCostK, fullCostK + 1, ceil110K];
+        uint256[4] memory measuredChanges;
         string[4] memory labels = ["K-1", "K", "K+1", "ceil(110%K)"];
         string memory jsonRows = "";
 
@@ -692,6 +709,7 @@ contract OpenFourSpikeForkTest is Test {
             assertEq(tAcq, cdI.batchExecutedAmount(), "OF-3: T != hook.executedAmount");
             assertEq(stI.curveQuote, cdI.batchCurveQuote(), "OF-3: Q != hook.curveQuote");
             assertLe((pSpent - stI.curveQuote) * 10_000, stI.curveQuote * uint256(stI.maxFeeBps), "OF-3: fee cap");
+            measuredChanges[i] = u - pSpent;
 
             if (i == 0) {
                 assertEq(uint256(ph), uint256(OpenFourTypes.Phase.Trading), "OF-3 K-1: expected Trading");
@@ -709,22 +727,47 @@ contract OpenFourSpikeForkTest is Test {
             jsonRows = string.concat(
                 jsonRows,
                 "    {\"tier\":\"", labels[i], "\",\"U\":\"", vm.toString(u),
-                "\",\"P\":\"", vm.toString(pSpent), "\",\"change\":\"", vm.toString(u - pSpent),
+                "\",\"P\":\"", vm.toString(pSpent), "\",\"change\":\"", vm.toString(measuredChanges[i]),
                 "\",\"Q\":\"", vm.toString(stI.curveQuote), "\",\"T\":\"", vm.toString(tAcq),
                 "\",\"phase\":", vm.toString(uint256(ph)), ",\"remaining\":\"", vm.toString(rem), "\"}"
             );
         }
 
+        // Also execute the unreachable minOut negative check BEFORE emitting OF-3 PASS!
+        vm.revertToState(commonSnap);
+        address minOutTok = _createDefaultLaunch(0.5 ether, 0.05 ether, 0.10 ether, 1);
+        vm.prank(alice);
+        pool.join{value: 0.05 ether}(minOutTok);
+        vm.prank(bob);
+        pool.join{value: 0.05 ether}(minOutTok);
+        vm.prank(carol);
+        pool.join{value: 0.05 ether}(minOutTok);
+        vm.warp(block.timestamp + 301);
+
+        uint256 minOutBalBefore = address(pool).balance;
+        vm.expectRevert(IOpenFourErrors.CoreErrSlippage.selector);
+        pool.finalize(minOutTok);
+        assertEq(address(pool).balance, minOutBalBefore);
+        ZeroXFourSpikePool.LaunchState memory minOutSt = pool.getLaunch(minOutTok);
+        assertEq(uint256(minOutSt.status), uint256(ZeroXFourSpikePool.Status.Active));
+        assertFalse(IZeroXFourCustomData(minOutSt.customData).batchExecuted());
+
         vm.createDir("../../evidence/gate05-fork/OF-3", true);
         vm.writeFile(
             "../../evidence/gate05-fork/OF-3/capacity.json",
-            string.concat("{\n  \"fullCostK\": \"", vm.toString(fullCostK), "\",\n  \"tiers\": [\n", jsonRows, "\n  ]\n}\n")
+            string.concat(
+                "{\n  \"fullCostK\": \"", vm.toString(fullCostK),
+                "\",\n  \"minOutRevertVerified\": \"CoreErrSlippage\",\n  \"tiers\": [\n",
+                jsonRows, "\n  ]\n}\n"
+            )
         );
         vm.writeFile(
             "../../evidence/gate05-fork/OF-3/changes.json",
             string.concat(
-                "{\"K+1_change\":\"1\",\"ceil110K_change\":\"",
-                vm.toString(ceil110K - fullCostK),
+                "{\"K-1_change\":\"", vm.toString(measuredChanges[0]),
+                "\",\"K_change\":\"", vm.toString(measuredChanges[1]),
+                "\",\"K+1_change\":\"", vm.toString(measuredChanges[2]),
+                "\",\"ceil110K_change\":\"", vm.toString(measuredChanges[3]),
                 "\",\"selectedPath\":\"Core.buyByBudget\"}\n"
             )
         );

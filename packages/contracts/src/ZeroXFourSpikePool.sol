@@ -13,6 +13,11 @@ import {OpenFourTypes} from "./openfour/libraries/OpenFourTypes.sol";
 import {IZeroXFourCustomData} from "./interfaces/IZeroXFourCustomData.sol";
 import {IZeroXFourLaunchPool} from "./interfaces/IZeroXFourLaunchPool.sol";
 
+interface IZeroXFourPresetValidatorView {
+    function trustedPool() external view returns (address);
+    function wrappedNative() external view returns (address);
+}
+
 /// @title ZeroXFourSpikePool
 /// @notice Minimal Gate 0.5 settlement pool validating OpenFour 7-slot binding, locked-window buys,
 ///         single atomic batch execution (buyByBudget), P/T/Q reconciliation, N<3 cancel, and dust accounting.
@@ -39,8 +44,13 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
 
     struct LaunchState {
         Status status;
-        address customData;
+        address validator;
+        address tokenModule;
         address vault;
+        address curveModule;
+        address tradeModule;
+        address migrateModule;
+        address customData;
         uint256 launchId;
         uint256 initialSaleAmount;
         uint256 denomination;
@@ -194,9 +204,17 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
         }
         if (maxSupply <= saleAmount || saleAmount == 0) revert UntrustedToken("bad supply");
 
-        // Verify Preset metadata, active flag, validator, and 7-slot Registry records & versions.
+        // Verify Preset metadata, active flag, validator identity/binding, and 7-slot Registry records & versions.
         OpenFourTypes.Preset memory preset = registry.getPreset(trustedPresetId);
-        if (!preset.active || preset.validator == address(0)) revert UntrustedToken("preset inactive or unvalidated");
+        if (!preset.active || preset.validator == address(0) || preset.validator.code.length == 0) {
+            revert UntrustedToken("preset inactive or unvalidated");
+        }
+        if (
+            IZeroXFourPresetValidatorView(preset.validator).trustedPool() != address(this)
+                || IZeroXFourPresetValidatorView(preset.validator).wrappedNative() != wrappedNative
+        ) {
+            revert UntrustedToken("untrusted preset validator");
+        }
         IOpenFourRegistry.TokenImplRecord memory tokRec = registry.getTokenImpl(preset.tokenImplId);
         if (tokRec.implementation == address(0)) revert UntrustedToken("missing tokenImpl");
 
@@ -247,8 +265,13 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
         if (launchId >= BN254_FR) revert UntrustedToken("launchId >= Fr");
 
         st.status = Status.Active;
-        st.customData = customData;
+        st.validator = preset.validator;
+        st.tokenModule = tokenModule;
         st.vault = vault;
+        st.curveModule = curveModule;
+        st.tradeModule = tradeModule;
+        st.migrateModule = migrateModule;
+        st.customData = customData;
         st.launchId = launchId;
         st.initialSaleAmount = saleAmount;
         st.denomination = cd.denomination();
@@ -293,8 +316,9 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
         }
     }
 
-    /// @dev Re-verifies live trading preconditions before accepting deposits (`join`) or executing
-    ///      a qualified batch purchase (`finalize` with N >= 3). Never called on cancel or refund paths.
+    /// @dev Re-verifies live trading preconditions against the FULL bound 7-slot + validator snapshot
+    ///      before accepting deposits (`join`) or executing a qualified batch purchase (`finalize` with N >= 3).
+    ///      Never called on cancel or refund paths.
     function _requireLiveTradingPreconditions(address token, LaunchState storage st) internal view {
         (
             ,
@@ -308,10 +332,10 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
             ,
             address quoteAsset,
             address vault,
-            ,
-            ,
-            ,
-            ,
+            address curveModule,
+            address tradeModule,
+            address migrateModule,
+            address tokenModule,
             address customData,
             ,
             bool exists,
@@ -323,8 +347,15 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
         if (presetId != trustedPresetId || antiSniperEnabled || quoteAsset != wrappedNative) {
             revert UntrustedToken("core config drifted");
         }
-        if (vault != st.vault || customData != st.customData) revert UntrustedToken("slot drifted");
-        if (!registry.isPresetActive(trustedPresetId)) revert UntrustedToken("preset inactive");
+        if (
+            tokenModule != st.tokenModule || vault != st.vault || curveModule != st.curveModule
+                || tradeModule != st.tradeModule || migrateModule != st.migrateModule || customData != st.customData
+        ) {
+            revert UntrustedToken("slot drifted");
+        }
+        OpenFourTypes.Preset memory preset = registry.getPreset(trustedPresetId);
+        if (!preset.active) revert UntrustedToken("preset inactive");
+        if (preset.validator != st.validator) revert UntrustedToken("validator drifted");
 
         IOpenFourVault v = IOpenFourVault(st.vault);
         if (v.phase() != OpenFourTypes.Phase.Trading) revert UntrustedToken("vault not Trading");

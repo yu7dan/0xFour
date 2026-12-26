@@ -1,16 +1,9 @@
 /**
  * Gate 0.5 Live BSC Testnet Harness (OF-1, OF-2, OF-3, OF-4).
  *
- * 1. Verifies chainId=97, project-dedicated test accounts, live official OpenFour
- *    ERC-1967 implementation addresses + bytecode hashes, and WBNB.
- * 2. Deploys a fresh developer-owned ERC1967Proxy set reusing official implementations,
- *    wires Registry / FeeRouter / CreateDeployer / Core / Tools, copies 5/7 official slots,
- *    and registers our 2 custom modules (TRADE_0XFOUR_V1 + CUSTOM_DATA_0XFOUR_V1),
- *    ZeroXFourPresetValidator, ZeroXFourSpikePool, and Preset 9004001.
- * 3. Executes live 3-confirmation transactions for OF-1, OF-2, OF-3 (K-1, K, K+1, ceil(110%K)
- *    + minOut revert), and OF-4 (atomic PCS V2 graduation + PhaseTransition 1->5->2->3 + pair reserves).
- * 4. Fails with non-zero exit code on ANY unmet assertion or insufficient funding (writing honest
- *    NOT RUN records when unfunded). Never mutates official OpenFour proxies.
+ * Uses strict pinned manifest verification (`TRUSTED_BSC_TESTNET_MANIFEST`), pairwise-distinct
+ * role checks, exact custom-error selector decoding (`assertExactCustomError`), and full
+ * 3-confirmation receipt + event reconciliation matching `OpenFourSpikeForkTest`.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -38,23 +31,19 @@ import {
 } from "viem";
 import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import { bscTestnet } from "viem/chains";
+import {
+  assertDistinctRoles,
+  assertExactCustomError,
+  assertManifestMatches,
+  observeLockedEstimate,
+  TRUSTED_BSC_TESTNET_MANIFEST,
+} from "./gate05-assertions";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 dotenv.config({ path: path.join(REPO_ROOT, ".env") });
 
 const ERC1967_IMPL_SLOT =
   "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc" as Hex;
-
-const OFFICIAL_SRC = {
-  registry: "0xE5014c0616e528B0ABF7CC120A58032c1FbE7060" as Address,
-  feeRouter: "0x5BEA99298A6E731897ef2516EafC1f0289e0cc87" as Address,
-  core: "0xd6DAC7815A3B007822E0829bcDB3f193041285Db" as Address,
-  createDeployer: "0x8B67c37f17856B13Ff86A33Cc5386bC0A589D37B" as Address,
-  tools: "0xdECbE01E91A3c0Abf841d3E32c1587a3b62E38c6" as Address,
-  bondingPresetId: 1778027615722n,
-  pcsV2Factory: "0x6725F303b657a9451d8BA641348b6761A6CC7a17" as Address,
-  expectedMigrateTagId: "0x37d2350f0b6e04f0" as Hex,
-};
 
 const PRESET_ID = 9004001n;
 const GAS_PRICE = 100_000_000n; // 0.1 gwei on BSC Testnet
@@ -118,6 +107,14 @@ const VAULT_ABI = parseAbi([
   "function remainingForSale() view returns (uint256)",
 ]);
 
+const CUSTOM_DATA_VIEW_ABI = parseAbi([
+  "function batchExecuted() view returns (bool)",
+  "function batchExecutedAmount() view returns (uint256)",
+  "function batchTraderQuote() view returns (uint256)",
+  "function batchCurveQuote() view returns (uint256)",
+]);
+
+const TOKEN_VIEW_ABI = parseAbi(["function migrateModule() view returns (address)"]);
 const PCS_FACTORY_ABI = parseAbi(["function getPair(address tokenA,address tokenB) view returns (address)"]);
 const PCS_PAIR_ABI = parseAbi([
   "function token0() view returns (address)",
@@ -168,7 +165,6 @@ async function main() {
   const rpcUrl = process.env.BSC_TESTNET_RPC_URL || "https://bsc-testnet.publicnode.com";
   const publicClient = createPublicClient({ chain: bscTestnet, transport: http(rpcUrl) });
   const chainId = await publicClient.getChainId();
-  assert(chainId === 97, `Expected BSC Testnet chainId=97, got ${chainId}`);
 
   const deployer = privateKeyToAccount(requireEnvKey("DEPLOYER_PRIVATE_KEY"));
   const signer = privateKeyToAccount(requireEnvKey("SIGNER_PRIVATE_KEY"));
@@ -177,20 +173,42 @@ async function main() {
   const carol = privateKeyToAccount(requireEnvKey("TEST_CAROL_PRIVATE_KEY"));
   const sniper = privateKeyToAccount(requireEnvKey("TEST_SNIPER_PRIVATE_KEY"));
 
-  const protectedSet = new Set(Object.values(OFFICIAL_SRC).filter((v) => typeof v === "string" && v.length === 42).map((a) => String(a).toLowerCase()));
+  // Enforce strict pairwise-distinct role separation before any chain action.
+  assertDistinctRoles({
+    deployer: deployer.address,
+    signer: signer.address,
+    alice: alice.address,
+    bob: bob.address,
+    carol: carol.address,
+    sniper: sniper.address,
+  });
 
   const blockNumber = await publicClient.getBlockNumber();
   const bal = await publicClient.getBalance({ address: deployer.address });
   const wbnb = getAddress(
-    (await publicClient.readContract({ address: OFFICIAL_SRC.core, abi: CORE_ABI, functionName: "wrappedNative" })) as Address
+    (await publicClient.readContract({
+      address: TRUSTED_BSC_TESTNET_MANIFEST.official.core.proxy,
+      abi: CORE_ABI,
+      functionName: "wrappedNative",
+    })) as Address
   );
   const impls = {
-    registry: await readImplWithHash(publicClient, OFFICIAL_SRC.registry),
-    feeRouter: await readImplWithHash(publicClient, OFFICIAL_SRC.feeRouter),
-    core: await readImplWithHash(publicClient, OFFICIAL_SRC.core),
-    createDeployer: await readImplWithHash(publicClient, OFFICIAL_SRC.createDeployer),
-    tools: await readImplWithHash(publicClient, OFFICIAL_SRC.tools),
+    registry: await readImplWithHash(publicClient, TRUSTED_BSC_TESTNET_MANIFEST.official.registry.proxy),
+    feeRouter: await readImplWithHash(publicClient, TRUSTED_BSC_TESTNET_MANIFEST.official.feeRouter.proxy),
+    core: await readImplWithHash(publicClient, TRUSTED_BSC_TESTNET_MANIFEST.official.core.proxy),
+    createDeployer: await readImplWithHash(publicClient, TRUSTED_BSC_TESTNET_MANIFEST.official.createDeployer.proxy),
+    tools: await readImplWithHash(publicClient, TRUSTED_BSC_TESTNET_MANIFEST.official.tools.proxy),
   };
+
+  // Pin-verify chainId, WBNB, and all 5 official OpenFour implementation addresses + bytecode hashes.
+  assertManifestMatches({ chainId, wbnb, impls });
+
+  const protectedSet = new Set<string>([
+    ...Object.values(TRUSTED_BSC_TESTNET_MANIFEST.official).map((x) => x.proxy.toLowerCase()),
+    ...Object.values(TRUSTED_BSC_TESTNET_MANIFEST.official).map((x) => x.impl.toLowerCase()),
+    TRUSTED_BSC_TESTNET_MANIFEST.wbnb.toLowerCase(),
+    TRUSTED_BSC_TESTNET_MANIFEST.pcsV2Factory.toLowerCase(),
+  ]);
 
   const outBase = path.join(REPO_ROOT, "evidence/gate05-testnet");
   const minRequired = parseEther("1.8");
@@ -204,6 +222,7 @@ async function main() {
         deployer: deployer.address,
         balanceWei: bal,
         requiredWei: minRequired,
+        manifestVerified: true,
         status: "NOT RUN",
         reason: `Insufficient tBNB on ${deployer.address} (have ${formatEther(bal)}, need >= ${formatEther(minRequired)})`,
       });
@@ -230,7 +249,7 @@ async function main() {
     args: readonly unknown[] = [],
     value: bigint = 0n
   ) => {
-    assert(!protectedSet.has(address.toLowerCase()), `Refusing tx to official proxy ${address}`);
+    assert(!protectedSet.has(address.toLowerCase()), `Refusing tx to protected official address ${address}`);
     const hash = await wallet.writeContract({
       address,
       abi,
@@ -257,7 +276,7 @@ async function main() {
   const customArt = loadForgeArtifact("ZeroXFourCustomDataModule.sol", "ZeroXFourCustomDataModule");
   const validatorArt = loadForgeArtifact("ZeroXFourPresetValidator.sol", "ZeroXFourPresetValidator");
 
-  // 1. Deploy fresh isolated OpenFour proxy set reusing official BSC Testnet implementations.
+  // 1. Deploy fresh isolated OpenFour proxy set reusing official verified BSC Testnet implementations.
   const myRegistry = await deployContract(proxyArt.abi, proxyArt.bytecode, [
     impls.registry.address,
     encodeFunctionData({ abi: REGISTRY_ABI, functionName: "initialize" }),
@@ -292,7 +311,7 @@ async function main() {
   }
 
   const srcFeeCfg = (await publicClient.readContract({
-    address: OFFICIAL_SRC.feeRouter,
+    address: TRUSTED_BSC_TESTNET_MANIFEST.official.feeRouter.proxy,
     abi: FEE_ROUTER_ABI,
     functionName: "feeConfig",
   })) as readonly [number, number, number, number, number, bigint, bigint, bigint, bigint, bigint, bigint];
@@ -313,13 +332,13 @@ async function main() {
   ]);
 
   const srcPreset = (await publicClient.readContract({
-    address: OFFICIAL_SRC.registry,
+    address: TRUSTED_BSC_TESTNET_MANIFEST.official.registry.proxy,
     abi: REGISTRY_ABI,
     functionName: "getPreset",
-    args: [OFFICIAL_SRC.bondingPresetId],
+    args: [TRUSTED_BSC_TESTNET_MANIFEST.bondingPresetId],
   })) as { tokenImplId: Hex };
   const tokRec = (await publicClient.readContract({
-    address: OFFICIAL_SRC.registry,
+    address: TRUSTED_BSC_TESTNET_MANIFEST.official.registry.proxy,
     abi: REGISTRY_ABI,
     functionName: "getTokenImpl",
     args: [srcPreset.tokenImplId],
@@ -337,13 +356,13 @@ async function main() {
     [MOD_IDS.MIGRATE_BONDING, 4],
   ] as const) {
     const rec = (await publicClient.readContract({
-      address: OFFICIAL_SRC.registry,
+      address: TRUSTED_BSC_TESTNET_MANIFEST.official.registry.proxy,
       abi: REGISTRY_ABI,
       functionName: "getModule",
       args: [modId],
     })) as { metadata: { moduleId: Hex; version: string; name: string; description: string; author: Address; feeShareBps: number }; active: boolean };
     const modImpl = (await publicClient.readContract({
-      address: OFFICIAL_SRC.registry,
+      address: TRUSTED_BSC_TESTNET_MANIFEST.official.registry.proxy,
       abi: REGISTRY_ABI,
       functionName: "getModuleImplementation",
       args: [modId],
@@ -412,10 +431,10 @@ async function main() {
   ]);
 
   const srcPF = (await publicClient.readContract({
-    address: OFFICIAL_SRC.feeRouter,
+    address: TRUSTED_BSC_TESTNET_MANIFEST.official.feeRouter.proxy,
     abi: FEE_ROUTER_ABI,
     functionName: "presetFeeConfig",
-    args: [OFFICIAL_SRC.bondingPresetId],
+    args: [TRUSTED_BSC_TESTNET_MANIFEST.bondingPresetId],
   })) as readonly [number, number, number, number, number, boolean, bigint];
   if (srcPF[5]) {
     await sendAndWait(deployerWallet, myFeeRouter, FEE_ROUTER_ABI, "setPresetFeeConfig", [
@@ -432,7 +451,6 @@ async function main() {
     ]);
   }
 
-  // Fund test accounts cleanly for OF-1..OF-4.
   for (const [acct, amt] of [
     [alice.address, parseEther("0.40")],
     [bob.address, parseEther("0.40")],
@@ -573,14 +591,33 @@ async function main() {
           break;
         }
       } catch {
-        // ignore unrelated logs
+        // non-TokenCreated Core log
       }
     }
     assert(tokenAddr, "TokenCreated not emitted");
     return { token: tokenAddr, receipt: rc };
   };
 
-  // --- OF-1: 6 locked estimates + sniper rejects + finalize eth_call simulation vs live execution ---
+  const countPoolTradeExecuted = (logs: readonly { address: Address; data: Hex; topics: readonly Hex[] }[], token: Address) => {
+    let count = 0;
+    for (const log of logs) {
+      if (log.address.toLowerCase() !== myCore.toLowerCase()) continue;
+      try {
+        const decoded = decodeEventLog({ abi: CORE_ABI, data: log.data, topics: log.topics as [Hex, ...Hex[]] });
+        if (decoded.eventName === "TradeExecuted") {
+          const a = decoded.args as { token: Address; trader: Address };
+          assert(getAddress(a.token) === token, "TradeExecuted wrong token");
+          assert(getAddress(a.trader) === myPool, "TradeExecuted wrong trader");
+          count++;
+        }
+      } catch {
+        // other event
+      }
+    }
+    return count;
+  };
+
+  // --- OF-1: 6 locked estimates + exact sniper custom errors (eth_call) + eth_call finalize sim vs 3-confirm receipt ---
   const of1 = await createLaunch({
     name: "OF1 Live",
     symbol: "OF1L",
@@ -591,7 +628,7 @@ async function main() {
     maxPriceWeiPerToken: 10n ** 15n,
     presaleQuote: 0n,
   });
-  const estimates: unknown[] = [];
+  const estimates = [];
   for (const [label, fn, trader, amt] of [
     ["external.estimateBuy", "estimateBuy", sniper.address, parseEther("1000000")],
     ["external.estimateBuyByBudget", "estimateBuyByBudget", sniper.address, parseEther("0.01")],
@@ -600,38 +637,44 @@ async function main() {
     ["pool.estimateBuyByBudget", "estimateBuyByBudget", myPool, parseEther("0.01")],
     ["pool.estimateSell", "estimateSell", myPool, parseEther("1000000")],
   ] as const) {
-    try {
-      const sim = await publicClient.simulateContract({
-        address: myTools,
-        abi: TOOLS_ABI,
-        functionName: fn,
-        args: [of1.token, trader, amt, 0n, "0x"],
-      });
-      const res = sim.result as { userPays: bigint; tokenAmount: bigint };
-      assert(res.userPays === 0n && res.tokenAmount === 0n, `${label} returned non-zero`);
-      estimates.push({ label, userPays: res.userPays, tokenAmount: res.tokenAmount });
-    } catch (e) {
-      estimates.push({ label, reverted: String(e) });
-    }
+    estimates.push(
+      await observeLockedEstimate(label, async () => {
+        const sim = await publicClient.simulateContract({
+          address: myTools,
+          abi: TOOLS_ABI,
+          functionName: fn,
+          args: [of1.token, trader, amt, 0n, "0x"],
+        });
+        return sim.result as { userPays: bigint; tokenAmount: bigint };
+      })
+    );
   }
-  // Sniper direct buys must fail on live simulation.
-  let sniperBlocked = 0;
-  for (const fn of ["buyByBudget", "buy"] as const) {
-    try {
-      await publicClient.simulateContract({
+  const sniperBuyByBudgetErr = await assertExactCustomError(
+    "of1.sniper.buyByBudget",
+    () =>
+      publicClient.simulateContract({
         address: myCore,
         abi: CORE_ABI,
-        functionName: fn,
+        functionName: "buyByBudget",
         account: sniper.address,
-        args: fn === "buyByBudget" ? [of1.token, parseEther("0.01"), 1n, 0n, "0x"] : [of1.token, parseEther("1000000"), parseEther("0.01"), 0n, "0x"],
+        args: [of1.token, parseEther("0.01"), 1n, 0n, "0x"],
         value: parseEther("0.01"),
-      });
-      throw new Error(`OF-1 sniper ${fn} unexpectedly succeeded`);
-    } catch {
-      sniperBlocked++;
-    }
-  }
-  assert(sniperBlocked === 2, "OF-1 sniper checks failed");
+      }),
+    "CoreErrBudgetNotExecutable"
+  );
+  const sniperBuyErr = await assertExactCustomError(
+    "of1.sniper.buy",
+    () =>
+      publicClient.simulateContract({
+        address: myCore,
+        abi: CORE_ABI,
+        functionName: "buy",
+        account: sniper.address,
+        args: [of1.token, parseEther("1000000"), parseEther("0.01"), 0n, "0x"],
+        value: parseEther("0.01"),
+      }),
+    "CoreErrTradeRejected"
+  );
 
   await sendAndWait(aliceWallet, myPool, poolArt.abi, "join", [of1.token], parseEther("0.01"));
   await sendAndWait(bobWallet, myPool, poolArt.abi, "join", [of1.token], parseEther("0.01"));
@@ -654,12 +697,23 @@ async function main() {
     args: [of1.token],
   })) as { netSpent: bigint; tokensAcquired: bigint; curveQuote: bigint };
   assert(simP === finState.netSpent && simT === finState.tokensAcquired, "OF-1 sim != live finalize");
-  writeJson(path.join(outBase, "OF-1/estimates.json"), estimates);
-  writeJson(path.join(outBase, "OF-1/simulation.json"), { simP, realP: finState.netSpent, simT, realT: finState.tokensAcquired });
-  writeJson(path.join(outBase, "OF-1/receipt.json"), { txHash: finRc.transactionHash, blockNumber: finRc.blockNumber });
+  writeJson(path.join(outBase, "OF-1/estimates.json"), { source: "eth_call", observations: estimates });
+  writeJson(path.join(outBase, "OF-1/simulation.json"), {
+    source: "eth_call_vs_3confirm_receipt",
+    simP,
+    realP: finState.netSpent,
+    diffP: 0n,
+    simT,
+    realT: finState.tokensAcquired,
+    diffT: 0n,
+  });
+  writeJson(path.join(outBase, "OF-1/receipt.json"), {
+    finalizeReceipt: { txHash: finRc.transactionHash, blockNumber: finRc.blockNumber, confirmations: CONFIRMATIONS },
+    sniperRejectionsEthCall: [sniperBuyByBudgetErr, sniperBuyErr],
+  });
   writeJson(path.join(outBase, "OF-1/result.json"), { id: "OF-1", environment: "testnet", status: "PASS" });
 
-  // --- OF-2: Same-tx presale rejected on live BSC Testnet ---
+  // --- OF-2: Same-tx presale rejected with exact CoreErrTradeRejected ---
   const of2Ctrl = await createLaunch({
     name: "OF2 Live",
     symbol: "OF2L",
@@ -680,25 +734,29 @@ async function main() {
     maxPriceWeiPerToken: 10n ** 15n,
     presaleQuote: parseEther("0.01"),
   });
-  let of2Reverted = false;
-  try {
-    await publicClient.simulateContract({
-      address: myCore,
-      abi: CORE_ABI,
-      functionName: "createToken",
-      account: deployer.address,
-      args: [of2Neg.createArgs, of2Neg.signature],
-      value: parseEther("0.01"),
-    });
-  } catch (err) {
-    of2Reverted = true;
-    writeJson(path.join(outBase, "OF-2/rejection-trace.json"), { reverted: true, error: String(err) });
-  }
-  assert(of2Reverted, "OF-2 presale unexpectedly passed");
-  writeJson(path.join(outBase, "OF-2/positive.json"), { token: of2Ctrl.token, txHash: of2Ctrl.receipt.transactionHash });
+  const of2Err = await assertExactCustomError(
+    "of2.createToken.presale",
+    () =>
+      publicClient.simulateContract({
+        address: myCore,
+        abi: CORE_ABI,
+        functionName: "createToken",
+        account: deployer.address,
+        args: [of2Neg.createArgs, of2Neg.signature],
+        value: parseEther("0.01"),
+      }),
+    "CoreErrTradeRejected"
+  );
+  writeJson(path.join(outBase, "OF-2/positive.json"), {
+    source: "3confirm_receipt",
+    token: of2Ctrl.token,
+    txHash: of2Ctrl.receipt.transactionHash,
+    blockNumber: of2Ctrl.receipt.blockNumber,
+  });
+  writeJson(path.join(outBase, "OF-2/rejection-trace.json"), { source: "eth_call", ...of2Err });
   writeJson(path.join(outBase, "OF-2/result.json"), { id: "OF-2", environment: "testnet", status: "PASS" });
 
-  // --- OF-3: 4 budget tiers (K-1, K, K+1, ceil(110%K)) + unreachable minOut revert ---
+  // --- OF-3: 4 budget tiers (K-1, K, K+1, ceil(110%K)) + exact CoreErrSlippage minOut revert ---
   const of3Probe = await createLaunch({
     name: "OF3 Probe",
     symbol: "OF3P",
@@ -722,6 +780,7 @@ async function main() {
   });
   const [fullCostK] = simProbe.result as readonly [bigint, bigint];
   const ceil110K = (fullCostK * 110n + 99n) / 100n;
+
   const of3Tiers: unknown[] = [];
   for (const [label, u] of [
     ["K-1", fullCostK - 1n],
@@ -744,21 +803,51 @@ async function main() {
     await sendAndWait(carolWallet, myPool, poolArt.abi, "join", [t.token], parseEther("0.05"));
     await sleep(52_000);
     const rc = await sendAndWait(deployerWallet, myPool, poolArt.abi, "finalize", [t.token]);
+    const tradeCount = countPoolTradeExecuted(rc.logs, t.token);
+    assert(tradeCount === 1, `OF-3 ${label}: expected 1 TradeExecuted, got ${tradeCount}`);
+
     const st = (await publicClient.readContract({
       address: myPool,
       abi: poolArt.abi,
       functionName: "getLaunch",
       args: [t.token],
-    })) as { vault: Address; netSpent: bigint; tokensAcquired: bigint; curveQuote: bigint };
-    const ph = await publicClient.readContract({ address: st.vault, abi: VAULT_ABI, functionName: "phase" });
-    const rem = await publicClient.readContract({ address: st.vault, abi: VAULT_ABI, functionName: "remainingForSale" });
+    })) as { vault: Address; customData: Address; netSpent: bigint; tokensAcquired: bigint; curveQuote: bigint; maxFeeBps: number };
+    const [hookExec, hookTraderQ, hookCurveQ, ph, rem] = await Promise.all([
+      publicClient.readContract({ address: st.customData, abi: CUSTOM_DATA_VIEW_ABI, functionName: "batchExecutedAmount" }) as Promise<bigint>,
+      publicClient.readContract({ address: st.customData, abi: CUSTOM_DATA_VIEW_ABI, functionName: "batchTraderQuote" }) as Promise<bigint>,
+      publicClient.readContract({ address: st.customData, abi: CUSTOM_DATA_VIEW_ABI, functionName: "batchCurveQuote" }) as Promise<bigint>,
+      publicClient.readContract({ address: st.vault, abi: VAULT_ABI, functionName: "phase" }) as Promise<number>,
+      publicClient.readContract({ address: st.vault, abi: VAULT_ABI, functionName: "remainingForSale" }) as Promise<bigint>,
+    ]);
     assert(st.netSpent <= u, `OF-3 ${label}: P > U`);
-    if (label === "K+1" || label === "ceil(110%K)") {
-      assert(st.netSpent < u, `OF-3 ${label}: expected P < U native change`);
+    assert(st.netSpent === hookTraderQ, `OF-3 ${label}: P != hook.traderQuote`);
+    assert(st.tokensAcquired === hookExec, `OF-3 ${label}: T != hook.executedAmount`);
+    assert(st.curveQuote === hookCurveQ, `OF-3 ${label}: Q != hook.curveQuote`);
+    assert((st.netSpent - st.curveQuote) * 10_000n <= st.curveQuote * BigInt(st.maxFeeBps), `OF-3 ${label}: fee cap exceeded`);
+    if (label === "K-1") {
+      assert(ph === 1 && rem > 0n, `OF-3 K-1: expected Trading & rem > 0, got phase=${ph} rem=${rem}`);
+    } else {
+      assert(ph === 3 && rem === 0n, `OF-3 ${label}: expected Migrated & rem == 0, got phase=${ph} rem=${rem}`);
+      if (label === "K+1" || label === "ceil(110%K)") {
+        assert(st.netSpent < u, `OF-3 ${label}: expected P < U native change`);
+      }
     }
-    of3Tiers.push({ label, U: u, P: st.netSpent, change: u - st.netSpent, Q: st.curveQuote, T: st.tokensAcquired, phase: ph, remaining: rem, txHash: rc.transactionHash });
+    of3Tiers.push({
+      label,
+      source: "3confirm_receipt",
+      U: u,
+      P: st.netSpent,
+      change: u - st.netSpent,
+      Q: st.curveQuote,
+      T: st.tokensAcquired,
+      phase: ph,
+      remaining: rem,
+      tradeExecutedCount: tradeCount,
+      txHash: rc.transactionHash,
+      blockNumber: rc.blockNumber,
+    });
   }
-  // Unreachable minOut negative check
+
   const of3MinOut = await createLaunch({
     name: "OF3 MinOut",
     symbol: "OF3M",
@@ -773,95 +862,121 @@ async function main() {
   await sendAndWait(bobWallet, myPool, poolArt.abi, "join", [of3MinOut.token], parseEther("0.01"));
   await sendAndWait(carolWallet, myPool, poolArt.abi, "join", [of3MinOut.token], parseEther("0.01"));
   await sleep(52_000);
-  let minOutReverted = false;
-  try {
-    await publicClient.simulateContract({
-      address: myPool,
-      abi: poolArt.abi,
-      functionName: "finalize",
-      args: [of3MinOut.token],
-      account: deployer.address,
-    });
-  } catch {
-    minOutReverted = true;
-  }
-  assert(minOutReverted, "OF-3 minOut negative check unexpectedly succeeded");
-  writeJson(path.join(outBase, "OF-3/capacity.json"), { fullCostK, tiers: of3Tiers, minOutReverted });
+  const minOutErr = await assertExactCustomError(
+    "of3.minOut",
+    () =>
+      publicClient.simulateContract({
+        address: myPool,
+        abi: poolArt.abi,
+        functionName: "finalize",
+        args: [of3MinOut.token],
+        account: deployer.address,
+      }),
+    "CoreErrSlippage"
+  );
+  writeJson(path.join(outBase, "OF-3/capacity.json"), { fullCostK, tiers: of3Tiers, minOutCheckEthCall: minOutErr });
+  writeJson(path.join(outBase, "OF-3/result.json"), { id: "OF-3", environment: "testnet", status: "PASS" });
 
-  // --- OF-4: Full sellout atomic native graduation on live BSC Testnet (finalize the already-joined probe launch) ---
+  // --- OF-4: Full sellout atomic native graduation on live BSC Testnet ---
   const of4 = of3Probe;
   const gradRc = await sendAndWait(deployerWallet, myPool, poolArt.abi, "finalize", [of4.token]);
+  const gradTradeCount = countPoolTradeExecuted(gradRc.logs, of4.token);
+  assert(gradTradeCount === 1, `OF-4: expected 1 TradeExecuted, got ${gradTradeCount}`);
+
   const gradState = (await publicClient.readContract({
     address: myPool,
     abi: poolArt.abi,
     functionName: "getLaunch",
     args: [of4.token],
   })) as { vault: Address; netSpent: bigint; tokensAcquired: bigint; curveQuote: bigint };
-  assert(gradState.netSpent < parseEther("0.15"), "OF-3/4 live: expected P < U over-capacity change");
+  const rtMigrateModule = getAddress(
+    (await publicClient.readContract({ address: of4.token, abi: TOKEN_VIEW_ABI, functionName: "migrateModule" })) as Address
+  );
+  assert(gradState.netSpent < parseEther("0.15"), "OF-4 live: expected P < U over-capacity change");
 
   let migrateEventPair: Address | undefined;
   let migrateTag: Hex | undefined;
+  let migrateCount = 0;
   const phases: string[] = [];
   for (const log of gradRc.logs) {
     if (log.address.toLowerCase() !== myCore.toLowerCase()) continue;
     try {
       const decoded = decodeEventLog({ abi: CORE_ABI, data: log.data, topics: log.topics });
       if (decoded.eventName === "PhaseTransition") {
-        const a = decoded.args as { from: number; to: number };
+        const a = decoded.args as { token: Address; from: number; to: number };
+        assert(getAddress(a.token) === of4.token, "OF-4 PhaseTransition wrong token");
         phases.push(`${a.from}->${a.to}`);
       }
       if (decoded.eventName === "MigrateExecuted") {
-        const a = decoded.args as { migrateTagId: Hex; migratedDataVersion: number; encodedMigratedData: Hex };
-        assert(a.migrateTagId === OFFICIAL_SRC.expectedMigrateTagId, "OF-4 migrateTagId mismatch");
+        migrateCount++;
+        const a = decoded.args as {
+          presetId: bigint;
+          token: Address;
+          vault: Address;
+          migrateModule: Address;
+          migrateTagId: Hex;
+          migratedDataVersion: number;
+          encodedMigratedData: Hex;
+        };
+        assert(a.presetId === PRESET_ID, "OF-4 MigrateExecuted.presetId mismatch");
+        assert(getAddress(a.token) === of4.token, "OF-4 MigrateExecuted.token mismatch");
+        assert(getAddress(a.vault) === getAddress(gradState.vault), "OF-4 MigrateExecuted.vault mismatch");
+        assert(getAddress(a.migrateModule) === rtMigrateModule, "OF-4 MigrateExecuted.migrateModule mismatch");
+        assert(a.migrateTagId === TRUSTED_BSC_TESTNET_MANIFEST.expectedMigrateTagId, "OF-4 migrateTagId mismatch");
         assert(a.migratedDataVersion === 1, "OF-4 migratedDataVersion mismatch");
         migrateTag = a.migrateTagId;
         const [pair] = decodeAbiParameters([{ type: "address" }], a.encodedMigratedData);
         migrateEventPair = getAddress(pair);
       }
     } catch {
-      // ignore unrelated logs
+      // non-matching event
     }
   }
+  assert(migrateCount === 1, `OF-4 expected 1 MigrateExecuted, got ${migrateCount}`);
   assert(phases.join(",") === "1->5,5->2,2->3", `OF-4 unexpected phase transitions: ${phases.join(",")}`);
-  assert(migrateEventPair, "OF-4 MigrateExecuted missing");
+  assert(migrateEventPair, "OF-4 MigrateExecuted pair missing");
 
   const pairFromFactory = getAddress(
     (await publicClient.readContract({
-      address: OFFICIAL_SRC.pcsV2Factory,
+      address: TRUSTED_BSC_TESTNET_MANIFEST.pcsV2Factory,
       abi: PCS_FACTORY_ABI,
       functionName: "getPair",
       args: [of4.token, wbnb],
     })) as Address
   );
   assert(pairFromFactory === migrateEventPair, "OF-4 factory pair != event pair");
-  const [t0, t1, reserves] = await Promise.all([
+  const [t0Raw, t1Raw, reserves] = await Promise.all([
     publicClient.readContract({ address: pairFromFactory, abi: PCS_PAIR_ABI, functionName: "token0" }) as Promise<Address>,
     publicClient.readContract({ address: pairFromFactory, abi: PCS_PAIR_ABI, functionName: "token1" }) as Promise<Address>,
     publicClient.readContract({ address: pairFromFactory, abi: PCS_PAIR_ABI, functionName: "getReserves" }) as Promise<readonly [bigint, bigint, number]>,
   ]);
-  assert(reserves[0] > 0n && reserves[1] > 0n, "OF-4 reserves must be > 0");
+  const t0 = getAddress(t0Raw);
+  const t1 = getAddress(t1Raw);
+  const tokenIs0 = of4.token.toLowerCase() < wbnb.toLowerCase();
+  const expT0 = tokenIs0 ? of4.token : wbnb;
+  const expT1 = tokenIs0 ? wbnb : of4.token;
+  assert(t0 === expT0 && t1 === expT1, `OF-4 pair token order mismatch: got (${t0},${t1}), expected (${expT0},${expT1})`);
+  const tokenReserve = tokenIs0 ? reserves[0] : reserves[1];
+  const wbnbReserve = tokenIs0 ? reserves[1] : reserves[0];
+  assert(tokenReserve > 0n && wbnbReserve > 0n, "OF-4 reserves must be positive on both sides");
+
   const vaultPhase = await publicClient.readContract({ address: gradState.vault, abi: VAULT_ABI, functionName: "phase" });
   const vaultRem = await publicClient.readContract({ address: gradState.vault, abi: VAULT_ABI, functionName: "remainingForSale" });
   assert(vaultPhase === 3 && vaultRem === 0n, "OF-4 vault not Migrated or remaining != 0");
 
-  writeJson(path.join(outBase, "OF-3/result.json"), {
-    id: "OF-3",
-    environment: "testnet",
-    status: "PASS",
-    overCapacityU: parseEther("0.15"),
-    netSpentP: gradState.netSpent,
-    nativeChange: parseEther("0.15") - gradState.netSpent,
-    txHash: gradRc.transactionHash,
-  });
   writeJson(path.join(outBase, "OF-4/graduation.json"), {
+    source: "3confirm_receipt",
     txHash: gradRc.transactionHash,
     blockNumber: gradRc.blockNumber,
+    tradeExecutedCount: gradTradeCount,
+    migrateExecutedCount: migrateCount,
     migrateTagId: migrateTag,
     phases,
     pair: pairFromFactory,
     token0: t0,
     token1: t1,
-    reserves,
+    tokenReserve,
+    wbnbReserve,
   });
   writeJson(path.join(outBase, "OF-4/result.json"), { id: "OF-4", environment: "testnet", status: "PASS" });
   writeJson(path.join(outBase, "deployment.json"), {
