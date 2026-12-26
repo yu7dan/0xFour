@@ -189,6 +189,7 @@ contract MockCore {
     uint256 public mockTokensPerEth = 10_000 ether;
     uint256 public mockRefundChangeWei;
     bool public revertNextBuy;
+    bool public revertLateMigration;
 
     struct RT {
         uint256 presetId;
@@ -226,6 +227,11 @@ contract MockCore {
         mockTokensPerEth = tokensPerEth_;
         mockRefundChangeWei = changeWei_;
         revertNextBuy = revertBuy_;
+        revertLateMigration = false;
+    }
+
+    function setRevertLateMigration(bool enable_) external {
+        revertLateMigration = enable_;
     }
 
     function tokens(address token_)
@@ -312,6 +318,10 @@ contract MockCore {
         if (change > 0) {
             (bool ok,) = payable(msg.sender).call{value: change}("");
             require(ok, "MockCore: change failed");
+        }
+        if (revertLateMigration) {
+            // Simulates late migration failure AFTER token mint, afterHook, and change payout!
+            revert("MockCore: late migration rollback");
         }
     }
 }
@@ -1118,21 +1128,49 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
             exitPool.join{value: 0.05 ether}(address(migTok), 600 + i);
         }
         vm.warp(migCd.endTime());
-        // Simulate migration/core failure -> atomic rollback, status stays Active, 0 token liability, retry succeeds!
-        core.setPricing(100, 10_000 ether, 0, true);
-        vm.expectRevert(bytes("MockCore: forced revert"));
+        // Simulate LATE migration failure (AFTER token mint, afterHook, and change payout) ->
+        // atomic rollback: status stays Active, _settling=false, batchExecuted=false, 0 token liability, Pool balance intact!
+        uint256 poolBalBeforeFail = address(exitPool).balance;
+        uint256 tokBalBeforeFail = migTok.balanceOf(address(exitPool));
+        core.setRevertLateMigration(true);
+        vm.expectRevert(bytes("MockCore: late migration rollback"));
         exitPool.finalize(address(migTok));
         assertEq(uint256(exitPool.getLaunch(address(migTok)).status), uint256(ZeroXFourLaunchPool.Status.Active));
         assertFalse(exitPool.isSettling(address(migTok)));
         assertEq(exitPool.totalTokenLiability(address(migTok)), 0);
+        assertEq(address(exitPool).balance, poolBalBeforeFail);
+        assertEq(migTok.balanceOf(address(exitPool)), tokBalBeforeFail);
         assertFalse(migCd.batchExecuted());
 
-        core.setPricing(100, 10_000 ether, 0, false);
+        core.setRevertLateMigration(false);
         exitPool.finalize(address(migTok));
         ZeroXFourLaunchPool.LaunchState memory settledSt = exitPool.getLaunch(address(migTok));
         assertEq(uint256(settledSt.status), uint256(ZeroXFourLaunchPool.Status.Settled));
 
-        // Flip Vault through SoldOut -> MigratePending -> Migrated -> Terminal: exits (zkClaim, refundFor, collectDust) ALL SUCCEED!
+        // Verify in isolated snapshot that Phase.Terminal STILL allows zkClaim, refundFor, AND collectDust!
+        uint256 snapTerminal = vm.snapshotState();
+        migVault.setState(OpenFourTypes.Phase.Terminal, settledSt.curveQuote, 0);
+        {
+            uint256 nulT = 8800;
+            address recT = address(0x7A00);
+            uint256 bT = ZeroXFourDomainHash.payoutBind(poseidon2, settledSt.domainLaunch, nulT, settledSt.tier, recT, 0);
+            uint256[7] memory sigsT = [settledSt.finalRoot, settledSt.domainLaunch, nulT, uint256(settledSt.tier), uint256(uint160(recT)), 0, bT];
+            uint256[2] memory zA;
+            uint256[2][2] memory zB;
+            uint256[2] memory zC;
+            exitPool.zkClaim(address(migTok), zA, zB, zC, sigsT);
+            assertEq(migTok.balanceOf(recT), settledSt.tokenPerTicket, "PRO-05: Terminal zkClaim failed");
+            address dep0 = address(0x7200);
+            uint256 dep0Bal = dep0.balance;
+            exitPool.refundFor(address(migTok), dep0);
+            assertEq(dep0.balance - dep0Bal, settledSt.refundPerTicket, "PRO-05: Terminal refundFor failed");
+            if (settledSt.dustToken > 0 || settledSt.dustBnb > 0) {
+                exitPool.collectDust(address(migTok));
+            }
+        }
+        vm.revertToState(snapTerminal);
+
+        // Flip Vault through SoldOut -> MigratePending -> Migrated -> Terminal across full exit cycle!
         for (uint256 i = 0; i < 3; i++) {
             migVault.setState(blockedPhases[i], settledSt.curveQuote, 0);
             uint256 nul = 7700 + i;

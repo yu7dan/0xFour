@@ -61,6 +61,7 @@ interface IToolsAdm {
 
 interface IPcsV2Factory {
     function getPair(address tokenA, address tokenB) external view returns (address pair);
+    function createPair(address tokenA, address tokenB) external returns (address pair);
 }
 
 interface IPcsV2Pair {
@@ -546,7 +547,47 @@ contract ZeroXFourLaunchPoolForkTest is Test {
             assertEq(IERC20(tok1).balanceOf(b), st1.tokenPerTicket);
         }
 
-        // Finalize Launch 2 (full-sellout atomic native PCS V2 graduation!)
+        // PRO-05 Real Fork Late-Stage Migration Rollback + Retry:
+        // Inject failure at `PCS_V2_FACTORY.createPair` (reached ONLY after full sellout & bonding curve execution!)
+        // and verify call hit, ZERO partial writes on Pool/Vault/CustomData/balances/liabilities/PCS pair, then retry succeeds!
+        {
+            ZeroXFourLaunchPool.LaunchState memory pre2 = pool.getLaunch(tok2);
+            uint256 poolBalBefore = address(pool).balance;
+            uint256 natLiabBefore = pool.totalNativeLiability();
+            uint256 tok2BalBefore = IERC20(tok2).balanceOf(address(pool));
+            uint256 vaultRemBefore = IOpenFourVault(pre2.vault).remainingForSale();
+
+            vm.mockCallRevert(
+                PCS_V2_FACTORY,
+                abi.encodeWithSelector(IPcsV2Factory.createPair.selector),
+                "PRO-05: late PCS V2 createPair revert"
+            );
+            vm.expectCall(PCS_V2_FACTORY, abi.encodeWithSelector(IPcsV2Factory.createPair.selector));
+            vm.expectRevert(bytes("PRO-05: late PCS V2 createPair revert"));
+            pool.finalize(tok2);
+            vm.clearMockedCalls();
+
+            // Assert ZERO partial writes across Pool, Vault, CustomData hook, liabilities, balances, and PCS V2 Factory!
+            ZeroXFourLaunchPool.LaunchState memory afterFail = pool.getLaunch(tok2);
+            assertEq(uint256(afterFail.status), uint256(ZeroXFourLaunchPool.Status.Active), "PRO-05: status mutated");
+            assertFalse(pool.isSettling(tok2), "PRO-05: _settling stuck true");
+            assertEq(afterFail.netSpent, 0, "PRO-05: partial netSpent");
+            assertEq(afterFail.tokensAcquired, 0, "PRO-05: partial tokensAcquired");
+            assertEq(afterFail.dueRefunds, 0, "PRO-05: partial dueRefunds");
+            assertEq(afterFail.unclaimedTokens, 0, "PRO-05: partial unclaimedTokens");
+            assertEq(pool.totalNativeLiability(), natLiabBefore, "PRO-05: native liability drifted");
+            assertEq(pool.totalTokenLiability(tok2), 0, "PRO-05: token liability drifted");
+            assertEq(address(pool).balance, poolBalBefore, "PRO-05: pool BNB balance drifted");
+            assertEq(IERC20(tok2).balanceOf(address(pool)), tok2BalBefore, "PRO-05: pool token balance drifted");
+            assertEq(uint256(IOpenFourVault(pre2.vault).phase()), uint256(OpenFourTypes.Phase.Trading), "PRO-05: vault phase drifted");
+            assertEq(IOpenFourVault(pre2.vault).totalRaised(), 0, "PRO-05: vault raised drifted");
+            assertEq(IOpenFourVault(pre2.vault).remainingForSale(), vaultRemBefore, "PRO-05: vault inventory drifted");
+            assertFalse(IZeroXFourCustomData(pre2.customData).batchExecuted(), "PRO-05: afterHook not rolled back");
+            assertFalse(IZeroXFourCustomData(pre2.customData).migrated(), "PRO-05: onMigrate not rolled back");
+            assertEq(IPcsV2Factory(PCS_V2_FACTORY).getPair(tok2, wbnb), address(0), "PRO-05: partial pair created");
+        }
+
+        // Clear fault -> retry finalize Launch 2 (full-sellout atomic native PCS V2 graduation succeeds!)
         pool.finalize(tok2);
         ZeroXFourLaunchPool.LaunchState memory st2 = pool.getLaunch(tok2);
         assertEq(uint256(IOpenFourVault(st2.vault).phase()), uint256(OpenFourTypes.Phase.Migrated));
