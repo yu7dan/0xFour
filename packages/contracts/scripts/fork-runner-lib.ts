@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -25,7 +26,7 @@ export interface ForkPipelineDeps {
   runForge: (
     args: string[],
     extraEnv: Record<string, string>,
-    onChunk: (sanitized: string) => void
+    onSanitizedLine: (line: string) => void
   ) => Promise<ForgeRunResult>;
   log?: (line: string) => void;
 }
@@ -80,15 +81,92 @@ export function sanitizeOutput(text: string, secretUrl: string): string {
     }
   }
 
-  // Sort longest first so compound tokens are redacted cleanly before substrings.
   const ordered = [...secrets].filter((s) => s.length >= 3).sort((a, b) => b.length - a.length);
   for (const s of ordered) {
     out = out.split(s).join("[REDACTED_RPC]");
   }
-  // Defense-in-depth: scrub any inline URL credentials or sensitive query params.
   out = out.replace(/(https?:\/\/)([^/\s@]+)@/gi, "$1[REDACTED]@");
   out = out.replace(/([?&](?:api[_-]?key|token|key|secret|auth)=)([^&\s"']+)/gi, "$1[REDACTED]");
   return out;
+}
+
+/**
+ * Line-buffered sanitizer that reassembles complete lines across arbitrary chunk boundaries
+ * before redacting, and flushes any unterminated trailing fragment on close.
+ */
+export function createLineBufferedSanitizer(
+  secretUrl: string,
+  emitLine: (sanitizedLine: string) => void
+): { push: (chunk: string) => void; flush: () => void } {
+  let buf = "";
+  return {
+    push(chunk: string) {
+      buf += chunk;
+      let nl = buf.indexOf("\n");
+      while (nl !== -1) {
+        const line = buf.slice(0, nl + 1);
+        buf = buf.slice(nl + 1);
+        emitLine(sanitizeOutput(line, secretUrl));
+        nl = buf.indexOf("\n");
+      }
+    },
+    flush() {
+      if (buf.length > 0) {
+        const tail = buf;
+        buf = "";
+        emitLine(sanitizeOutput(tail, secretUrl));
+      }
+    },
+  };
+}
+
+/**
+ * Spawns `forge` with explicit `child.once("error")` handling (returning ONLY the error code, never `spawnargs`)
+ * and independent line-buffered sanitization for stdout and stderr.
+ */
+export function spawnForgeSanitized(opts: {
+  forgeBin: string;
+  cwd: string;
+  args: string[];
+  extraEnv: Record<string, string>;
+  secretUrl: string;
+  onSanitizedLine: (line: string) => void;
+}): Promise<ForgeRunResult> {
+  return new Promise((resolve, reject) => {
+    let output = "";
+    let settled = false;
+    const child = spawn(opts.forgeBin, opts.args, {
+      cwd: opts.cwd,
+      env: { ...process.env, ...opts.extraEnv },
+    });
+
+    const emit = (sanitized: string) => {
+      output += sanitized;
+      opts.onSanitizedLine(sanitized);
+    };
+    const stdoutBuf = createLineBufferedSanitizer(opts.secretUrl, emit);
+    const stderrBuf = createLineBufferedSanitizer(opts.secretUrl, emit);
+
+    child.stdout?.on("data", (d: Buffer) => stdoutBuf.push(d.toString("utf8")));
+    child.stderr?.on("data", (d: Buffer) => stderrBuf.push(d.toString("utf8")));
+
+    child.once("error", (err: NodeJS.ErrnoException) => {
+      if (settled) return;
+      settled = true;
+      stdoutBuf.flush();
+      stderrBuf.flush();
+      const code = err.code || "ERR_SPAWN";
+      reject(new Error(`Failed to execute forge (${code})`));
+    });
+
+    child.once("close", (code) => {
+      if (settled) return;
+      settled = true;
+      stdoutBuf.flush();
+      stderrBuf.flush();
+      resolve({ code: code ?? 1, output });
+    });
+  });
 }
 
 export function atomicWriteJson(filePath: string, payload: unknown): void {
@@ -156,7 +234,7 @@ export async function executeForkPipeline(deps: ForkPipelineDeps): Promise<Recor
         "-vv",
       ],
       { DUMP_FORK_STATE: "true" },
-      (chunk) => process.stdout.write(sanitizeOutput(chunk, upstreamRpc))
+      (sanitizedLine) => process.stdout.write(sanitizedLine)
     );
     const step1Clean = sanitizeOutput(step1.output, upstreamRpc);
     if (step1.code !== 0) {
@@ -185,7 +263,7 @@ export async function executeForkPipeline(deps: ForkPipelineDeps): Promise<Recor
         USE_FORK_SNAPSHOT: "true",
         FORK_BLOCK_GAS_LIMIT: blockGasLimit.toString(),
       },
-      (chunk) => process.stdout.write(sanitizeOutput(chunk, upstreamRpc))
+      (sanitizedLine) => process.stdout.write(sanitizedLine)
     );
     const step2Clean = sanitizeOutput(step2.output, upstreamRpc);
     if (step2.code !== 0) {

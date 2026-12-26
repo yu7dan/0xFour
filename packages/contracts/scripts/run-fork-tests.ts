@@ -1,9 +1,8 @@
 /**
  * Gate 0.5 & Gate 1 BSC Testnet Fork test CLI orchestrator (pinned block `150650540`).
- * Delegates run-id isolation, immediate stale-PASS invalidation, RPC credential redaction, and atomic
- * outer summary publishing to `fork-runner-lib.ts`.
+ * Delegates run-id isolation, immediate stale-PASS invalidation, `child.once("error")` handling,
+ * line-buffered RPC credential redaction, and atomic outer summary publishing to `fork-runner-lib.ts`.
  */
-import { spawn } from "node:child_process";
 import path from "node:path";
 import {
   type BlockHeader,
@@ -12,6 +11,7 @@ import {
   FORK_BLOCK_HEX,
   redactRpcLabel,
   sanitizeOutput,
+  spawnForgeSanitized,
 } from "./fork-runner-lib.js";
 
 const PKG_DIR = path.resolve(import.meta.dirname, "..");
@@ -20,12 +20,30 @@ const UPSTREAM_RPC =
   process.env.BSC_TESTNET_ARCHIVE_RPC_URL ||
   process.env.BSC_TESTNET_RPC_URL ||
   "https://97.rpc.thirdweb.com";
+const FORGE_BIN = process.env.FORGE_BIN || "forge";
 
 async function fetchBlockHeader(rpcUrl: string): Promise<BlockHeader> {
   const provider = redactRpcLabel(rpcUrl);
-  const res = await fetch(rpcUrl, {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  let targetUrl = rpcUrl;
+  try {
+    const parsed = new URL(rpcUrl);
+    if (parsed.username || parsed.password) {
+      const creds = `${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password)}`;
+      headers.Authorization = `Basic ${Buffer.from(creds).toString("base64")}`;
+      parsed.username = "";
+      parsed.password = "";
+      targetUrl = parsed.toString();
+    }
+  } catch {
+    // Let fetch report malformed URL (sanitized by caller).
+  }
+  const res = await fetch(targetUrl, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    headers,
     body: JSON.stringify({
       jsonrpc: "2.0",
       id: 1,
@@ -45,40 +63,26 @@ async function fetchBlockHeader(rpcUrl: string): Promise<BlockHeader> {
   return data.result;
 }
 
-function runForge(
-  args: string[],
-  extraEnv: Record<string, string>,
-  onChunk: (sanitized: string) => void
-): Promise<{ code: number; output: string }> {
-  return new Promise((resolve) => {
-    let output = "";
-    const child = spawn("forge", args, {
-      cwd: PKG_DIR,
-      env: { ...process.env, ...extraEnv },
-    });
-    child.stdout.on("data", (d: Buffer) => {
-      const clean = sanitizeOutput(d.toString("utf8"), UPSTREAM_RPC);
-      output += clean;
-      onChunk(clean);
-    });
-    child.stderr.on("data", (d: Buffer) => {
-      const clean = sanitizeOutput(d.toString("utf8"), UPSTREAM_RPC);
-      output += clean;
-      onChunk(clean);
-    });
-    child.on("close", (code) => resolve({ code: code ?? 1, output }));
-  });
-}
-
 async function main() {
-  const runId = `fork-${Date.now()}-${process.pid}`;
+  const runId = process.env.ZEROXFOUR_FORK_RUN_ID || `fork-${Date.now()}-${process.pid}`;
+  const gate05Dir = process.env.ZEROXFOUR_GATE05_DIR || path.join(REPO_ROOT, "evidence/gate05-fork");
+  const gate1Dir = process.env.ZEROXFOUR_GATE1_DIR || path.join(REPO_ROOT, "evidence/gate1");
+
   await executeForkPipeline({
-    gate05Dir: path.join(REPO_ROOT, "evidence/gate05-fork"),
-    gate1Dir: path.join(REPO_ROOT, "evidence/gate1"),
+    gate05Dir,
+    gate1Dir,
     upstreamRpc: UPSTREAM_RPC,
     runId,
     fetchBlockHeader,
-    runForge,
+    runForge: (args, extraEnv, onSanitizedLine) =>
+      spawnForgeSanitized({
+        forgeBin: FORGE_BIN,
+        cwd: PKG_DIR,
+        args,
+        extraEnv,
+        secretUrl: UPSTREAM_RPC,
+        onSanitizedLine,
+      }),
   });
 }
 
