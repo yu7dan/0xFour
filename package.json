@@ -22,6 +22,9 @@
     "sdk:test": "pnpm --filter @0xfour/sdk test",
     "widget:build": "pnpm --filter @0xfour/openfour-widget build",
     "widget:test": "pnpm --filter @0xfour/openfour-widget test",
+    "web:build": "pnpm --filter @0xfour/web build",
+    "web:test": "pnpm --filter @0xfour/web test",
+    "relayer:test": "pnpm --filter @0xfour/keeper-relayer test",
     "verify:gate0": "pnpm --filter @0xfour/circuits exec tsx ../../scripts/verify-gate0.ts"
   }
 }
