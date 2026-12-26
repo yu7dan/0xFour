@@ -1016,7 +1016,7 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
         "0x", // token
         "0x", // vault
         "0x", // curve
-        encodeTradeInitParams(poolAddress), // trade
+        "0x", // trade (ZeroXFourTradeModule requires empty params; binds Pool via CustomData)
         "0x", // migrate
         encodeLaunchConfigParams({
           pool: poolAddress,
@@ -1114,8 +1114,23 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
       }
 
       const hasher = pureDomainHasher;
-      // Compute canonical D_L matching contract (launchId = uint256(uint160(token)) if unbound)
-      const launchId = rawLaunch.status === 0 ? BigInt(state.token) : rawLaunch.launchId;
+      // Canonical launchId matches ZeroXFourBindingGuard.validateBind: IOpenFourToken(token).requestId()
+      const launchId =
+        rawLaunch.status === 0
+          ? BigInt(
+              await rpc.callWithFailover(
+                (c) =>
+                  c.readContract({
+                    address: state.token,
+                    abi: ERC20_ABI,
+                    functionName: "requestId",
+                    blockNumber: snap.block,
+                  }) as Promise<bigint>,
+                op?.signal,
+                snap.primaryClient
+              )
+            )
+          : rawLaunch.launchId;
       const domainLaunch =
         rawLaunch.status === 0
           ? hasher.domainLaunch(BigInt(config.chainId), poolAddress, state.token, launchId)

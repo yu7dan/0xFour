@@ -25,6 +25,7 @@
     "web:build": "pnpm --filter @0xfour/web build",
     "web:test": "pnpm --filter @0xfour/web test",
     "relayer:test": "pnpm --filter @0xfour/keeper-relayer test",
-    "verify:gate0": "pnpm --filter @0xfour/circuits exec tsx ../../scripts/verify-gate0.ts"
+    "verify:gate0": "pnpm --filter @0xfour/circuits exec tsx ../../scripts/verify-gate0.ts",
+    "report:generate": "pnpm --filter @0xfour/circuits exec tsx ../../scripts/generate-acceptance-report.ts"
   }
 }

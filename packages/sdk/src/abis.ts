@@ -90,6 +90,7 @@ export const ERC20_ABI: Abi = parseHumanAbi([
   "function decimals() view returns (uint8)",
   "function symbol() view returns (string)",
   "function name() view returns (string)",
+  "function requestId() view returns (uint256)",
   "event Transfer(address indexed from, address indexed to, uint256 value)",
 ]);
 
