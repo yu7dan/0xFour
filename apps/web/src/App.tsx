@@ -410,6 +410,7 @@ export function App() {
             sdk={sdk}
             tokens={tokens}
             walletAddr={walletAddr}
+            walletChainId={walletChainId}
             chainId={cfg.chainId}
             onConnect={() => void handleConnect()}
             onOpenToken={openToken}

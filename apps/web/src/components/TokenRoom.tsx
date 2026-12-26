@@ -270,15 +270,21 @@ export function TokenRoom({
       e.target.value = "";
       return;
     }
+    const verifyEpoch = opEpochRef.current;
+    const passSnap = encPass;
+    const codeSnap = backupCode;
     try {
       const text = await file.text();
-      const decrypted = await decryptVoucherFile(text, encPass);
-      if (decrypted !== backupCode) {
+      if (verifyEpoch !== opEpochRef.current) return;
+      const decrypted = await decryptVoucherFile(text, passSnap);
+      if (verifyEpoch !== opEpochRef.current) return;
+      if (decrypted !== codeSnap) {
         throw new Error(l("Decrypted file does not match this launch voucher.", "文件解密内容与当前领币券不一致。"));
       }
       setFileVerifiedCode(decrypted);
       notify(l("Encrypted backup verified! You can now pay to join.", "加密凭证核验通过，现在可以确认支付认购。"), "ok");
     } catch (err) {
+      if (verifyEpoch !== opEpochRef.current) return;
       setFileVerifiedCode("");
       notify(err instanceof Error ? err.message : l("Backup verification failed", "解密核验失败，请检查口令与文件"), "err");
     } finally {
@@ -734,6 +740,8 @@ export function TokenRoom({
                   token={token.address}
                   symbol={token.symbol}
                   chainId={chainId}
+                  walletAddr={walletAddr}
+                  walletChainId={walletChainId}
                   zh={zh}
                   notify={notify}
                   onClaimed={onRefresh}

@@ -9,6 +9,7 @@ export function PortfolioView({
   sdk,
   tokens,
   walletAddr,
+  walletChainId,
   chainId,
   onConnect,
   onOpenToken,
@@ -19,6 +20,7 @@ export function PortfolioView({
   sdk: SDK;
   tokens: TokenItem[];
   walletAddr: Address | null;
+  walletChainId?: number | null;
   chainId: number;
   onConnect: () => void;
   onOpenToken: (addr: string) => void;
@@ -238,6 +240,8 @@ export function PortfolioView({
               token={activeClaimAddr}
               symbol={activeClaimMeta?.symbol}
               chainId={chainId}
+              walletAddr={walletAddr}
+              walletChainId={walletChainId}
               zh={zh}
               notify={notify}
               onClaimed={onRefresh}

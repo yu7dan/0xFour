@@ -7,6 +7,7 @@ import { TokenRoom } from "../src/components/TokenRoom.js";
 import { ClaimPanel } from "../src/components/ClaimPanel.js";
 import { PortfolioView } from "../src/components/PortfolioView.js";
 import { decryptVoucherFile, encryptVoucherFile } from "../src/lib/voucherCrypto.js";
+import { mapRelayHttpError } from "../src/sdk-context.js";
 import type { TokenDetailResponse, TokenItem } from "../src/lib/marketApi.js";
 import type { SDK } from "@0xfour/sdk";
 
@@ -395,6 +396,7 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
         sdk={MOCK_SDK}
         tokens={[SAMPLE_TOKEN]}
         walletAddr={null}
+        walletChainId={97}
         chainId={97}
         onConnect={() => {}}
         onOpenToken={() => {}}
@@ -406,6 +408,18 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
     expect(portfolioHtml).toContain("我的认购与隐私领币");
     expect(portfolioHtml).toContain("原地 0 Gas 隐私领币");
     expect(portfolioHtml).toContain("ZFP1");
+  });
+
+  it("maps Relayer HTTP business rejections to explicit SDK error codes (never misclassifying 409/400 as relayUnavailable)", () => {
+    expect(mapRelayHttpError(409, "already_spent").code).toBe("alreadySpent");
+    expect(mapRelayHttpError(409, "nullifier_recipient_conflict").code).toBe("alreadySpent");
+    expect(mapRelayHttpError(400, "invalidProof").code).toBe("proof");
+    expect(mapRelayHttpError(400, "notReady").code).toBe("notReady");
+    expect(mapRelayHttpError(400, "unsafe_recipient").code).toBe("unsafeRecipient");
+    expect(mapRelayHttpError(400, "wrong_chain").code).toBe("wrongChain");
+    expect(mapRelayHttpError(400, "malformed_json").code).toBe("invalidInput");
+    expect(mapRelayHttpError(429, "rate_limited_ip").code).toBe("rateLimited");
+    expect(mapRelayHttpError(503, "queue_full").code).toBe("relayUnavailable");
   });
 
   it("validates canonical metadata URI across local Vite proxy, public same-origin HTTPS, explicit API_BASE, and rejects foreign/non-canonical URIs", () => {

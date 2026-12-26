@@ -17,6 +17,8 @@ export function ClaimPanel({
   token,
   symbol,
   chainId,
+  walletAddr,
+  walletChainId,
   zh,
   notify,
   onClaimed,
@@ -25,6 +27,8 @@ export function ClaimPanel({
   token: Address;
   symbol?: string;
   chainId: number;
+  walletAddr?: Address | null;
+  walletChainId?: number | null;
   zh: boolean;
   notify: (msg: string, tone?: "ok" | "err") => void;
   onClaimed?: () => void;
@@ -60,6 +64,17 @@ export function ClaimPanel({
     provedRecipientRef.current = "";
   }
 
+  /** Releases ONLY a specific invocation's handle without clobbering a newer operation's active handle. */
+  function releaseLocalHandle(localHandle: LocalHandle | null) {
+    if (!localHandle) return;
+    if (handleRef.current === localHandle) {
+      handleRef.current = null;
+      proofRef.current = null;
+      provedRecipientRef.current = "";
+    }
+    sdk.release(localHandle);
+  }
+
   function cancelActiveOp() {
     opEpochRef.current += 1;
     if (opAbortRef.current) {
@@ -69,7 +84,7 @@ export function ClaimPanel({
   }
 
   // Strictly cancel in-flight async proving/submission, release handles, and clear sensitive voucher plaintext
-  // whenever target token/sdk changes or the component unmounts.
+  // whenever target token, sdk, connected wallet address, or connected chainId changes (or component unmounts).
   useEffect(() => {
     cancelActiveOp();
     releaseHandle();
@@ -90,7 +105,7 @@ export function ClaimPanel({
       cancelActiveOp();
       releaseHandle();
     };
-  }, [token, sdk]);
+  }, [token, sdk, walletAddr, walletChainId]);
 
   async function handleImportEncryptedFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -115,9 +130,13 @@ export function ClaimPanel({
       e.target.value = "";
       return;
     }
+    const importEpoch = ++opEpochRef.current;
+    const passSnapshot = filePass;
     try {
       const text = await file.text();
-      const code = await decryptVoucherFile(text, filePass);
+      if (importEpoch !== opEpochRef.current) return;
+      const code = await decryptVoucherFile(text, passSnapshot);
+      if (importEpoch !== opEpochRef.current) return;
       releaseHandle();
       setRelayFailed(false);
       setDirectAck(false);
@@ -126,6 +145,7 @@ export function ClaimPanel({
       setShowFileImport(false);
       notify(l("Encrypted voucher unlocked locally.", "加密领币券已在本地解密载入。"), "ok");
     } catch {
+      if (importEpoch !== opEpochRef.current) return;
       notify(l("Could not decrypt file — check passphrase or file.", "解密失败，请核对口令或凭证文件。"), "err");
     } finally {
       e.target.value = "";
@@ -180,6 +200,7 @@ export function ClaimPanel({
     opAbortRef.current = ac;
 
     setBusy(true);
+    let localHandle: LocalHandle | null = null;
     try {
       setStage(l("Checking recipient privacy hygiene...", "正在体检收币地址隐私状态..."));
       const h =
@@ -221,19 +242,23 @@ export function ClaimPanel({
         releaseHandle();
         setStage(l("Verifying voucher against on-chain launch tree...", "正在本地核对领币券资格..."));
         const handle = await sdk.recover(token, code as RecoveryCode, { signal: ac.signal });
+        localHandle = handle;
         if (epoch !== opEpochRef.current || ac.signal.aborted) {
-          sdk.release(handle);
+          releaseLocalHandle(localHandle);
+          localHandle = null;
           return;
         }
         handleRef.current = handle;
 
         const alreadySpent = await sdk.isSpent(handle, { signal: ac.signal });
         if (epoch !== opEpochRef.current || ac.signal.aborted) {
-          releaseHandle();
+          releaseLocalHandle(localHandle);
+          localHandle = null;
           return;
         }
         if (alreadySpent) {
-          releaseHandle();
+          releaseLocalHandle(localHandle);
+          localHandle = null;
           throw new Error(l("This claim voucher has already been redeemed.", "该领币券已被领取过，无法重复领币。"));
         }
 
@@ -247,7 +272,8 @@ export function ClaimPanel({
           },
         });
         if (epoch !== opEpochRef.current || ac.signal.aborted) {
-          releaseHandle();
+          releaseLocalHandle(localHandle);
+          localHandle = null;
           return;
         }
         proofRef.current = req;
@@ -272,11 +298,13 @@ export function ClaimPanel({
         },
       });
       if (epoch !== opEpochRef.current || ac.signal.aborted) {
-        releaseHandle();
+        releaseLocalHandle(localHandle);
+        localHandle = null;
         return;
       }
 
       releaseHandle();
+      localHandle = null;
       setVoucherInput("");
       setClaimedTx(res.hash);
       setRelayFailed(false);
@@ -284,11 +312,12 @@ export function ClaimPanel({
       onClaimed?.();
     } catch (err) {
       if (epoch !== opEpochRef.current || ac.signal.aborted) {
-        releaseHandle();
+        releaseLocalHandle(localHandle);
+        localHandle = null;
         return;
       }
       // ONLY surface the self-paid direct fallback when the relayer actually failed (relayUnavailable / rateLimited),
-      // NEVER on hygiene rejection, invalid voucher, spent nullifier, or cancellation!
+      // NEVER on hygiene rejection, invalid voucher, spent nullifier, proof error, notReady, or cancellation!
       const errCode = getErrorCode(err);
       if (mode === "relay" && (errCode === "relayUnavailable" || errCode === "rateLimited")) {
         setRelayFailed(true);

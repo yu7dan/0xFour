@@ -657,8 +657,42 @@ describe("@0xfour/sdk v1 frozen contract", () => {
     await expect(sdk.submit(req, "relay", true)).rejects.toMatchObject({ code: "unsafeRecipient" });
     expect(seenProofs.length).toBe(0); // Never broadcast to any relay!
 
-    // Restore clean recipient -> relay returning unrelated succeeded txHash (missing Claimed log) MUST be rejected!
+    // Restore clean recipient -> deterministic business rejections from relay (already_spent, invalidProof, notReady)
+    // MUST map to explicit SDK error codes (NEVER relayUnavailable!) and short-circuit without calling backup relay!
     state.directNativeEdge = false;
+    for (const [errMsg, expectedCode] of [
+      ["already_spent", "alreadySpent"],
+      ["nullifier_recipient_conflict", "alreadySpent"],
+      ["invalidProof", "proof"],
+      ["notReady", "notReady"],
+    ] as const) {
+      let backupCalls = 0;
+      const errSdk = createClient({
+        chainId: CHAIN_ID,
+        registry: REGISTRY,
+        pool: POOL,
+        presetId: PRESET_ID,
+        rpc: [makeMockRpc(state, "A"), makeMockRpc(state, "B")],
+        manifest: { uri: "https://assets.example/claim-manifest.json", sha256: manifestHash },
+        worker: mockWorkerFactory,
+        issue: async () => ({ createArg: "0x", signature: "0x" }),
+        relays: [
+          async () => {
+            throw new Error(errMsg);
+          },
+          async () => {
+            backupCalls++;
+            return TX_HASH_1;
+          },
+        ],
+        fetchFn,
+        scanNativeTransfers: async () => ({ transfers: [], complete: true }),
+      });
+      await expect(errSdk.submit(req, "relay", false)).rejects.toMatchObject({ code: expectedCode });
+      expect(backupCalls).toBe(0);
+    }
+
+    // Relay returning unrelated succeeded txHash (missing Claimed log) MUST be rejected!
     state.receiptLogs = [];
     await expect(sdk.submit(req, "relay", false)).rejects.toMatchObject({ code: "relayUnavailable" });
 

@@ -1953,7 +1953,16 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
             break;
           } catch (err) {
             const sdkErr = asSdkError(err, "relayUnavailable");
-            if (sdkErr.code === "cancelled") throw sdkErr;
+            if (
+              sdkErr.code === "cancelled" ||
+              sdkErr.code === "proof" ||
+              sdkErr.code === "invalidInput" ||
+              sdkErr.code === "unsafeRecipient" ||
+              sdkErr.code === "wrongChain" ||
+              sdkErr.code === "notReady"
+            ) {
+              throw sdkErr;
+            }
             // If proof was already spent on-chain, check whether it paid the exact same recipient!
             if (sdkErr.code === "alreadySpent") {
               const reconciled = await reconcileExistingClaim(token, nullifier, recipient, op?.signal);

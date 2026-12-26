@@ -144,10 +144,24 @@ export class KeeperService {
         nonce: job.nonce,
         gasBumpLevel,
       });
+      const prevCandidates = job.payload.candidateTxHashes ?? [];
+      const candidateTxHashes: Hash[] = prevCandidates.includes(txHash)
+        ? [...prevCandidates]
+        : [...prevCandidates, txHash];
+      if (job.txHash && !candidateTxHashes.includes(job.txHash)) {
+        candidateTxHashes.unshift(job.txHash);
+      }
+
       const rec = this.store.recordSignedTx(
         job.id,
         txHash,
-        { ...job.payload, signedTx },
+        {
+          ...job.payload,
+          signedTx,
+          candidateTxHashes,
+          gasBumpLevel,
+          lastAttemptAtMs: this.nowMs(),
+        },
         { expectedVersion: version, expectedLeaseOwner: this.instanceId }
       );
       if (!rec.ok) return;
@@ -177,36 +191,77 @@ export class KeeperService {
       states: ["reserved", "broadcast", "pendingUnknown"],
     });
     for (const job of jobs) {
-      const fence = { expectedVersion: job.version, expectedLeaseOwner: this.instanceId };
-      if (job.txHash) {
-        const st = await this.chain.getReceiptStatus(job.txHash);
-        if (st === "confirmed") {
-          this.store.markState(job.id, "confirmed", { clearLease: true, ...fence });
+      let version = job.version;
+      const fence = () => ({ expectedVersion: version, expectedLeaseOwner: this.instanceId });
+
+      const candidateSet = new Set<Hash>();
+      if (job.txHash) candidateSet.add(job.txHash);
+      for (const h of job.payload.candidateTxHashes ?? []) candidateSet.add(h);
+      const candidates = [...candidateSet];
+
+      if (candidates.length > 0) {
+        let confirmedHash: Hash | null = null;
+        let revertedHash: Hash | null = null;
+        for (const h of candidates) {
+          const st = await this.chain.getReceiptStatus(h);
+          if (st === "confirmed") {
+            confirmedHash = h;
+            break;
+          }
+          if (st === "reverted" && !revertedHash) {
+            revertedHash = h;
+          }
+        }
+        if (confirmedHash) {
+          this.store.markState(job.id, "confirmed", {
+            txHash: confirmedHash,
+            clearLease: true,
+            ...fence(),
+          });
           continue;
         }
-        if (st === "reverted") {
-          this.store.markState(job.id, "failed", { lastError: "reverted", clearLease: true, ...fence });
+        if (revertedHash) {
+          this.store.markState(job.id, "failed", {
+            lastError: "reverted",
+            clearLease: true,
+            ...fence(),
+          });
           continue;
         }
       }
-      const ageMs = this.nowMs() - job.createdAtMs;
-      const shouldReplaceWithGasBump = Boolean(opts?.replaceStuckWithGasBump) || ageMs >= this.stuckReplaceMs;
+
+      const lastAttempt = job.payload.lastAttemptAtMs ?? job.createdAtMs;
+      const elapsedSinceAttempt = this.nowMs() - lastAttempt;
+      const shouldReplaceWithGasBump =
+        Boolean(opts?.replaceStuckWithGasBump) || elapsedSinceAttempt >= this.stuckReplaceMs;
 
       if (job.state === "pendingUnknown" && job.payload.signedTx && job.txHash && !shouldReplaceWithGasBump) {
         try {
           await this.chain.broadcastRawTransaction(job.payload.signedTx);
-          this.store.markState(job.id, "broadcast", { txHash: job.txHash, ...fence });
+          const rec = this.store.recordSignedTx(
+            job.id,
+            job.txHash,
+            { ...job.payload, lastAttemptAtMs: this.nowMs() },
+            fence()
+          );
+          if (!rec.ok) continue;
+          version = rec.version;
+          this.store.markState(job.id, "broadcast", { txHash: job.txHash, ...fence() });
         } catch (err) {
           this.store.markState(job.id, "pendingUnknown", {
             lastError: sanitizeErrorMessage(err) || "keeper_rebroadcast_error",
-            ...fence,
+            ...fence(),
           });
         }
         continue;
       }
 
       if (!job.txHash || !job.payload.signedTx || shouldReplaceWithGasBump) {
-        await this.executeJob(job, job.txHash ? 1 : 0);
+        const nextGasBump =
+          !job.txHash || !job.payload.signedTx
+            ? 0
+            : Math.min((job.payload.gasBumpLevel ?? 0) + 1, 5);
+        await this.executeJob({ ...job, version }, nextGasBump);
       }
     }
   }

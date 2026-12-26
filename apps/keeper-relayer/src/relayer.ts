@@ -292,7 +292,7 @@ export class RelayerService {
     }
 
     try {
-      // Pre-sign and persist signedTx + txHash BEFORE broadcasting (crash-safe & fenced!)
+      // Pre-sign and persist signedTx + append-only candidateTxHashes BEFORE broadcasting (crash-safe & fenced!)
       const { signedTx, txHash } = await this.chain.signTransaction({
         to: job.payload.to,
         data: job.payload.calldata,
@@ -301,10 +301,24 @@ export class RelayerService {
         gasBumpLevel,
       });
 
+      const prevCandidates = job.payload.candidateTxHashes ?? [];
+      const candidateTxHashes: Hash[] = prevCandidates.includes(txHash)
+        ? [...prevCandidates]
+        : [...prevCandidates, txHash];
+      if (job.txHash && !candidateTxHashes.includes(job.txHash)) {
+        candidateTxHashes.unshift(job.txHash);
+      }
+
       const rec = this.store.recordSignedTx(
         job.id,
         txHash,
-        { ...job.payload, signedTx },
+        {
+          ...job.payload,
+          signedTx,
+          candidateTxHashes,
+          gasBumpLevel,
+          lastAttemptAtMs: this.nowMs(),
+        },
         { expectedVersion: version, expectedLeaseOwner: this.instanceId }
       );
       if (!rec.ok) return; // Lost lease/version fence — NEVER broadcast stale tx!
@@ -330,8 +344,9 @@ export class RelayerService {
   /**
    * Crash/restart reconciliation:
    * - Atomically acquires recovery leases (never races with another active lease owner!)
+   * - Checks receipts across ALL candidate txHashes ever signed for the job's nonce
    * - Replays persisted signedTx for pendingUnknown jobs on the EXACT SAME nonce
-   * - Replaces stuck pending txs with gas-bump on the EXACT SAME nonce after stuckReplaceMs or explicit flag
+   * - Replaces stuck pending txs with monotonically escalated gas-bump using lastAttemptAtMs backoff
    */
   async reconcileInFlight(opts?: { replaceStuckWithGasBump?: boolean }): Promise<void> {
     const jobs = this.store.claimRecoveryJobs({
@@ -342,15 +357,38 @@ export class RelayerService {
     });
 
     for (const job of jobs) {
-      const fence = { expectedVersion: job.version, expectedLeaseOwner: this.instanceId };
+      let version = job.version;
+      const fence = () => ({ expectedVersion: version, expectedLeaseOwner: this.instanceId });
 
-      if (job.txHash) {
-        const status = await this.chain.getReceiptStatus(job.txHash);
-        if (status === "confirmed") {
-          this.store.markState(job.id, "confirmed", { clearLease: true, ...fence });
+      // Collect ALL candidate txHashes for this job's nonce (including earlier hashes superseded by gas-bump!)
+      const candidateSet = new Set<Hash>();
+      if (job.txHash) candidateSet.add(job.txHash);
+      for (const h of job.payload.candidateTxHashes ?? []) candidateSet.add(h);
+      const candidates = [...candidateSet];
+
+      if (candidates.length > 0) {
+        let confirmedHash: Hash | null = null;
+        let revertedHash: Hash | null = null;
+        for (const h of candidates) {
+          const status = await this.chain.getReceiptStatus(h);
+          if (status === "confirmed") {
+            confirmedHash = h;
+            break;
+          }
+          if (status === "reverted" && !revertedHash) {
+            revertedHash = h;
+          }
+        }
+
+        if (confirmedHash) {
+          this.store.markState(job.id, "confirmed", {
+            txHash: confirmedHash,
+            clearLease: true,
+            ...fence(),
+          });
           continue;
         }
-        if (status === "reverted") {
+        if (revertedHash) {
           // Verify whether nullifier was already spent for the same recipient by a concurrent submitter
           const token = job.payload.summary.token as Address;
           const nullifier = BigInt(String(job.payload.summary.nullifier));
@@ -360,13 +398,13 @@ export class RelayerService {
             this.store.markState(job.id, "confirmed", {
               txHash: onChain.txHash,
               clearLease: true,
-              ...fence,
+              ...fence(),
             });
           } else {
             this.store.markState(job.id, "failed", {
               lastError: onChain ? "conflict_other_recipient_won" : "reverted",
               clearLease: true,
-              ...fence,
+              ...fence(),
             });
           }
           continue;
@@ -384,40 +422,54 @@ export class RelayerService {
           this.store.markState(job.id, "confirmed", {
             txHash: onChain.txHash,
             clearLease: true,
-            ...fence,
+            ...fence(),
           });
         } else {
           this.store.markState(job.id, "failed", {
             lastError: "conflict_other_recipient_won",
             clearLease: true,
-            ...fence,
+            ...fence(),
           });
         }
         continue;
       }
 
-      const ageMs = this.nowMs() - job.createdAtMs;
-      const shouldReplaceWithGasBump = Boolean(opts?.replaceStuckWithGasBump) || ageMs >= this.stuckReplaceMs;
+      const lastAttempt = job.payload.lastAttemptAtMs ?? job.createdAtMs;
+      const elapsedSinceAttempt = this.nowMs() - lastAttempt;
+      const shouldReplaceWithGasBump =
+        Boolean(opts?.replaceStuckWithGasBump) || elapsedSinceAttempt >= this.stuckReplaceMs;
 
       // For pendingUnknown with persisted signedTx (when not yet eligible for gas-bump replacement):
       // Re-broadcast the EXACT persisted signedTx on the exact same nonce (zero re-signing!)
       if (job.state === "pendingUnknown" && job.payload.signedTx && job.txHash && !shouldReplaceWithGasBump) {
         try {
           await this.chain.broadcastRawTransaction(job.payload.signedTx);
-          this.store.markState(job.id, "broadcast", { txHash: job.txHash, ...fence });
+          const rec = this.store.recordSignedTx(
+            job.id,
+            job.txHash,
+            { ...job.payload, lastAttemptAtMs: this.nowMs() },
+            fence()
+          );
+          if (!rec.ok) continue;
+          version = rec.version;
+          this.store.markState(job.id, "broadcast", { txHash: job.txHash, ...fence() });
         } catch (err) {
           this.store.markState(job.id, "pendingUnknown", {
             lastError: sanitizeErrorMessage(err) || "rebroadcast_error",
-            ...fence,
+            ...fence(),
           });
         }
         continue;
       }
 
-      // If crashed before signing/broadcast (no txHash/signedTx) or stuck past timeout / bump requested:
-      // Reuse the EXACT SAME nonce & calldata (NEVER allocate a new nonce!)
+      // If crashed before signing/broadcast (no txHash/signedTx) or stuck past per-attempt backoff / bump requested:
+      // Reuse the EXACT SAME nonce & calldata with monotonically escalating gasBumpLevel!
       if (!job.txHash || !job.payload.signedTx || shouldReplaceWithGasBump) {
-        await this.executeClaimedJob(job, job.txHash ? 1 : 0);
+        const nextGasBump =
+          !job.txHash || !job.payload.signedTx
+            ? 0
+            : Math.min((job.payload.gasBumpLevel ?? 0) + 1, 5);
+        await this.executeClaimedJob({ ...job, version }, nextGasBump);
       }
     }
   }

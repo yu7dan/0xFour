@@ -70,8 +70,36 @@ export function asSdkError(err: unknown, fallback: ErrorCode = "reverted"): SdkC
   if (lower.includes("timeout") || lower.includes("network") || lower.includes("econn") || lower.includes("fetch failed")) {
     return new SdkClientError("rpcUnavailable", { retryable: true });
   }
-  if (lower.includes("alreadyspent")) {
+  if (lower.includes("alreadyspent") || lower.includes("already_spent") || lower.includes("nullifier_recipient_conflict") || lower.includes("conflict_other_recipient_won")) {
     return new SdkClientError("alreadySpent", { retryable: false });
+  }
+  if (lower.includes("invalidproof") || lower.includes("invalid_proof") || lower.includes("non_canonical_signal")) {
+    return new SdkClientError("proof", { retryable: false });
+  }
+  if (lower.includes("notready") || lower.includes("not_ready") || lower.includes("notsettled")) {
+    return new SdkClientError("notReady", { retryable: true });
+  }
+  if (lower.includes("unsaferecipient") || lower.includes("unsafe_recipient") || lower.includes("invalid_recipient")) {
+    return new SdkClientError("unsafeRecipient", { retryable: false });
+  }
+  if (lower.includes("wrong_chain") || lower.includes("wrongchain")) {
+    return new SdkClientError("wrongChain", { retryable: false });
+  }
+  if (
+    lower.includes("wrong_pool") ||
+    lower.includes("invalid_token") ||
+    lower.includes("invalid_body") ||
+    lower.includes("malformed_json") ||
+    lower.includes("payload_too_large") ||
+    lower.includes("nonzero_relayer_packed") ||
+    lower.includes("zero_nullifier") ||
+    lower.includes("invalid_signals_length") ||
+    lower.includes("invalid_signal_integer")
+  ) {
+    return new SdkClientError("invalidInput", { retryable: false });
+  }
+  if (lower.includes("queue_full") || lower.includes("relay_unavailable") || lower.includes("relay_poll_timeout")) {
+    return new SdkClientError("relayUnavailable", { retryable: true });
   }
   if (lower.includes("alreadyjoined")) {
     return new SdkClientError("alreadyJoined", { retryable: false });

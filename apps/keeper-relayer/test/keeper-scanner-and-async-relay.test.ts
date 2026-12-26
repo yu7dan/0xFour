@@ -379,4 +379,106 @@ describe("PR #23: Async Relayer 202 + GET /api/relay/:jobId and Autonomous Keepe
       store.close();
     }
   });
+
+  it("preserves all same-nonce candidate hashes across replacements, confirms if original tx lands when replacement gets nonce-used, backs off by lastAttemptAtMs, and escalates gasBumpLevel monotonically", async () => {
+    let now = 50_000;
+    const store = new DurableJobStore({
+      dbPath: makeTmpDb(),
+      encryptionKey: deriveAesKey("pr23-multihash-secret"),
+      nowMs: () => now,
+    });
+
+    const receipts = new Map<Hash, "pending" | "confirmed" | "reverted">();
+    const bumpLevels: number[] = [];
+    let failOnReplacement = false;
+    let nonceCounter = 0;
+
+    const keeperChain: KeeperChainAdapter = {
+      senderAddress: KEEPER_SENDER,
+      getPendingNonce: async () => nonceCounter,
+      signTransaction: async ({ nonce, data, gasBumpLevel }) => {
+        bumpLevels.push(gasBumpLevel);
+        const signedTx = toHex(`${nonce}:${gasBumpLevel}:${data}`);
+        return { signedTx, txHash: keccak256(signedTx) };
+      },
+      broadcastRawTransaction: async (signedTx) => {
+        const h = keccak256(signedTx);
+        if (failOnReplacement) {
+          throw new Error("nonce too low / already used");
+        }
+        receipts.set(h, "pending");
+        return h;
+      },
+      getReceiptStatus: async (h) => receipts.get(h) ?? "pending",
+    };
+
+    const keeper = new KeeperService({
+      chainId: CHAIN_ID,
+      pool: POOL,
+      store,
+      chain: keeperChain,
+      instanceId: "k-multi",
+      leaseMs: 30_000,
+      stuckReplaceMs: 60_000,
+      nowMs: () => now,
+    });
+
+    try {
+      // 1. Initial broadcast succeeds with H1 (gasBumpLevel = 0)
+      keeper.enqueueAction({ kind: "finalize", token: TOKEN_A });
+      await keeper.processNextBatch();
+      expect(bumpLevels).toEqual([0]);
+      const j1 = store.listByQueueAndStates("keeper", ["broadcast"])[0]!;
+      const h1 = j1.txHash!;
+      expect(j1.payload.candidateTxHashes).toEqual([h1]);
+
+      // 2. Before 60s backoff -> reconcile does NOT re-sign
+      now += 20_000;
+      await keeper.reconcileInFlight();
+      expect(bumpLevels).toEqual([0]);
+
+      // 3. Past 60s -> escalates to gasBumpLevel = 1 (H2), but H1 lands on-chain right as H2 fails with "nonce already used"!
+      now += 45_000;
+      failOnReplacement = true;
+      await keeper.reconcileInFlight();
+      expect(bumpLevels).toEqual([0, 1]);
+      const j2 = store.listByQueueAndStates("keeper", ["pendingUnknown"])[0]!;
+      const h2 = j2.txHash!;
+      expect(h2).not.toBe(h1);
+      expect(j2.payload.candidateTxHashes).toContain(h1);
+      expect(j2.payload.candidateTxHashes).toContain(h2);
+
+      // Simulate H1 confirmed on-chain while H2 stays pending!
+      receipts.set(h1, "confirmed");
+      await keeper.reconcileInFlight();
+      // MUST confirm via H1, free in-flight slot immediately, and NOT re-sign!
+      expect(bumpLevels).toEqual([0, 1]);
+      expect(store.getQueueCounts("keeper").inFlight).toBe(0);
+      expect(store.getQueueCounts("keeper").confirmed).toBe(1);
+
+      // 4. Separate job: stays pending through 2 backoff windows -> escalates monotonically 0 -> 1 -> 2 (never stuck at 1 or spamming every tick!)
+      nonceCounter = 1;
+      failOnReplacement = false;
+      bumpLevels.length = 0;
+      keeper.enqueueAction({ kind: "finalize", token: TOKEN_B });
+      await keeper.processNextBatch();
+      expect(bumpLevels).toEqual([0]);
+
+      now += 65_000;
+      await keeper.reconcileInFlight();
+      expect(bumpLevels).toEqual([0, 1]);
+
+      // 10s after bump 1 -> still inside backoff window -> 0 extra signs!
+      now += 10_000;
+      await keeper.reconcileInFlight();
+      expect(bumpLevels).toEqual([0, 1]);
+
+      // 65s after bump 1 -> monotonically escalates to gasBumpLevel = 2!
+      now += 55_000;
+      await keeper.reconcileInFlight();
+      expect(bumpLevels).toEqual([0, 1, 2]);
+    } finally {
+      store.close();
+    }
+  });
 });

@@ -23,6 +23,12 @@ export interface StoredJobPayload {
   calldata: Hex;
   valueWei: string;
   signedTx?: Hex;
+  /** Append-only list of all txHashes ever signed/broadcast for this job's nonce so replacements never lose an earlier mined tx. */
+  candidateTxHashes?: Hash[];
+  /** Highest gas-bump level used so far for this job's nonce. */
+  gasBumpLevel?: number;
+  /** Timestamp (ms) of the last sign/broadcast attempt, used for per-attempt backoff before escalating gas bump. */
+  lastAttemptAtMs?: number;
   summary: Record<string, string | number | boolean>;
 }
 
