@@ -1,0 +1,25 @@
+{
+  "name": "@0xfour/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "forge build",
+    "typecheck": "tsc --noEmit",
+    "test": "forge test --no-match-contract OpenFourSpikeForkTest -vv",
+    "test:spike:fork": "forge test --match-contract OpenFourSpikeForkTest --fork-url https://bsc-testnet.publicnode.com --fork-block-number 150650540 -vv",
+    "spike:testnet": "tsx scripts/run-gate05-testnet.ts"
+  },
+  "dependencies": {
+    "@openzeppelin/contracts": "^5.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "dotenv": "^16.4.7",
+    "forge-std": "github:foundry-rs/forge-std#v1.9.7",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "viem": "^2.28.0"
+  }
+}

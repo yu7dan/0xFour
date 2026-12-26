@@ -1,0 +1,19 @@
+{
+  "name": "0xfour-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "0xFour V3 — Launch-Only Private Fair Launch for OpenFour & Four.meme on BNB Smart Chain",
+  "license": "MIT",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "pnpm -r --if-present build",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "contracts:build": "pnpm --filter @0xfour/contracts build",
+    "contracts:test": "pnpm --filter @0xfour/contracts test",
+    "contracts:spike:fork": "pnpm --filter @0xfour/contracts test:spike:fork"
+  }
+}
