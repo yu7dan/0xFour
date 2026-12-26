@@ -192,6 +192,9 @@ function main() {
             react: "^19.0.0",
             "react-dom": "^19.0.0",
           },
+          devDependencies: {
+            "@types/react": "^19.0.10",
+          },
         },
         null,
         2
@@ -241,7 +244,54 @@ console.log("ISOLATED_TARBALL_SSR_OK");
     if (!out.includes("ISOLATED_TARBALL_SSR_OK")) {
       fail("[ENG-03] Isolated packed tarball smoke test did not succeed");
     }
-    console.log("[ENG-03] Isolated tarball pack + install + Node SSR smoke test PASSED.");
+
+    // Verify published .d.ts declarations & styles.css export resolve cleanly without workspace paths
+    const cssExportPath = resolve(hostDir, "node_modules/@0xfour/openfour-widget/dist/styles.css");
+    if (!existsSync(cssExportPath)) {
+      fail("[ENG-03] Packed @0xfour/openfour-widget tarball is missing dist/styles.css");
+    }
+    const sdkDtsPath = resolve(hostDir, "node_modules/@0xfour/sdk/dist/index.d.ts");
+    const widgetDtsPath = resolve(hostDir, "node_modules/@0xfour/openfour-widget/dist/index.d.ts");
+    if (!existsSync(sdkDtsPath) || !existsSync(widgetDtsPath)) {
+      fail("[ENG-03] Packed tarballs are missing dist/index.d.ts declarations");
+    }
+    writeFileSync(
+      resolve(hostDir, "types-check.ts"),
+      `import React from "react";
+import { createClient, type SDK, type Config } from "@0xfour/sdk";
+import { ZeroXFourCreatePanel, ZeroXFourLaunchCard, type Props } from "@0xfour/openfour-widget";
+export const check = (cfg: Config, sdk: SDK): [typeof createClient, Props, React.ReactElement, React.ReactElement] => [
+  createClient,
+  { sdk, theme: "four", locale: "zh-CN" },
+  React.createElement(ZeroXFourCreatePanel, { sdk, theme: "four", onCreated: (_t) => {} }),
+  React.createElement(ZeroXFourLaunchCard, { sdk, token: "0x0000000000000000000000000000000000002001", theme: "four" }),
+];
+`
+    );
+    writeFileSync(
+      resolve(hostDir, "tsconfig.json"),
+      JSON.stringify(
+        {
+          compilerOptions: {
+            target: "ES2022",
+            module: "ESNext",
+            moduleResolution: "Bundler",
+            strict: true,
+            noEmit: true,
+            skipLibCheck: true,
+          },
+          include: ["types-check.ts"],
+        },
+        null,
+        2
+      )
+    );
+    const tscBin = resolve(ROOT, "packages/sdk/node_modules/.bin/tsc");
+    execFileSync(tscBin, ["-p", resolve(hostDir, "tsconfig.json")], {
+      cwd: hostDir,
+      stdio: "pipe",
+    });
+    console.log("[ENG-03] Isolated tarball pack + install + Node SSR + external tsc .d.ts smoke test PASSED.");
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }

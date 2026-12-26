@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "prebuild": "pnpm --filter @0xfour/sdk build && pnpm --filter @0xfour/openfour-widget build",
     "build": "vite build",
     "typecheck": "tsc --noEmit"
   },
