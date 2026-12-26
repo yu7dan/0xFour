@@ -4,7 +4,7 @@
 
 ## Environment & Artifact Provenance
 
-- **Commit**: `89ee38b`
+- **Commit**: `5e1be69`
 - **Network**: BSC Testnet (`chainId = 97`)
 - **Circuit**: `ZeroXFourClaimV1` (`9854` constraints, Depth 12, 7 ordered public inputs)
 - **WASM SHA-256**: `0x42ff1a1be3b7b673dcebbb576fa72604e0b621128536f83ac65906a0779fc6d9`
@@ -31,7 +31,7 @@
 
 | Area / ID | Live BSC Testnet | Pinned Archive Fork (`#150650540`) | Unit / Local Simulation | Browser QA (`ego-browser`) | Status |
 | --- | --- | --- | --- | --- | --- |
-| **Gate 0 (`ENG-01..05`)** | Isolated deployment verified (Preset `9004001`) | N/A | 7-unit DAG, 0 widget `viem`/ABI/prover imports, 18/20 host lines, isolated tarball SSR + external `tsc` PASS | 40/40 matrix | **PASS** |
+| **Gate 0 (`ENG-01..05`)** | Isolated deployment verified (Preset `9004001`) | N/A | 7-unit DAG, 0 widget `viem`/ABI/prover imports, 18/20 host lines, isolated tarball SSR + external `tsc` PASS | 40/40 PASS (0 overflow, 0 broken images, 0 forbidden terms) | **PASS** |
 | **Gate 0.5 (`OF-1..OF-4`)** | Live Launch 1 (ZFP1) verified; Launch 2 graduation pending +0.005 tBNB | NOT RUN | 17/17 `gate05-assertions` unit tests PASS | N/A | **PASS (Fork)** |
 | **Gate 1 (`PRO-01..08`, `ZK-01..04`)** | Production contracts & ZFP1 live; live zkClaim pending Launch 2 (+0.005 tBNB) | NOT RUN | 11/11 Solidity unit/invariant (1,000 seeds x 20 actions, 4,096 leaves), 15/15 circuit proofs + 7/7 mutations + 12/12 invalid witnesses PASS | N/A | **PASS (Unit + Fork)** |
 | **Gate 2 (`UX-01..06`)** | N/A (UI uses verified SDK) | N/A | Widget 5/5 SSR + 15 forbidden terms = 0, Web 3/3 routes + `ENG-02` PASS | 40/40 PASS (0 overflow, 0 broken images, 0 forbidden terms) | **PASS** |
@@ -43,7 +43,7 @@
 
 ## Live Testnet Aggregate Ledger & Redaction Audit
 
-> **Privacy Redaction Guarantee:** No private keys, seeds, RecoveryCodes, client IPs, or `A <-> B` depositor-to-recipient pairings are stored or published in this report.
+> **Privacy Redaction Guarantee:** No private keys, seeds, RecoveryCodes, client IPs, or depositor-to-recipient linkage tables are stored or published in this report.
 
 ### Launch 1 — Oversubscribed Partial Fill (`NET-01` + `NET-03` + `NET-04`)
 - **Token**: [`0x4a74a60d7A3aC5fA80646C704C89D0982B41FD50`](https://testnet.bscscan.com/address/0x4a74a60d7A3aC5fA80646C704C89D0982B41FD50) · Create: [`0xc01274ef...`](https://testnet.bscscan.com/tx/0xc01274efcbc1bfcd851a7b54ffd34e17c3526f484a36f16857a8b047e21b5ade) · Finalize: [`0x3fccc558...`](https://testnet.bscscan.com/tx/0x3fccc55881f6957e98cab5f07452b238048fbbcba49e2413460a6a5cbb470438) (`1913272` gas)

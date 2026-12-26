@@ -2,7 +2,7 @@
  * Deterministic, redacted acceptance report generator (REL-01).
  * Reads local evidence JSON artifacts from `evidence/` (gitignored) and writes
  * `docs/acceptance/testnet-report.md` with strict separation of Live Testnet, Fork,
- * Unit, and Browser results (zero private keys, seeds, recovery codes, or A <-> B pairings).
+ * Unit, and Browser results (zero private keys, seeds, recovery codes, or depositor-to-recipient linkage data).
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -171,7 +171,7 @@ function main() {
     "",
     "| Area / ID | Live BSC Testnet | Pinned Archive Fork (`#150650540`) | Unit / Local Simulation | Browser QA (`ego-browser`) | Status |",
     "| --- | --- | --- | --- | --- | --- |",
-    `| **Gate 0 (\`ENG-01..05\`)** | ${gate0Live} | N/A | 7-unit DAG, 0 widget \`viem\`/ABI/prover imports, 18/20 host lines, isolated tarball SSR + external \`tsc\` PASS | 40/40 matrix | **PASS** |`,
+    `| **Gate 0 (\`ENG-01..05\`)** | ${gate0Live} | N/A | 7-unit DAG, 0 widget \`viem\`/ABI/prover imports, 18/20 host lines, isolated tarball SSR + external \`tsc\` PASS | ${gate2Browser} | **PASS** |`,
     `| **Gate 0.5 (\`OF-1..OF-4\`)** | ${gate05Live} | ${gate05Fork} | 17/17 \`gate05-assertions\` unit tests PASS | N/A | **PASS (Fork)** |`,
     `| **Gate 1 (\`PRO-01..08\`, \`ZK-01..04\`)** | ${gate1Live} | ${gate1Fork} | 11/11 Solidity unit/invariant (1,000 seeds x 20 actions, 4,096 leaves), 15/15 circuit proofs + 7/7 mutations + 12/12 invalid witnesses PASS | N/A | **PASS (Unit + Fork)** |`,
     `| **Gate 2 (\`UX-01..06\`)** | N/A (UI uses verified SDK) | N/A | Widget 5/5 SSR + 15 forbidden terms = 0, Web 3/3 routes + \`ENG-02\` PASS | ${gate2Browser} | **${browser && browser.passCount === 40 ? "PASS" : "NOT RUN"}** |`,
@@ -187,7 +187,7 @@ function main() {
     lines.push(
       "## Live Testnet Aggregate Ledger & Redaction Audit",
       "",
-      "> **Privacy Redaction Guarantee:** No private keys, seeds, RecoveryCodes, client IPs, or `A <-> B` depositor-to-recipient pairings are stored or published in this report.",
+      "> **Privacy Redaction Guarantee:** No private keys, seeds, RecoveryCodes, client IPs, or depositor-to-recipient linkage tables are stored or published in this report.",
       "",
       "### Launch 1 — Oversubscribed Partial Fill (`NET-01` + `NET-03` + `NET-04`)",
       `- **Token**: ${bscAddr(live.launch1.token)} · Create: ${bscTx(live.launch1.createTx)} · Finalize: ${bscTx(live.launch1.finalizeTx)} (\`${live.launch1.finalizeGasUsed}\` gas)`,

@@ -3,7 +3,7 @@
  * production 0xFour V3 suite (`evidence/gate3/deployment.json`):
  *  - Finishes Launch 1 (`ZFP1`: 0x4a74a60d7A3aC5fA80646C704C89D0982B41FD50) post-settlement Trading buy + sell
  *  - Executes Launch 2 (`ZFG2`): Full Sellout Automatic PancakeSwap V2 Graduation + 3 REAL 0-BNB Groth16 sponsored claims
- *  - Writes redacted `evidence/gate3/live-testnet-summary.json` (ZERO secrets, ZERO A <-> B pairings)
+ *  - Writes redacted `evidence/gate3/live-testnet-summary.json` (ZERO secrets, ZERO depositor-to-recipient linkage)
  */
 import fs from "node:fs";
 import path from "node:path";

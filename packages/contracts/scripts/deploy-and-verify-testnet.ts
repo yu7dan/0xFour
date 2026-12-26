@@ -7,7 +7,7 @@
  *  - Production `ZeroXFourLaunchPool`, `ZeroXFourBindingGuard`, `ClaimVerifier`, `Poseidon2`
  *  - Real Groth16 proofs generated from hash-verified `claim.wasm` + `claim_final.zkey`
  *  - Fresh 0-BNB, 0-nonce, 0-code recipient addresses B1..B6 (sponsored 0-fee relayer)
- *  - Redacted evidence output in gitignored `evidence/gate3/` (ZERO private keys, seeds, recovery codes, or A<->B pairing tables!)
+ *  - Redacted evidence output in gitignored `evidence/gate3/` (ZERO private keys, seeds, recovery codes, or depositor-to-recipient linkage tables!)
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -965,7 +965,7 @@ async function main() {
     }
 
     // Generate 3 REAL Groth16 proofs and sponsor 0-fee zkClaim to 3 brand-new 0-BNB fresh addresses!
-    // NOTE: Public evidence records ONLY aggregate recipient stats (ZERO A <-> B pairing!).
+    // NOTE: Public evidence records ONLY aggregate recipient stats (ZERO depositor-to-recipient linkage!).
     const claimTxHashes: Hash[] = [];
     const recipientAggregateChecks: { preBalance: string; preNonce: number; preHasCode: boolean; postTokenBalance: string; sponsoredBy: Address }[] = [];
 

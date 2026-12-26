@@ -25,8 +25,8 @@
 
 | Observer | Join Window `[start, end)` | Settlement (`finalize`) | Private Claim (`zkClaim`) & Refund | Post-Graduation (PCS V2) |
 | --- | --- | --- | --- | --- |
-| **Participant** | Knows own `A`, `d`, local RecoveryCode | Sees public `T / P / q / r` | Knows own `A ↔ B` link | Standard DEX user |
-| **Public Chain Observer** | Sees each `A`, `d`, `N`, `C_t` | Sees 1 `TradeExecuted` from `Pool`, `P`, `T`, graduation | Sees `B`, `q`, `nullifier`, submitter; refunds `r` to `A`; **cannot cryptographically link `A ↔ B`** | Public DEX trades |
+| **Participant** | Knows own `A`, `d`, local RecoveryCode | Sees public `T / P / q / r` | Knows which deposit ticket belongs to their own claim | Standard DEX user |
+| **Public Chain Observer** | Sees each `A`, `d`, `N`, `C_t` | Sees 1 `TradeExecuted` from `Pool`, `P`, `T`, graduation | Sees `B`, `q`, `nullifier`, submitter; refunds `r` to `A`; **cannot cryptographically link any claim recipient to a specific depositor** | Public DEX trades |
 | **RPC Provider** | Public + IP/timing | Public | Public + IP correlation if querying `A` & `B` on same RPC (SDK downloads full leaf & `Claimed` sets locally, never single-ticket RPC queries) | Public |
 | **Validators / MEV** | Sees demand; external `Core.buy` blocked by `ZeroXFourTradeModule` | Can trade immediately after `finalize` | Cannot hijack `B` or fee (`relayerPacked = 0` bound inside Groth16 proof) | Public |
 | **Keeper / Relayer** | Public (`Keeper` reads public `A` for refunds) | Permissionless; no exclusive rights | Relayer sees IP/time, `B`, and proof — never `A` or RecoveryCode (can still correlate via IP/timing) | N/A |
@@ -48,7 +48,7 @@
 ## 5. Recipient Hygiene Engine (`Red > Amber > Green`)
 
 Every claim recipient `B` is evaluated at a fixed 3-confirmation block `#h` (and automatically re-checked right before broadcast):
-- **Red (blocks default privacy relay)**: Invalid/zero/protocol contract address, `B` is any depositor `A` in the launch, `B` was already used in a prior claim, or a direct funding edge `A ↔ B` is observed in the checked range.
+- **Red (blocks default privacy relay)**: Invalid/zero/protocol contract address, `B` matches any depositor address in the launch, `B` was already used in a prior claim, or a direct native transfer between any launch depositor and `B` is observed in the checked range.
 - **Amber (warning; requires explicit confirmation)**: Non-zero nonce, non-zero BNB balance (including stranger dust), contract code, ERC-20 balance/history, shared funding source, `k < 3` (`k = 1` explicitly warns "unique 1-to-1 match; no anonymity"), `< 600s` since settlement, session exposure, connected non-depositor fresh wallet (recommends disconnecting rather than false-positive Red), or degraded/incomplete RPC data.
 - **Green**: Only shown when all required checks complete with zero Red/Amber flags and dual-RPC 3-confirmation consistency, with explicit disclosure of checked scope and post-claim gas funding hygiene.
 
