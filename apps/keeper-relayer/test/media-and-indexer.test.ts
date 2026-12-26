@@ -123,6 +123,17 @@ describe("PR #22: MediaStore (EXIF stripping), CreationSigner 6-slot verificatio
     const truncatedJpg = makeTestJpeg(64, 64, false).subarray(0, -2);
     expect(() => validateAndSanitizeImage(truncatedJpg)).toThrow("truncated_jpeg_missing_eoi");
 
+    // APP1 EXIF placed AFTER SOS and BEFORE EOI must ALSO be stripped!
+    const baseJpg = makeTestJpeg(64, 64, false);
+    const exifPayload = Buffer.from("Exif\0\0GPS_POST_SCAN_SECRET", "ascii");
+    const app1Len = Buffer.alloc(2);
+    app1Len.writeUInt16BE(exifPayload.length + 2, 0);
+    const postScanApp1 = Buffer.concat([Buffer.from([0xff, 0xe1]), app1Len, exifPayload]);
+    const postScanJpg = Buffer.concat([baseJpg.subarray(0, -2), postScanApp1, Buffer.from([0xff, 0xd9])]);
+    expect(postScanJpg.toString("latin1")).toContain("GPS_POST_SCAN_SECRET");
+    const cleanedPostScan = validateAndSanitizeImage(postScanJpg);
+    expect(cleanedPostScan.bytes.toString("latin1")).not.toContain("GPS_POST_SCAN_SECRET");
+
     // Truncated WebP rejected; trailing bytes past RIFF stripped
     const vp8Body = Buffer.alloc(14, 0);
     vp8Body[3] = 0x9d;
@@ -202,6 +213,10 @@ describe("PR #22: MediaStore (EXIF stripping), CreationSigner 6-slot verificatio
       expect(okMeta.body.metadata.symbol).toBe("FALPHA");
       expect(okMeta.body.tokenUri).toMatch(/^https:\/\/preview\.0xfour\.test\/api\/metadata\/[a-f0-9]{24}\.json$/);
       expect(store.resolveLocalMetadataByUri(okMeta.body.tokenUri)?.image).toBe(saved.url);
+      // Reject extra path segment and foreign origin with identical basename
+      const fname = okMeta.body.tokenUri.split("/").pop()!;
+      expect(store.resolveLocalMetadataByUri(`https://preview.0xfour.test/api/metadata/extra/${fname}`)).toBeNull();
+      expect(store.resolveLocalMetadataByUri(`https://other.example/api/metadata/${fname}`)).toBeNull();
     }
   });
 
@@ -247,7 +262,7 @@ describe("PR #22: MediaStore (EXIF stripping), CreationSigner 6-slot verificatio
       maxFeeBps: gradPlan.maxFeeBps,
     });
 
-    // Reject arbitrary external HTTPS metadata URI when MediaStore is bound
+    // Reject arbitrary external HTTPS metadata URI and extra path segment when MediaStore is bound
     const extMeta = await issuer.issue({
       caller,
       request: {
@@ -260,6 +275,20 @@ describe("PR #22: MediaStore (EXIF stripping), CreationSigner 6-slot verificatio
       initParams: ["0x", "0x", "0x", "0x", "0x", goodCustomData],
     });
     expect(extMeta.status).toBe(400);
+
+    const extraPathFname = metaRes.body.tokenUri.split("/").pop()!;
+    const extraPathMeta = await issuer.issue({
+      caller,
+      request: {
+        name: "Grad Test",
+        symbol: "GRAD",
+        iconURI: `https://preview.0xfour.test/api/metadata/extra/${extraPathFname}`,
+        planId: gradPlan.planId,
+        capWei: "30000000000000000",
+      },
+      initParams: ["0x", "0x", "0x", "0x", "0x", goodCustomData],
+    });
+    expect(extraPathMeta.status).toBe(400);
 
     // Reject non-zero startDelay in customDataParams
     const delayedCustomData = encodeLaunchConfigParams({
@@ -591,6 +620,106 @@ describe("PR #22: MediaStore (EXIF stripping), CreationSigner 6-slot verificatio
       expect(res2.tokenCount).toBe(1);
       expect(res2.indexedBlock).toBe(102);
       expect(indexer.getGaps().length).toBe(0);
+    } finally {
+      indexer.close();
+    }
+  });
+
+  it("holds cursor and retries graduated Pair Swap failures on block 100 until Swap is recovered", async () => {
+    const dir = makeTmpDir();
+    const core = "0x08f22A54069e3ec7B5AC97490295c8CEf4BA2f31" as Address;
+    const pool = "0xd20ae26A39193cCBD3dB18965Af596D1a72C66b1" as Address;
+    const wbnb = "0xae13d989daC2f0dEbFf460aC112a837C89BAa7cd" as Address;
+    const token = "0x4a74a60d7A3aC5fA80646C704C89D0982B41FD50" as Address;
+    const pair = "0x5555555555555555555555555555555555555555" as Address;
+    const vault = "0x2222222222222222222222222222222222222222" as Address;
+    const customData = "0x3333333333333333333333333333333333333333" as Address;
+    const creator = "0x4444444444444444444444444444444444444444" as Address;
+
+    let pairOutage = true;
+    const mockClient = {
+      getBlockNumber: async () => 103n,
+      getBlock: async ({ blockNumber }: { blockNumber: bigint }) => ({
+        number: blockNumber,
+        timestamp: 1700000000n + blockNumber * 3n,
+      }),
+      getLogs: async ({ address, event, fromBlock, toBlock }: { address: Address; event: { name: string }; fromBlock: bigint; toBlock: bigint }) => {
+        if (address.toLowerCase() === core.toLowerCase()) {
+          if (fromBlock <= 100n && toBlock >= 100n) {
+            if (event.name === "TokenCreated") {
+              return [{
+                blockNumber: 100n,
+                args: {
+                  requestId: 1n, presetId: 9004001n, creator, token,
+                  name: "Grad Pair Token", symbol: "GPAIR",
+                  maxSupply: 1_000_000_000n * 10n ** 18n, saleAmount: 800_000_000n * 10n ** 18n,
+                  raiseAmount: 15_000_000_000_000_000n, initialPrice: 62_500_000n,
+                  quoteAsset: wbnb, vault, customData, tokenMetaUri: "",
+                },
+              }];
+            }
+            if (event.name === "MigrateExecuted") {
+              return [{ blockNumber: 100n, args: { presetId: 9004001n, token } }];
+            }
+          }
+          return [];
+        }
+        if (address.toLowerCase() === pair.toLowerCase()) {
+          if (pairOutage) throw new Error("pair_swap_rpc_outage");
+          if (fromBlock <= 100n && toBlock >= 100n) {
+            return [{
+              transactionHash: ("0x" + "cc".repeat(32)) as Hex,
+              logIndex: 1,
+              blockNumber: 100n,
+              args: {
+                sender: creator,
+                amount0In: 0n,
+                amount1In: 10_000_000_000_000_000n,
+                amount0Out: 100_000_000n * 10n ** 18n,
+                amount1Out: 0n,
+                to: creator,
+              },
+            }];
+          }
+        }
+        return [];
+      },
+      readContract: async ({ functionName }: { functionName: string }) => {
+        if (functionName === "getPair") return pair;
+        if (functionName === "token0") return token;
+        if (functionName === "getReserves") return [500_000_000n * 10n ** 18n, 15_000_000_000_000_000n, 1700000300];
+        if (functionName === "phase") return 4; // Migrated
+        if (functionName === "getLaunch") return { status: 2, denomination: 10_000_000_000_000_000n, capWei: 30_000_000_000_000_000n, maxParticipants: 256, participantCount: 3, startTime: 1n, endTime: 2n, deadline: 3n };
+        if (functionName === "isSettling") return false;
+        return 0n;
+      },
+    } as unknown as PublicClient;
+
+    const indexer = new MarketIndexer({
+      dbPath: resolve(dir, "pair-gap.sqlite"),
+      client: mockClient,
+      core,
+      pool,
+      wbnb,
+      presetId: 9004001n,
+      deployBlock: 100n,
+      confirmations: 3n,
+    });
+
+    try {
+      // Tick 1: Core succeeds on block 100, Pair Swap fails -> cursor MUST NOT advance to 100!
+      const r1 = await indexer.syncOnce();
+      expect(r1.indexedBlock).toBe(99);
+      expect(indexer.getGaps().length).toBeGreaterThan(0);
+
+      // Tick 2: Pair RPC recovers -> block 100 Swap is indexed, gap cleared, cursor advances to 100!
+      pairOutage = false;
+      const r2 = await indexer.syncOnce();
+      expect(r2.indexedBlock).toBe(100);
+      expect(indexer.getGaps().length).toBe(0);
+      const detail = await indexer.getTokenDetail(token);
+      expect(detail?.trades.length).toBe(1);
+      expect(detail?.trades[0]?.venue).toBe("pcs");
     } finally {
       indexer.close();
     }

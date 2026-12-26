@@ -548,6 +548,89 @@ export class MarketIndexer {
     }
   }
 
+  private async syncPairSwaps(
+    fromBlock: bigint,
+    toBlock: bigint,
+    preferArchive: boolean
+  ): Promise<{ failedRanges: { from: bigint; to: bigint }[] }> {
+    const failedRanges: { from: bigint; to: bigint }[] = [];
+    const insertTrade = this.db.prepare(`
+      INSERT OR IGNORE INTO indexed_trades(
+        tx_hash, log_index, token, block_number, timestamp, venue,
+        is_buy, trader, token_amount, quote_amount, price
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const graduatedRows = this.db
+      .prepare("SELECT address, pair_address FROM indexed_tokens WHERE migrated = 1 AND pair_address IS NOT NULL")
+      .all() as { address: string; pair_address: string }[];
+
+    for (const row of graduatedRows) {
+      const pair = getAddress(row.pair_address as Address);
+      const tokenAddr = getAddress(row.address as Address);
+      try {
+        const token0 = (await this.client.readContract({
+          address: pair,
+          abi: PCS_V2_PAIR_ABI,
+          functionName: "token0",
+        })) as Address;
+        const tokenIs0 = token0.toLowerCase() === tokenAddr.toLowerCase();
+        const swaps = await this.getLogsChunked({
+          address: pair,
+          event: PCS_SWAP_EVENT,
+          fromBlock,
+          toBlock,
+          preferArchive,
+        });
+        if (swaps.failedRanges.length > 0) {
+          failedRanges.push(...swaps.failedRanges);
+        }
+        for (const raw of swaps.logs) {
+          const log = raw as {
+            transactionHash?: Hex;
+            logIndex?: number;
+            blockNumber?: bigint;
+            args?: Record<string, unknown>;
+          };
+          const a = log.args;
+          if (!a || !log.transactionHash) continue;
+          const a0In = BigInt((a.amount0In as bigint) ?? 0n);
+          const a1In = BigInt((a.amount1In as bigint) ?? 0n);
+          const a0Out = BigInt((a.amount0Out as bigint) ?? 0n);
+          const a1Out = BigInt((a.amount1Out as bigint) ?? 0n);
+          const tokWei = tokenIs0 ? (a0In > 0n ? a0In : a0Out) : (a1In > 0n ? a1In : a1Out);
+          const bnbWei = tokenIs0 ? (a1In > 0n ? a1In : a1Out) : (a0In > 0n ? a0In : a0Out);
+          const isBuy = tokenIs0 ? a0Out > 0n : a1Out > 0n;
+          if (tokWei === 0n || bnbWei === 0n) continue;
+          const tokNum = Number(formatUnits(tokWei, 18));
+          const bnbNum = Number(formatEther(bnbWei));
+          const price = tokNum > 0 ? bnbNum / tokNum : 0;
+          const bnum = log.blockNumber ?? fromBlock;
+          const ts = await this.getBlockTimestamp(bnum);
+          insertTrade.run(
+            log.transactionHash,
+            Number(log.logIndex ?? 0),
+            tokenAddr,
+            Number(bnum),
+            ts,
+            "pcs",
+            isBuy ? 1 : 0,
+            getAddress((a.to as Address) ?? zeroAddress),
+            formatUnits(tokWei, 18),
+            formatEther(bnbWei),
+            price
+          );
+        }
+      } catch {
+        failedRanges.push({ from: fromBlock, to: toBlock });
+        this.db
+          .prepare("INSERT OR IGNORE INTO index_gaps(from_block, to_block) VALUES(?, ?)")
+          .run(Number(fromBlock), Number(toBlock));
+      }
+    }
+    return { failedRanges };
+  }
+
   async syncOnce(): Promise<{ indexedBlock: number; headBlock: number; tokenCount: number }> {
     if (this.syncing) {
       return {
@@ -564,7 +647,7 @@ export class MarketIndexer {
       const prevIndexed = this.getIndexedBlock();
       const fromBlock = prevIndexed >= this.deployBlock ? prevIndexed + 1n : this.deployBlock;
 
-      // 1. Retry any previously failed gap ranges before advancing cursor
+      // 1. Retry any previously failed gap ranges (Core + graduated Pair swaps) before advancing cursor
       const existingGaps = this.getGaps();
       for (const g of existingGaps.slice(0, 6)) {
         const gf = BigInt(g.from);
@@ -579,7 +662,10 @@ export class MarketIndexer {
         if (gc.failedRanges.length === 0 && gtr.failedRanges.length === 0 && gm.failedRanges.length === 0) {
           try {
             await this.ingestCoreEvents(gc.logs, gtr.logs, gm.logs, gf);
-            this.db.prepare("DELETE FROM index_gaps WHERE from_block = ? AND to_block = ?").run(g.from, g.to);
+            const gPair = await this.syncPairSwaps(gf, gt, gapArchive);
+            if (gPair.failedRanges.length === 0) {
+              this.db.prepare("DELETE FROM index_gaps WHERE from_block = ? AND to_block = ?").run(g.from, g.to);
+            }
           } catch {
             // keep gap for next retry if block timestamp fetch failed
           }
@@ -615,12 +701,6 @@ export class MarketIndexer {
           }),
         ]);
 
-        const allFailures = [
-          ...createdRes.failedRanges,
-          ...tradeRes.failedRanges,
-          ...migrateRes.failedRanges,
-        ];
-
         let ingestOk = true;
         try {
           await this.ingestCoreEvents(createdRes.logs, tradeRes.logs, migrateRes.logs, fromBlock);
@@ -642,76 +722,16 @@ export class MarketIndexer {
           await this.ingestCoreEvents(tipCreated.logs, tipTrades.logs, tipMigrates.logs, tipStart).catch(() => {});
         }
 
-        const insertTrade = this.db.prepare(`
-          INSERT OR IGNORE INTO indexed_trades(
-            tx_hash, log_index, token, block_number, timestamp, venue,
-            is_buy, trader, token_amount, quote_amount, price
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `);
+        const pairRes = await this.syncPairSwaps(fromBlock, chunkEnd, preferArchive);
 
-        // Index verified PCS V2 Pair swaps for graduated tokens
-        const graduatedRows = this.db
-          .prepare("SELECT address, pair_address FROM indexed_tokens WHERE migrated = 1 AND pair_address IS NOT NULL")
-          .all() as { address: string; pair_address: string }[];
-        for (const row of graduatedRows) {
-          const pair = getAddress(row.pair_address as Address);
-          const tokenAddr = getAddress(row.address as Address);
-          try {
-            const token0 = (await this.client.readContract({
-              address: pair,
-              abi: PCS_V2_PAIR_ABI,
-              functionName: "token0",
-            })) as Address;
-            const tokenIs0 = token0.toLowerCase() === tokenAddr.toLowerCase();
-            const swaps = await this.getLogsChunked({
-              address: pair,
-              event: PCS_SWAP_EVENT,
-              fromBlock,
-              toBlock: chunkEnd,
-              preferArchive,
-            });
-            for (const raw of swaps.logs) {
-              const log = raw as {
-                transactionHash?: Hex;
-                logIndex?: number;
-                blockNumber?: bigint;
-                args?: Record<string, unknown>;
-              };
-              const a = log.args;
-              if (!a || !log.transactionHash) continue;
-              const a0In = BigInt((a.amount0In as bigint) ?? 0n);
-              const a1In = BigInt((a.amount1In as bigint) ?? 0n);
-              const a0Out = BigInt((a.amount0Out as bigint) ?? 0n);
-              const a1Out = BigInt((a.amount1Out as bigint) ?? 0n);
-              const tokWei = tokenIs0 ? (a0In > 0n ? a0In : a0Out) : (a1In > 0n ? a1In : a1Out);
-              const bnbWei = tokenIs0 ? (a1In > 0n ? a1In : a1Out) : (a0In > 0n ? a0In : a0Out);
-              const isBuy = tokenIs0 ? a0Out > 0n : a1Out > 0n;
-              if (tokWei === 0n || bnbWei === 0n) continue;
-              const tokNum = Number(formatUnits(tokWei, 18));
-              const bnbNum = Number(formatEther(bnbWei));
-              const price = tokNum > 0 ? bnbNum / tokNum : 0;
-              const bnum = log.blockNumber ?? fromBlock;
-              const ts = await this.getBlockTimestamp(bnum);
-              insertTrade.run(
-                log.transactionHash,
-                Number(log.logIndex ?? 0),
-                tokenAddr,
-                Number(bnum),
-                ts,
-                "pcs",
-                isBuy ? 1 : 0,
-                getAddress((a.to as Address) ?? zeroAddress),
-                formatUnits(tokWei, 18),
-                formatEther(bnbWei),
-                price
-              );
-            }
-          } catch {
-            // skip pair if RPC temporarily unavailable
-          }
-        }
+        const allFailures = [
+          ...createdRes.failedRanges,
+          ...tradeRes.failedRanges,
+          ...migrateRes.failedRanges,
+          ...pairRes.failedRanges,
+        ];
 
-        // Only advance cursor past blocks that succeeded with zero gaps!
+        // Only advance cursor past blocks where BOTH Core AND graduated Pair swap indexing succeeded!
         if (ingestOk && allFailures.length === 0) {
           this.setIndexedBlock(chunkEnd);
         } else if (ingestOk && allFailures.length > 0) {
@@ -751,16 +771,37 @@ export class MarketIndexer {
     const allowed = this.allowedMetadataOrigins.some((origin) => uri.startsWith(`${origin}/`));
     if (!allowed || !uri.startsWith("https://")) return null;
 
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2500);
     try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 2500);
       const res = await fetch(uri, { signal: ctrl.signal, redirect: "error" });
-      clearTimeout(t);
       if (!res.ok) return null;
       const cl = Number(res.headers.get("content-length") ?? "0");
       if (cl > 32_768) return null;
-      const text = await res.text();
-      if (Buffer.byteLength(text, "utf8") > 32_768) return null;
+
+      // Streaming byte-bounded read while timeout remains armed until EOF
+      let text: string;
+      if (res.body) {
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            total += value.byteLength;
+            if (total > 32_768) {
+              await reader.cancel().catch(() => {});
+              return null;
+            }
+            chunks.push(value);
+          }
+        }
+        text = Buffer.concat(chunks).toString("utf8");
+      } else {
+        text = await res.text();
+        if (Buffer.byteLength(text, "utf8") > 32_768) return null;
+      }
 
       const ct = res.headers.get("content-type") ?? "";
       if (ct.includes("application/json") || uri.endsWith(".json")) {
@@ -784,6 +825,8 @@ export class MarketIndexer {
     } catch {
       this.metaCache.set(uri, { ts: Date.now(), data: null });
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

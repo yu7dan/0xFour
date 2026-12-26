@@ -163,11 +163,16 @@ function sanitizeJpeg(buf: Buffer): SanitizedImage {
     }
 
     if (marker === 0xda) {
-      // Start of Scan: verify scan header and locate real EOI (FF D9), rejecting truncated streams
-      // and stripping any trailing payload appended after EOI.
-      const scanDataStart = offset + segLen;
-      let p = scanDataStart;
-      let eoiPos = -1;
+      // Start of Scan: stream-copy SOS + entropy data, stripping any APP1..APP15 / COM markers
+      // placed between scans or before EOI, and rejecting truncated streams missing EOI (FF D9).
+      const scanHeaderEnd = offset + segLen;
+      out.push(Buffer.from([0xff, 0xda]));
+      out.push(buf.subarray(offset, scanHeaderEnd));
+
+      let segStart = scanHeaderEnd;
+      let p = scanHeaderEnd;
+      let sawEoi = false;
+
       while (p + 1 < buf.length) {
         if (buf[p] === 0xff) {
           const next = buf[p + 1]!;
@@ -179,27 +184,33 @@ function sanitizeJpeg(buf: Buffer): SanitizedImage {
             p += 1;
             continue;
           }
+          // Flush accumulated entropy-coded bytes before this marker
+          if (p > segStart) {
+            out.push(buf.subarray(segStart, p));
+          }
           if (next === 0xd9) {
-            eoiPos = p + 2;
+            out.push(Buffer.from([0xff, 0xd9]));
+            sawEoi = true;
             break;
           }
-          // Another scan or marker inside progressive JPEG
-          if (p + 3 < buf.length) {
-            const innerLen = buf.readUInt16BE(p + 2);
-            if (innerLen >= 2 && p + 2 + innerLen <= buf.length) {
-              p += 2 + innerLen;
-              continue;
-            }
+          if (p + 3 >= buf.length) break;
+          const innerLen = buf.readUInt16BE(p + 2);
+          if (innerLen < 2 || p + 2 + innerLen > buf.length) break;
+
+          const isMetaBetweenScans = (next >= 0xe1 && next <= 0xef) || next === 0xfe;
+          if (!isMetaBetweenScans) {
+            out.push(buf.subarray(p, p + 2 + innerLen));
           }
-          break;
+          p += 2 + innerLen;
+          segStart = p;
+          continue;
         }
         p++;
       }
-      if (eoiPos === -1) {
+
+      if (!sawEoi) {
         throw new Error("truncated_jpeg_missing_eoi");
       }
-      out.push(Buffer.from([0xff, 0xda]));
-      out.push(buf.subarray(offset, eoiPos));
       sawSos = true;
       break;
     }
@@ -412,11 +423,10 @@ export class MediaStore {
   }
 
   readUpload(filenameRaw: string): { bytes: Buffer; mime: string } | null {
-    const filename = path.basename(filenameRaw);
-    if (!/^[a-f0-9]{24}\.(png|jpg|webp)$/.test(filename)) return null;
-    const fullPath = path.join(this.uploadsDir, filename);
+    if (!/^[a-f0-9]{24}\.(png|jpg|webp)$/.test(filenameRaw)) return null;
+    const fullPath = path.join(this.uploadsDir, filenameRaw);
     if (!fs.existsSync(fullPath)) return null;
-    const ext = path.extname(filename);
+    const ext = path.extname(filenameRaw);
     const mime = ext === ".png" ? "image/png" : ext === ".jpg" ? "image/jpeg" : "image/webp";
     return { bytes: fs.readFileSync(fullPath), mime };
   }
@@ -501,18 +511,27 @@ export class MediaStore {
   }
 
   readMetadata(filenameRaw: string): TokenMetadataPayload | null {
-    const filename = path.basename(filenameRaw);
-    if (!/^[a-f0-9]{24}\.json$/.test(filename)) return null;
-    const fullPath = path.join(this.metadataDir, filename);
+    if (!/^[a-f0-9]{24}\.json$/.test(filenameRaw)) return null;
+    const fullPath = path.join(this.metadataDir, filenameRaw);
     if (!fs.existsSync(fullPath)) return null;
     return JSON.parse(fs.readFileSync(fullPath, "utf8")) as TokenMetadataPayload;
   }
 
+  /**
+   * Strictly verifies that `uri` matches `${publicBase}/api/metadata/<24hex>.json` with
+   * zero extra path segments, query strings, fragments, or foreign origins.
+   */
+  parseCanonicalMetadataFilename(uri: string): string | null {
+    const prefix = `${this.publicBase}/api/metadata/`;
+    if (!uri.startsWith(prefix)) return null;
+    const rest = uri.slice(prefix.length);
+    if (!/^[a-f0-9]{24}\.json$/.test(rest)) return null;
+    return rest;
+  }
+
   resolveLocalMetadataByUri(uri: string): TokenMetadataPayload | null {
-    const marker = "/api/metadata/";
-    const idx = uri.indexOf(marker);
-    if (idx === -1) return null;
-    const fname = uri.slice(idx + marker.length).split("?")[0] ?? "";
+    const fname = this.parseCanonicalMetadataFilename(uri);
+    if (!fname) return null;
     return this.readMetadata(fname);
   }
 }

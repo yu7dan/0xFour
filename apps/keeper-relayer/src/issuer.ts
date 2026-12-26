@@ -137,12 +137,12 @@ export class CreationSignerService {
       return { status: 400, body: { error: "invalid_metadata" } };
     }
     if (this.media) {
-      // Strict same-origin metadata enforcement: issuer ONLY signs existing hosted metadata matching name & symbol
-      const expectedPrefix = `${this.media.publicBase}/api/metadata/`;
-      if (!iconURI.startsWith(expectedPrefix)) {
+      // Strict canonical same-origin metadata enforcement: exact `${publicBase}/api/metadata/<24hex>.json`
+      const fname = this.media.parseCanonicalMetadataFilename(iconURI);
+      if (!fname) {
         return { status: 400, body: { error: "metadata_must_be_hosted" } };
       }
-      const stored = this.media.resolveLocalMetadataByUri(iconURI);
+      const stored = this.media.readMetadata(fname);
       if (!stored || stored.name !== name || stored.symbol.toUpperCase() !== symbol.toUpperCase()) {
         return { status: 400, body: { error: "metadata_mismatch_or_missing" } };
       }

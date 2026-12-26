@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import { formatEther, type Address } from "viem";
 import { DEFAULT_PLANS, TESTNET_PLANS, type Plan, type SDK } from "@0xfour/sdk";
 import {
+  API_BASE,
   apiGet,
   apiPost,
   uploadLogoFile,
@@ -172,13 +173,25 @@ export function LaunchStudio({
       };
       const pub = await apiPost<{ tokenUri: string; metadata: TokenMetadata }>("/api/metadata", metaReq);
 
-      // Strict mandatory read-back verification before requesting wallet signature
-      const marker = "/api/metadata/";
-      const idx = pub.tokenUri.indexOf(marker);
-      if (idx < 0 || !/^\/api\/metadata\/[a-f0-9]{24}\.json$/.test(pub.tokenUri.slice(idx))) {
+      // Strict canonical same-origin metadata URI + mandatory read-back verification before wallet signature
+      let parsedUri: URL;
+      let expectedOrigin: string;
+      try {
+        const baseForOrigin = API_BASE ? new URL(API_BASE, window.location.origin) : new URL(window.location.origin);
+        expectedOrigin = baseForOrigin.origin;
+        parsedUri = new URL(pub.tokenUri);
+      } catch {
         throw new Error(l("Unexpected metadata URI returned by server.", "服务端返回的元数据 URI 格式无效，已中止签名。"));
       }
-      const verified = await apiGet<TokenMetadata>(pub.tokenUri.slice(idx));
+      if (
+        parsedUri.origin !== expectedOrigin ||
+        !/^\/api\/metadata\/[a-f0-9]{24}\.json$/.test(parsedUri.pathname) ||
+        parsedUri.search !== "" ||
+        parsedUri.hash !== ""
+      ) {
+        throw new Error(l("Unexpected metadata URI returned by server.", "服务端返回的元数据 URI 路径或域名不符合规范，已中止签名。"));
+      }
+      const verified = await apiGet<TokenMetadata>(parsedUri.pathname);
       if (
         verified.image !== logoUrl ||
         verified.name !== cleanName ||

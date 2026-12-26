@@ -33,6 +33,11 @@ import { MediaStore } from "./media.js";
 import { MarketIndexer } from "./indexer.js";
 import { createServiceHttpServer } from "./server.js";
 
+function sanitizeLogMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  return raw.replace(/https?:\/\/[^\s"'`]+/gi, "[redacted-url]").slice(0, 200);
+}
+
 function envOrDefault(key: string, fallback: string): string {
   return process.env[key] && process.env[key]!.trim().length > 0 ? process.env[key]!.trim() : fallback;
 }
@@ -162,7 +167,7 @@ async function main() {
       issuerDisableReason = `ISSUER_PRIVATE_KEY (${issuerAccount.address}) != OpenFourCore.signer() (${onChainSigner})`;
     }
   } catch (err) {
-    issuerDisableReason = `Failed to verify OpenFourCore.signer(): ${err instanceof Error ? err.message : String(err)}`;
+    issuerDisableReason = `Failed to verify OpenFourCore.signer(): ${sanitizeLogMessage(err)}`;
   }
 
   const relayerWallet = createWalletClient({
@@ -379,7 +384,7 @@ async function main() {
     const res = await indexer.syncOnce();
     console.log(`[0xFour indexer] synced to block ${res.indexedBlock}/${res.headBlock} (${res.tokenCount} tokens)`);
   })().catch((err) => {
-    console.warn("[0xFour indexer] initial sync warning:", err instanceof Error ? err.message : String(err));
+    console.warn("[0xFour indexer] initial sync warning:", sanitizeLogMessage(err));
   });
 
   setInterval(() => {
