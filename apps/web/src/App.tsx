@@ -11,6 +11,7 @@ import {
   type TokenListResponse,
 } from "./lib/marketApi.js";
 import {
+  buildTradingClient,
   buildWebSdk,
   connectBrowserWallet,
   getInjectedEthereum,
@@ -110,13 +111,23 @@ export function App() {
   const healthChainId = health?.chainId;
   const healthRegistry = health?.addresses?.registry;
   const healthPool = health?.addresses?.pool;
+  const healthPcsRouter = health?.addresses?.pcsRouter;
+  const healthPcsFactory = health?.addresses?.pcsFactory;
+  const healthWbnb = health?.addresses?.wrappedNative;
   const healthPresetId = health?.presetId;
   const healthDeployBlock = health?.deployBlock;
 
   const cfg = useMemo(
     () =>
       loadWebConfig(
-        healthChainId != null || healthRegistry || healthPool || healthPresetId || healthDeployBlock
+        healthChainId != null ||
+          healthRegistry ||
+          healthPool ||
+          healthPcsRouter ||
+          healthPcsFactory ||
+          healthWbnb ||
+          healthPresetId ||
+          healthDeployBlock
           ? {
               ok: true,
               chainId: healthChainId,
@@ -125,13 +136,26 @@ export function App() {
               addresses: {
                 ...(healthRegistry ? { registry: healthRegistry } : {}),
                 ...(healthPool ? { pool: healthPool } : {}),
+                ...(healthPcsRouter ? { pcsRouter: healthPcsRouter } : {}),
+                ...(healthPcsFactory ? { pcsFactory: healthPcsFactory } : {}),
+                ...(healthWbnb ? { wrappedNative: healthWbnb } : {}),
               },
             }
           : null
       ),
-    [healthChainId, healthRegistry, healthPool, healthPresetId, healthDeployBlock]
+    [
+      healthChainId,
+      healthRegistry,
+      healthPool,
+      healthPcsRouter,
+      healthPcsFactory,
+      healthWbnb,
+      healthPresetId,
+      healthDeployBlock,
+    ]
   );
   const sdk = useMemo(() => buildWebSdk(cfg, walletClient), [cfg, walletClient]);
+  const trading = useMemo(() => buildTradingClient(cfg, walletClient), [cfg, walletClient]);
 
   const loadMarkets = useCallback(async () => {
     setLoading(true);
@@ -425,6 +449,7 @@ export function App() {
             detail={detail}
             loading={detailLoading}
             sdk={sdk}
+            trading={trading}
             walletAddr={walletAddr}
             walletChainId={walletChainId}
             onConnect={() => void handleConnect()}

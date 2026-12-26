@@ -125,11 +125,14 @@ export const CUSTOM_DATA_ABI: Abi = parseHumanAbi([
 
 export const ERC20_ABI: Abi = parseHumanAbi([
   "function balanceOf(address account) view returns (uint256)",
+  "function allowance(address owner, address spender) view returns (uint256)",
+  "function approve(address spender, uint256 value) returns (bool)",
   "function decimals() view returns (uint8)",
   "function symbol() view returns (string)",
   "function name() view returns (string)",
   "function requestId() view returns (uint256)",
   "event Transfer(address indexed from, address indexed to, uint256 value)",
+  "event Approval(address indexed owner, address indexed spender, uint256 value)",
 ]);
 
 export const PCS_V2_FACTORY_ABI: Abi = parseHumanAbi([
@@ -141,4 +144,12 @@ export const PCS_V2_PAIR_ABI: Abi = parseHumanAbi([
   "function token1() view returns (address)",
   "function getReserves() view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast)",
   "event Swap(address indexed sender, uint256 amount0In, uint256 amount1In, uint256 amount0Out, uint256 amount1Out, address indexed to)",
+]);
+
+export const PCS_V2_ROUTER_ABI: Abi = parseHumanAbi([
+  "function WETH() view returns (address)",
+  "function factory() view returns (address)",
+  "function getAmountsOut(uint256 amountIn, address[] path) view returns (uint256[] amounts)",
+  "function swapExactETHForTokensSupportingFeeOnTransferTokens(uint256 amountOutMin, address[] path, address to, uint256 deadline) payable",
+  "function swapExactTokensForETHSupportingFeeOnTransferTokens(uint256 amountIn, uint256 amountOutMin, address[] path, address to, uint256 deadline)",
 ]);

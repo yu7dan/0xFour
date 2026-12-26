@@ -9,6 +9,7 @@ import {
 } from "viem";
 import { bscTestnet } from "viem/chains";
 import { createClient, DEFAULT_PLANS, SdkClientError, TESTNET_PLANS, type SDK } from "@0xfour/sdk";
+import { createTradingClient, type TradingClient } from "@0xfour/sdk/trading";
 import { API_BASE, type ServiceHealth } from "./lib/marketApi.js";
 
 /**
@@ -55,6 +56,9 @@ export interface WebRuntimeConfig {
   chainId: number;
   registry: Address;
   pool: Address;
+  pcsV2Router: Address;
+  pcsV2Factory: Address;
+  wrappedNative: Address;
   presetId: bigint;
   rpcPrimary: string;
   rpcSecondary: string;
@@ -77,6 +81,15 @@ export function loadWebConfig(health?: ServiceHealth | null): WebRuntimeConfig {
     pool: (e.VITE_POOL ??
       health?.addresses?.pool ??
       "0xd20ae26A39193cCBD3dB18965Af596D1a72C66b1") as Address,
+    pcsV2Router: (e.VITE_PCS_V2_ROUTER ??
+      health?.addresses?.pcsRouter ??
+      "0xD99D1c33F9fC3444f8101754aBC46c52416550D1") as Address,
+    pcsV2Factory: (e.VITE_PCS_V2_FACTORY ??
+      health?.addresses?.pcsFactory ??
+      "0x6725F303b657a9451d8BA641348b6761A6CC7a17") as Address,
+    wrappedNative: (e.VITE_WBNB ??
+      health?.addresses?.wrappedNative ??
+      "0xae13d989daC2f0dEbFf460aC112a837C89BAa7cd") as Address,
     presetId: BigInt(e.VITE_PRESET_ID ?? health?.presetId ?? "9004001"),
     rpcPrimary: e.VITE_RPC_PRIMARY ?? "https://bsc-testnet-rpc.publicnode.com",
     rpcSecondary: e.VITE_RPC_SECONDARY ?? "https://data-seed-prebsc-1-s1.bnbchain.org:8545",
@@ -186,6 +199,20 @@ export function buildWebSdk(cfg: WebRuntimeConfig, wallet?: WalletClient): SDK {
       }
       throw new SdkClientError("relayUnavailable", { retryable: true });
     }),
+  });
+}
+
+export function buildTradingClient(cfg: WebRuntimeConfig, wallet?: WalletClient): TradingClient {
+  const publicClient = createPublicClient({ chain: bscTestnet, transport: http(cfg.rpcPrimary) });
+  return createTradingClient({
+    chainId: cfg.chainId,
+    registry: cfg.registry,
+    pool: cfg.pool,
+    pcsV2Router: cfg.pcsV2Router,
+    pcsV2Factory: cfg.pcsV2Factory,
+    wrappedNative: cfg.wrappedNative,
+    publicClient,
+    wallet,
   });
 }
 

@@ -6,15 +6,28 @@ import { LaunchStudio, validatePublishedMetadataUri } from "../src/components/La
 import { TokenRoom } from "../src/components/TokenRoom.js";
 import { ClaimPanel, nextRelayFallbackState } from "../src/components/ClaimPanel.js";
 import { PortfolioView } from "../src/components/PortfolioView.js";
+import { TradePanel } from "../src/components/TradePanel.js";
 import { decryptVoucherFile, encryptVoucherFile } from "../src/lib/voucherCrypto.js";
 import { mapRelayHttpError } from "../src/sdk-context.js";
 import type { TokenDetailResponse, TokenItem } from "../src/lib/marketApi.js";
 import type { SDK } from "@0xfour/sdk";
+import type { TradingClient } from "@0xfour/sdk/trading";
 
 const MOCK_SDK = {
   tickets: async () => [],
   release: () => {},
 } as unknown as SDK;
+
+const MOCK_TRADING = {
+  resolveVenue: async () => ({ venue: "openfour" }),
+  getBalances: async () => ({ nativeWei: 0n, tokenWei: 0n, allowanceOpenFourWei: 0n, allowancePcsV2Wei: 0n }),
+  quote: async () => {
+    throw new Error("mock");
+  },
+  execute: async () => {
+    throw new Error("mock");
+  },
+} as unknown as TradingClient;
 
 const SAMPLE_TOKEN: TokenItem = {
   address: "0x4a74a60d7A3aC5fA80646C704C89D0982B41FD50",
@@ -194,6 +207,7 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
         detail={detail}
         loading={false}
         sdk={MOCK_SDK}
+        trading={MOCK_TRADING}
         walletAddr={null}
         onConnect={() => {}}
         notify={() => {}}
@@ -208,10 +222,12 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
     );
     expect(html).toContain("$ZFP1");
     expect(html).toContain("k = 3");
-    expect(html).toContain("0-Gas Private Claim");
-    expect(html).toContain("Excess Refund");
+    expect(html).toContain("Curve Trade");
+    expect(html).toContain("0-Gas Claim");
+    expect(html).toContain("Refund");
+    expect(html).toContain("OpenFour Bonding Curve");
 
-    // Open stage shows Join CTA (no Claim)
+    // Open stage shows Join CTA (no Claim and no TradePanel)
     const openDetail: TokenDetailResponse = {
       ...detail,
       token: {
@@ -224,6 +240,7 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
         detail={openDetail}
         loading={false}
         sdk={MOCK_SDK}
+        trading={MOCK_TRADING}
         walletAddr={"0x7ECD00000000000000000000000000000000Cb2B"}
         onConnect={() => {}}
         notify={() => {}}
@@ -238,6 +255,7 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
     );
     expect(openHtml).toContain("参与隐私认购 (0.01 BNB)");
     expect(openHtml).not.toContain("一键 0 Gas 免手续费隐私领币");
+    expect(openHtml).not.toContain("OpenFour 内盘联合曲线");
 
     // AwaitingSettlement shows Auto-Keeper status + manual fallback
     const awaitingDetail: TokenDetailResponse = {
@@ -252,6 +270,7 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
         detail={awaitingDetail}
         loading={false}
         sdk={MOCK_SDK}
+        trading={MOCK_TRADING}
         walletAddr={null}
         onConnect={() => {}}
         notify={() => {}}
@@ -281,6 +300,7 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
         detail={underQuorumDetail}
         loading={false}
         sdk={MOCK_SDK}
+        trading={MOCK_TRADING}
         walletAddr={null}
         onConnect={() => {}}
         notify={() => {}}
@@ -309,6 +329,7 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
         detail={expiredDetail}
         loading={false}
         sdk={MOCK_SDK}
+        trading={MOCK_TRADING}
         walletAddr={null}
         onConnect={() => {}}
         notify={() => {}}
@@ -336,6 +357,7 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
         detail={cancelledDetail}
         loading={false}
         sdk={MOCK_SDK}
+        trading={MOCK_TRADING}
         walletAddr={null}
         onConnect={() => {}}
         notify={() => {}}
@@ -350,6 +372,63 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
     );
     expect(cancelledHtml).toContain("发射已取消 · 原路全额退款");
     expect(cancelledHtml).not.toContain("一键 0 Gas 免手续费隐私领币");
+    expect(cancelledHtml).not.toContain("OpenFour 内盘联合曲线");
+  });
+
+  it("renders TradePanel for OpenFour curve, graduated PancakeSwap V2, and disabled MigratePending state", () => {
+    const curveHtml = renderToStaticMarkup(
+      <TradePanel
+        trading={MOCK_TRADING}
+        token={SAMPLE_TOKEN.address}
+        symbol="ZFP1"
+        vaultPhase="Trading"
+        graduated={false}
+        chainId={97}
+        walletAddr={null}
+        onConnect={() => {}}
+        onTraded={() => {}}
+        notify={() => {}}
+        zh={true}
+      />
+    );
+    expect(curveHtml).toContain("OpenFour 内盘联合曲线");
+    expect(curveHtml).toContain("买入 $ZFP1");
+    expect(curveHtml).toContain("卖出 $ZFP1");
+
+    const pcsHtml = renderToStaticMarkup(
+      <TradePanel
+        trading={MOCK_TRADING}
+        token={SAMPLE_TOKEN.address}
+        symbol="ZFP1"
+        vaultPhase="Migrated"
+        graduated={true}
+        chainId={97}
+        walletAddr={null}
+        onConnect={() => {}}
+        onTraded={() => {}}
+        notify={() => {}}
+        zh={true}
+      />
+    );
+    expect(pcsHtml).toContain("PancakeSwap V2 流动性池");
+
+    const migratingHtml = renderToStaticMarkup(
+      <TradePanel
+        trading={MOCK_TRADING}
+        token={SAMPLE_TOKEN.address}
+        symbol="ZFP1"
+        vaultPhase="MigratePending"
+        graduated={false}
+        chainId={97}
+        walletAddr={null}
+        onConnect={() => {}}
+        onTraded={() => {}}
+        notify={() => {}}
+        zh={true}
+      />
+    );
+    expect(migratingHtml).toContain("流动性迁移/过渡阶段暂不可交易");
+    expect(migratingHtml).not.toContain("确认买入");
   });
 
   it("encrypts and decrypts .0xfour.json voucher files via PBKDF2-SHA256 + AES-256-GCM and enforces size/KDF bounds", async () => {
