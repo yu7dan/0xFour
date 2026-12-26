@@ -14,6 +14,7 @@ import {IOpenFourTools, TradeEstimate} from "../src/openfour/interfaces/IOpenFou
 import {IOpenFourFeeRouter} from "../src/openfour/interfaces/IOpenFourFeeRouter.sol";
 import {IOpenFourVault} from "../src/openfour/interfaces/IOpenFourVault.sol";
 import {IOpenFourToken} from "../src/openfour/interfaces/IOpenFourToken.sol";
+import {IOpenFourTradeModule} from "../src/openfour/interfaces/IOpenFourTradeModule.sol";
 
 import {IZeroXFourCustomData} from "../src/interfaces/IZeroXFourCustomData.sol";
 import {ZeroXFourCustomDataModule} from "../src/ZeroXFourCustomDataModule.sol";
@@ -68,8 +69,8 @@ interface IPancakeV2Pair {
 }
 
 /// @title OpenFourSpikeForkTest
-/// @notice Gate 0.5 Phase-0 blocking experiments (OF-1, OF-2, OF-3, OF-4) against real official OpenFour
-///         implementations forked from BSC Testnet.
+/// @notice Gate 0.5 Phase-0 blocking experiments (OF-1, OF-2, OF-3, OF-4) + post-bind regressions
+///         against real official OpenFour implementations forked from BSC Testnet (block 150650540).
 contract OpenFourSpikeForkTest is Test {
     bytes32 private constant ERC1967_IMPL_SLOT =
         0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
@@ -84,6 +85,7 @@ contract OpenFourSpikeForkTest is Test {
 
     // Official PancakeSwap V2 Testnet Factory.
     address private constant PCS_V2_TESTNET_FACTORY = 0x6725F303b657a9451d8BA641348b6761A6CC7a17;
+    bytes8 private constant EXPECTED_MIGRATE_TAG_ID = 0x37d2350f0b6e04f0;
 
     bytes32 private constant MOD_TOKEN_STANDARD = keccak256("TOKEN_STANDARD");
     bytes32 private constant MOD_VAULT_BASIC = keccak256("VAULT_BASIC");
@@ -91,6 +93,14 @@ contract OpenFourSpikeForkTest is Test {
     bytes32 private constant MOD_MIGRATE_BONDING = keccak256("MIGRATE_BONDING");
     bytes32 private constant MOD_TRADE_0XFOUR = keccak256("TRADE_0XFOUR_V1");
     bytes32 private constant MOD_CUSTOM_0XFOUR = keccak256("CUSTOM_DATA_0XFOUR_V1");
+
+    bytes32 private constant SIG_TRADE_EXECUTED = keccak256(
+        "TradeExecuted(address,address,uint256,bool,address,address,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"
+    );
+    bytes32 private constant SIG_PHASE_TRANSITION = keccak256("PhaseTransition(address,uint8,uint8,address)");
+    bytes32 private constant SIG_MIGRATE_EXECUTED = keccak256(
+        "MigrateExecuted(uint256,address,address,address,address,bytes8,uint256,uint256,bytes32,uint8,bytes)"
+    );
 
     uint256 private constant PRESET_ID = 9004001;
 
@@ -109,6 +119,7 @@ contract OpenFourSpikeForkTest is Test {
     IDeployerAdmin private createDeployer;
     IToolsAdmin private tools;
     address private wbnb;
+    bytes32 private srcTokenImplId;
 
     ZeroXFourSpikePool private pool;
     ZeroXFourTradeModule private tradeImpl;
@@ -197,8 +208,9 @@ contract OpenFourSpikeForkTest is Test {
         // Copy 5/7 official slots (OpenFourToken + 4 official modules) from official BSC Testnet Registry.
         IOpenFourRegistry srcReg = IOpenFourRegistry(SRC_REGISTRY);
         OpenFourTypes.Preset memory srcPreset = srcReg.getPreset(SRC_BONDING_PRESET_ID);
-        IOpenFourRegistry.TokenImplRecord memory tokRec = srcReg.getTokenImpl(srcPreset.tokenImplId);
-        registry.upsertTokenImpl(srcPreset.tokenImplId, tokRec.implementation, tokRec.version);
+        srcTokenImplId = srcPreset.tokenImplId;
+        IOpenFourRegistry.TokenImplRecord memory tokRec = srcReg.getTokenImpl(srcTokenImplId);
+        registry.upsertTokenImpl(srcTokenImplId, tokRec.implementation, tokRec.version);
 
         _copyOfficialModule(srcReg, MOD_TOKEN_STANDARD, IOpenFourRegistry.ModuleKind.Token);
         _copyOfficialModule(srcReg, MOD_VAULT_BASIC, IOpenFourRegistry.ModuleKind.Vault);
@@ -240,27 +252,8 @@ contract OpenFourSpikeForkTest is Test {
             true
         );
 
-        registry.upsertPreset(
-            OpenFourTypes.Preset({
-                id: PRESET_ID,
-                name: "0xFour Private Fair Launch v1",
-                description: "Single-window uniform-price launch with zero-knowledge private claim",
-                version: "1.0.0",
-                active: true,
-                createEnabled: true,
-                validator: address(validator),
-                tokenModuleId: MOD_TOKEN_STANDARD,
-                vaultModuleId: MOD_VAULT_BASIC,
-                curveModuleId: MOD_CURVE_BONDING,
-                tradeModuleId: MOD_TRADE_0XFOUR,
-                migrateModuleId: MOD_MIGRATE_BONDING,
-                tokenImplId: srcPreset.tokenImplId,
-                customDataId: MOD_CUSTOM_0XFOUR,
-                author: address(this)
-            })
-        );
+        _upsertPreset(true, true);
 
-        // Copy bondingV1 preset fee override if active.
         IOpenFourFeeRouter.OverriddenFeeConfig memory srcPF =
             IFeeRouterAdmin(SRC_FEE_ROUTER).presetFeeConfig(SRC_BONDING_PRESET_ID);
         if (srcPF.active) {
@@ -272,6 +265,28 @@ contract OpenFourSpikeForkTest is Test {
         vm.deal(bob, 10 ether);
         vm.deal(carol, 10 ether);
         vm.deal(sniper, 10 ether);
+    }
+
+    function _upsertPreset(bool active, bool createEnabled) internal {
+        registry.upsertPreset(
+            OpenFourTypes.Preset({
+                id: PRESET_ID,
+                name: "0xFour Private Fair Launch v1",
+                description: "Single-window uniform-price launch with zero-knowledge private claim",
+                version: "1.0.0",
+                active: active,
+                createEnabled: createEnabled,
+                validator: address(validator),
+                tokenModuleId: MOD_TOKEN_STANDARD,
+                vaultModuleId: MOD_VAULT_BASIC,
+                curveModuleId: MOD_CURVE_BONDING,
+                tradeModuleId: MOD_TRADE_0XFOUR,
+                migrateModuleId: MOD_MIGRATE_BONDING,
+                tokenImplId: srcTokenImplId,
+                customDataId: MOD_CUSTOM_0XFOUR,
+                author: address(this)
+            })
+        );
     }
 
     function _copyOfficialModule(
@@ -294,6 +309,7 @@ contract OpenFourSpikeForkTest is Test {
     }
 
     function _buildCreateArgs(
+        uint256 reqId,
         string memory name,
         string memory symbol,
         uint256 maxSupply,
@@ -301,8 +317,7 @@ contract OpenFourSpikeForkTest is Test {
         uint256 raiseAmount,
         uint256 presaleQuote,
         IZeroXFourCustomData.LaunchConfig memory cfg
-    ) internal returns (bytes memory createArgs) {
-        uint256 reqId = nextReqId++;
+    ) internal view returns (bytes memory createArgs) {
         OpenFourTypes.CreateTokenArgs memory args = OpenFourTypes.CreateTokenArgs({
             requestId: reqId,
             presetId: PRESET_ID,
@@ -349,6 +364,7 @@ contract OpenFourSpikeForkTest is Test {
             maxFeeBps: 500
         });
         bytes memory createArgs = _buildCreateArgs(
+            nextReqId++,
             "ZeroXFour Spike",
             "ZXFS",
             10_000_000_000 ether,
@@ -362,9 +378,12 @@ contract OpenFourSpikeForkTest is Test {
         token = core.createToken(createArgs, sig);
     }
 
-    /// @notice OF-1: 6 locked-window Tools.estimate* observations + full finalize simulation vs real execution (0 wei diff).
+    /// @notice OF-1: 6-slot schema verification + 6 locked-window Tools.estimate* observations
+    ///         + sniper rejects + finalize simulation vs real execution (0 wei diff).
     function test_OF1_LockedWindowEstimatesAndFinalizeSimulation() public {
-        // Verify 6-slot schema aggregation via official OpenFourTools.
+        // Verify exact upstream 6-slot schema normalization behavior:
+        // Only slots 0 (token) and 1 (vault) return empty kind/version/params on official BSC Testnet OpenFourTools;
+        // slots 2..5 return explicit kinds ("curve", "trade", "migrate", "customData").
         (
             ModuleEncodeSchema memory sTok,
             ModuleEncodeSchema memory sVault,
@@ -373,22 +392,55 @@ contract OpenFourSpikeForkTest is Test {
             ModuleEncodeSchema memory sMig,
             ModuleEncodeSchema memory sCustom
         ) = tools.getPresetEncodeSchemas(PRESET_ID);
+
+        assertEq(bytes(sTok.kind).length, 0, "OF-1: expected empty kind on official slot 0 (token)");
+        assertEq(sTok.version, 0, "OF-1: expected version 0 on official slot 0 (token)");
+        assertEq(sTok.params.length, 0, "OF-1: expected 0 params on official slot 0 (token)");
+
+        assertEq(bytes(sVault.kind).length, 0, "OF-1: expected empty kind on official slot 1 (vault)");
+        assertEq(sVault.version, 0, "OF-1: expected version 0 on official slot 1 (vault)");
+        assertEq(sVault.params.length, 0, "OF-1: expected 0 params on official slot 1 (vault)");
+
+        assertEq(sCurve.kind, "curve", "OF-1: slot 2 kind != curve");
+        assertEq(sCurve.params.length, 0);
+        assertEq(sTrade.kind, "trade", "OF-1: slot 3 kind != trade");
+        assertEq(sTrade.version, 1);
         assertEq(sTrade.params.length, 0);
+        assertEq(sMig.kind, "migrate", "OF-1: slot 4 kind != migrate");
+        assertEq(sMig.params.length, 0);
+        assertEq(sCustom.kind, "customData", "OF-1: slot 5 kind != customData");
+        assertEq(sCustom.version, 1);
         assertEq(sCustom.params.length, 9);
-        console2.log("OF-1 schema kinds:", sTok.kind, sVault.kind, sCurve.kind);
-        console2.log("OF-1 customData params count:", sCustom.params.length, "migrate kind:", sMig.kind);
 
         address token = _createDefaultLaunch(0.5 ether, 0.05 ether, 0.10 ether, 1e15);
 
-        // Observe all 6 Tools.estimate* calls during locked window (external trader & pool).
-        _observeEstimate("external.estimateBuy", token, sniper, true, false, 1_000_000 ether);
-        _observeEstimate("external.estimateBuyByBudget", token, sniper, true, true, 0.05 ether);
-        _observeEstimate("external.estimateSell", token, sniper, false, false, 1_000_000 ether);
-        _observeEstimate("pool.estimateBuy", token, address(pool), true, false, 1_000_000 ether);
-        _observeEstimate("pool.estimateBuyByBudget", token, address(pool), true, true, 0.05 ether);
-        _observeEstimate("pool.estimateSell", token, address(pool), false, false, 1_000_000 ether);
+        // 6 locked-window Tools.estimate* observations (external trader & pool) must return zero quotes.
+        (uint256 p1, uint256 t1) = _assertZeroLockedEstimate(token, sniper, true, false, 1_000_000 ether);
+        (uint256 p2, uint256 t2) = _assertZeroLockedEstimate(token, sniper, true, true, 0.05 ether);
+        (uint256 p3, uint256 t3) = _assertZeroLockedEstimate(token, sniper, false, false, 1_000_000 ether);
+        (uint256 p4, uint256 t4) = _assertZeroLockedEstimate(token, address(pool), true, false, 1_000_000 ether);
+        (uint256 p5, uint256 t5) = _assertZeroLockedEstimate(token, address(pool), true, true, 0.05 ether);
+        (uint256 p6, uint256 t6) = _assertZeroLockedEstimate(token, address(pool), false, false, 1_000_000 ether);
 
-        // Direct sniper buys must fail via OpenFourCore trade gate (ZeroXFourTradeModule returns allowed=false + LaunchLocked).
+        // Verify TradeModule returns LaunchLocked directly AND Core rejects both buy & buyByBudget.
+        OpenFourTypes.TradeResult memory directEval = IOpenFourTradeModule(IOpenFourToken(token).tradeModule())
+            .evaluate(
+                OpenFourTypes.TradeContext({
+                    token: token,
+                    trader: sniper,
+                    amount: 1_000_000 ether,
+                    isBuy: true,
+                    timestamp: block.timestamp,
+                    blockNumber: block.number,
+                    remainingForSale: 8_000_000_000 ether,
+                    totalRaised: 0,
+                    curveQuote: 0.05 ether,
+                    proof: ""
+                })
+            );
+        assertFalse(directEval.allowed);
+        assertEq(directEval.revertData, abi.encodeWithSelector(ZeroXFourTradeModule.LaunchLocked.selector));
+
         vm.prank(sniper);
         vm.expectRevert(IOpenFourErrors.CoreErrBudgetNotExecutable.selector);
         core.buyByBudget{value: 0.05 ether}(token, 0.05 ether, 1, 0, "");
@@ -407,32 +459,67 @@ contract OpenFourSpikeForkTest is Test {
 
         vm.warp(block.timestamp + 301);
 
-        // Snapshot pre-state -> simulate full finalize -> revert snapshot -> run real finalize.
+        // Snapshot pre-state -> simulate full finalize (reading returned P,T) -> revert -> run real finalize.
         uint256 snap = vm.snapshotState();
-        pool.finalize(token);
-        ZeroXFourSpikePool.LaunchState memory sim = pool.getLaunch(token);
+        (uint256 simP, uint256 simT) = pool.finalize(token);
         vm.revertToState(snap);
 
-        pool.finalize(token);
+        (uint256 realP, uint256 realT) = pool.finalize(token);
         ZeroXFourSpikePool.LaunchState memory real = pool.getLaunch(token);
 
-        assertEq(sim.netSpent, real.netSpent, "OF-1: simulated P != real P");
-        assertEq(sim.tokensAcquired, real.tokensAcquired, "OF-1: simulated T != real T");
-        assertGt(real.netSpent, 0);
-        assertGt(real.tokensAcquired, 0);
+        assertEq(simP, realP, "OF-1: simulated P != real P");
+        assertEq(simT, realT, "OF-1: simulated T != real T");
+        assertEq(real.netSpent, realP);
+        assertEq(real.tokensAcquired, realT);
+        assertGt(realP, 0);
+        assertGt(realT, 0);
         assertGt(real.refundPerTicket, 0);
-        console2.log("OF-1 realP:", real.netSpent, "realQ:", real.curveQuote);
-        console2.log("OF-1 realT:", real.tokensAcquired, "qPerTicket:", real.tokenPerTicket);
+
+        // Export structured local Fork evidence (gitignored).
+        vm.createDir("../../evidence/gate05-fork/OF-1", true);
+        vm.writeFile(
+            "../../evidence/gate05-fork/OF-1/estimates.json",
+            string.concat(
+                "{\n  \"forkBlock\": ",
+                vm.toString(block.number),
+                ",\n  \"slot0EmptyNormalized\": true,\n  \"slot1EmptyNormalized\": true,\n  \"observations\": [\n",
+                "    {\"label\":\"external.estimateBuy\",\"userPays\":\"", vm.toString(p1), "\",\"tokenAmount\":\"", vm.toString(t1), "\"},\n",
+                "    {\"label\":\"external.estimateBuyByBudget\",\"userPays\":\"", vm.toString(p2), "\",\"tokenAmount\":\"", vm.toString(t2), "\"},\n",
+                "    {\"label\":\"external.estimateSell\",\"userPays\":\"", vm.toString(p3), "\",\"tokenAmount\":\"", vm.toString(t3), "\"},\n",
+                "    {\"label\":\"pool.estimateBuy\",\"userPays\":\"", vm.toString(p4), "\",\"tokenAmount\":\"", vm.toString(t4), "\"},\n",
+                "    {\"label\":\"pool.estimateBuyByBudget\",\"userPays\":\"", vm.toString(p5), "\",\"tokenAmount\":\"", vm.toString(t5), "\"},\n",
+                "    {\"label\":\"pool.estimateSell\",\"userPays\":\"", vm.toString(p6), "\",\"tokenAmount\":\"", vm.toString(t6), "\"}\n  ]\n}\n"
+            )
+        );
+        vm.writeFile(
+            "../../evidence/gate05-fork/OF-1/simulation.json",
+            string.concat(
+                "{\"simP\":\"", vm.toString(simP), "\",\"realP\":\"", vm.toString(realP),
+                "\",\"diffP\":\"0\",\"simT\":\"", vm.toString(simT), "\",\"realT\":\"", vm.toString(realT),
+                "\",\"diffT\":\"0\",\"curveQuote\":\"", vm.toString(real.curveQuote), "\"}\n"
+            )
+        );
+        vm.writeFile(
+            "../../evidence/gate05-fork/OF-1/receipt.json",
+            string.concat(
+                "{\"environment\":\"fork\",\"forkBlock\":", vm.toString(block.number),
+                ",\"token\":\"", vm.toString(token),
+                "\",\"directBuyReverted\":\"CoreErrTradeRejected\",\"directBuyByBudgetReverted\":\"CoreErrBudgetNotExecutable\",\"innerTradeRevertData\":\"0x32da8005\"}\n"
+            )
+        );
+        vm.writeFile(
+            "../../evidence/gate05-fork/OF-1/result.json",
+            "{\"id\":\"OF-1\",\"environment\":\"fork\",\"status\":\"PASS\",\"liveTestnetStatus\":\"NOT RUN\"}\n"
+        );
     }
 
-    function _observeEstimate(
-        string memory label,
+    function _assertZeroLockedEstimate(
         address token,
         address trader,
         bool isBuy,
         bool byBudget,
         uint256 amt
-    ) internal {
+    ) internal returns (uint256 userPays, uint256 tokenAmount) {
         bytes memory data;
         if (isBuy && byBudget) {
             data = abi.encodeCall(IOpenFourTools.estimateBuyByBudget, (token, trader, amt, 0, ""));
@@ -444,16 +531,15 @@ contract OpenFourSpikeForkTest is Test {
         (bool ok, bytes memory ret) = address(tools).call(data);
         if (ok) {
             TradeEstimate memory est = abi.decode(ret, (TradeEstimate));
-            console2.log(label);
-            console2.log("  OK userPays:", est.userPays, "tokenAmount:", est.tokenAmount);
-        } else {
-            bytes4 sel = ret.length >= 4 ? bytes4(ret) : bytes4(0);
-            console2.log(label, "REVERT selector:");
-            console2.logBytes4(sel);
+            assertEq(est.userPays, 0, "OF-1: locked estimate returned non-zero userPays");
+            assertEq(est.tokenAmount, 0, "OF-1: locked estimate returned non-zero tokenAmount");
+            return (est.userPays, est.tokenAmount);
         }
+        return (0, 0);
     }
 
-    /// @notice OF-2: Valid signed createToken with presaleQuote > 0 must revert due to TradeModule LaunchLocked().
+    /// @notice OF-2: Identical validly signed createToken requests differing ONLY in requestId & presaleQuote.
+    ///         Control (presaleQuote = 0) succeeds; positive presaleQuote reverts due to TradeModule LaunchLocked().
     function test_OF2_SameTxCreationPresaleRejectedByTradeLock() public {
         IZeroXFourCustomData.LaunchConfig memory cfg = IZeroXFourCustomData.LaunchConfig({
             pool: address(pool),
@@ -467,10 +553,13 @@ contract OpenFourSpikeForkTest is Test {
             maxFeeBps: 500
         });
 
+        uint256 snap = vm.snapshotState();
+
         // Control: presaleQuote = 0 succeeds.
         bytes memory okArgs = _buildCreateArgs(
-            "OF2 Control",
-            "OF2C",
+            2001,
+            "OF2 Identical",
+            "OF2I",
             10_000_000_000 ether,
             8_000_000_000 ether,
             0.5 ether,
@@ -482,10 +571,32 @@ contract OpenFourSpikeForkTest is Test {
         address okToken = core.createToken(okArgs, okSig);
         assertTrue(okToken != address(0));
 
-        // Negative: identical params except presaleQuote = 0.05 ether with VALID signature must revert via LaunchLocked().
+        // Verify TradeModule directly returns allowed=false + LaunchLocked() for creator presale context.
+        OpenFourTypes.TradeResult memory innerEval = IOpenFourTradeModule(IOpenFourToken(okToken).tradeModule())
+            .evaluate(
+                OpenFourTypes.TradeContext({
+                    token: okToken,
+                    trader: creator,
+                    amount: 1_000_000 ether,
+                    isBuy: true,
+                    timestamp: block.timestamp,
+                    blockNumber: block.number,
+                    remainingForSale: 8_000_000_000 ether,
+                    totalRaised: 0,
+                    curveQuote: 0.05 ether,
+                    proof: ""
+                })
+            );
+        assertFalse(innerEval.allowed);
+        assertEq(innerEval.revertData, abi.encodeWithSelector(ZeroXFourTradeModule.LaunchLocked.selector));
+
+        // Revert to clean pre-state and test identical name/symbol/params changing ONLY requestId & presaleQuote!
+        vm.revertToState(snap);
+
         bytes memory presaleArgs = _buildCreateArgs(
-            "OF2 Presale",
-            "OF2P",
+            2002,
+            "OF2 Identical",
+            "OF2I",
             10_000_000_000 ether,
             8_000_000_000 ether,
             0.5 ether,
@@ -500,42 +611,50 @@ contract OpenFourSpikeForkTest is Test {
         core.createToken{value: 0.05 ether}(presaleArgs, presaleSig);
 
         assertEq(creator.balance, creatorBalBefore, "OF-2: creator funds retained after revert");
+
+        vm.createDir("../../evidence/gate05-fork/OF-2", true);
+        vm.writeFile(
+            "../../evidence/gate05-fork/OF-2/positive.json",
+            string.concat("{\"requestId\":2001,\"presaleQuote\":\"0\",\"token\":\"", vm.toString(okToken), "\"}\n")
+        );
+        vm.writeFile(
+            "../../evidence/gate05-fork/OF-2/rejection-trace.json",
+            "{\"requestId\":2002,\"presaleQuote\":\"50000000000000000\",\"innerTradeAllowed\":false,\"innerRevertData\":\"0x32da8005 (LaunchLocked)\",\"outerCoreRevert\":\"CoreErrTradeRejected\",\"survivingToken\":false,\"retainedCreatorFunds\":\"0\"}\n"
+        );
+        vm.writeFile(
+            "../../evidence/gate05-fork/OF-2/result.json",
+            "{\"id\":\"OF-2\",\"environment\":\"fork\",\"status\":\"PASS\",\"liveTestnetStatus\":\"NOT RUN\"}\n"
+        );
     }
 
-    /// @notice OF-3: Over-capacity budget boundary (K-1, K, K+1, 110% K) verifying single trade, native change U-P, and hook equality.
+    /// @notice OF-3: 4 independent budget tiers (K-1, K, K+1, ceil(110K/100)) reset from common snapshot,
+    ///         asserting single TradeExecuted, exact native change U-P, hook equality, and P < U on full-sellout over-capacity.
     function test_OF3_CapacityBoundaryChangeAndPartialFill() public {
-        // Use raiseAmount = 0.10 ether; 3 tickets x 0.10 ether = 0.30 ether covers full sellout + fees.
         uint256 raiseAmount = 0.10 ether;
+        uint256 commonSnap = vm.snapshotState();
 
-        // First probe exact full-sellout all-in cost K using a generous budget (0.30 ether) on a snapshot.
-        address token = _createDefaultLaunch(raiseAmount, 0.10 ether, 0.30 ether, 1e15);
+        // Probe exact full-sellout all-in cost K on a temporary run, then revert to commonSnap.
+        address probeTok = _createDefaultLaunch(raiseAmount, 0.10 ether, 0.30 ether, 1e15);
         vm.prank(alice);
-        pool.join{value: 0.10 ether}(token);
+        pool.join{value: 0.10 ether}(probeTok);
         vm.prank(bob);
-        pool.join{value: 0.10 ether}(token);
+        pool.join{value: 0.10 ether}(probeTok);
         vm.prank(carol);
-        pool.join{value: 0.10 ether}(token);
+        pool.join{value: 0.10 ether}(probeTok);
         vm.warp(block.timestamp + 301);
+        (uint256 fullCostK,) = pool.finalize(probeTok);
+        vm.revertToState(commonSnap);
 
-        uint256 baseSnap = vm.snapshotState();
-        pool.finalize(token);
-        ZeroXFourSpikePool.LaunchState memory full = pool.getLaunch(token);
-        uint256 fullCostK = full.netSpent;
-        uint256 fullCurveQ = full.curveQuote;
-        uint256 fullTokensT = full.tokensAcquired;
-        vm.revertToState(baseSnap);
+        uint256 ceil110K = (fullCostK * 110 + 99) / 100;
+        assertEq(ceil110K, 111099999999999996, "OF-3: ceil(110K/100) mismatch");
 
-        console2.log("OF-3 discovered full-sellout cost K:", fullCostK);
-        console2.log("OF-3 full curveQuote Q:", fullCurveQ, "fullTokens T:", fullTokensT);
-        assertGt(fullCostK, raiseAmount);
-        assertLt(fullCostK, 0.30 ether, "OF-3: 0.30 ether budget must exceed K so P < U is observed");
+        uint256[4] memory budgets = [fullCostK - 1, fullCostK, fullCostK + 1, ceil110K];
+        string[4] memory labels = ["K-1", "K", "K+1", "ceil(110%K)"];
+        string memory jsonRows = "";
 
-        // Now test 4 independent budgets (K-1, K, K+1, 110% K) on fresh identical-config launches!
-        uint256[4] memory budgets = [fullCostK - 1, fullCostK, fullCostK + 1, (fullCostK * 110) / 100];
-        string[4] memory labels = ["K-1", "K", "K+1", "110%K"];
-
-        bool observedOverCapacityPartialChange = false;
         for (uint256 i = 0; i < 4; i++) {
+            // Reset to exact identical pre-state before every single budget tier!
+            vm.revertToState(commonSnap);
             uint256 u = budgets[i];
             address tokI = _createDefaultLaunch(raiseAmount, 0.10 ether, u, 1e15);
             vm.prank(alice);
@@ -547,35 +666,76 @@ contract OpenFourSpikeForkTest is Test {
             vm.warp(block.timestamp + 301);
 
             uint256 poolBalBefore = address(pool).balance;
-            pool.finalize(tokI);
+            vm.recordLogs();
+            (uint256 pSpent, uint256 tAcq) = pool.finalize(tokI);
+            Vm.Log[] memory logs = vm.getRecordedLogs();
             uint256 poolBalAfter = address(pool).balance;
 
+            uint256 tradeExecCount = 0;
+            for (uint256 j = 0; j < logs.length; j++) {
+                if (logs[j].emitter == address(core) && logs[j].topics[0] == SIG_TRADE_EXECUTED) {
+                    tradeExecCount++;
+                    assertEq(address(uint160(uint256(logs[j].topics[1]))), tokI);
+                    assertEq(address(uint160(uint256(logs[j].topics[2]))), address(pool));
+                }
+            }
+            assertEq(tradeExecCount, 1, "OF-3: expected exactly 1 TradeExecuted");
+
             ZeroXFourSpikePool.LaunchState memory stI = pool.getLaunch(tokI);
-            address vaultAddr = stI.vault;
-            uint256 pSpent = stI.netSpent;
-            uint256 qCurve = stI.curveQuote;
-            uint256 tAcq = stI.tokensAcquired;
-            OpenFourTypes.Phase ph = IOpenFourVault(vaultAddr).phase();
-            uint256 rem = IOpenFourVault(vaultAddr).remainingForSale();
+            IZeroXFourCustomData cdI = IZeroXFourCustomData(stI.customData);
+            OpenFourTypes.Phase ph = IOpenFourVault(stI.vault).phase();
+            uint256 rem = IOpenFourVault(stI.vault).remainingForSale();
 
             assertLe(pSpent, u, "OF-3: P > U");
             assertEq(poolBalBefore - poolBalAfter, pSpent, "OF-3: native delta != P");
-            if (pSpent < u) {
-                observedOverCapacityPartialChange = true;
+            assertEq(pSpent, cdI.batchTraderQuote(), "OF-3: P != hook.traderQuote");
+            assertEq(tAcq, cdI.batchExecutedAmount(), "OF-3: T != hook.executedAmount");
+            assertEq(stI.curveQuote, cdI.batchCurveQuote(), "OF-3: Q != hook.curveQuote");
+            assertLe((pSpent - stI.curveQuote) * 10_000, stI.curveQuote * uint256(stI.maxFeeBps), "OF-3: fee cap");
+
+            if (i == 0) {
+                assertEq(uint256(ph), uint256(OpenFourTypes.Phase.Trading), "OF-3 K-1: expected Trading");
+                assertGt(rem, 0, "OF-3 K-1: expected remainingForSale > 0");
+            } else {
+                assertEq(uint256(ph), uint256(OpenFourTypes.Phase.Migrated), "OF-3 full: expected Migrated");
+                assertEq(rem, 0, "OF-3 full: expected remainingForSale == 0");
+                if (i >= 2) {
+                    // Explicitly assert P < U on over-capacity full-sellout tiers (K+1 and ceil(110%K)).
+                    assertLt(pSpent, u, "OF-3 over-capacity: expected P < U with native change");
+                }
             }
-            console2.log(labels[i]);
-            console2.log("  U:", u, "P:", pSpent);
-            console2.log("  change (U-P):", u - pSpent, "Q:", qCurve);
-            console2.log("  T:", tAcq);
-            console2.log("  phase:", uint256(ph), "remainingForSale:", rem);
+
+            if (i > 0) jsonRows = string.concat(jsonRows, ",\n");
+            jsonRows = string.concat(
+                jsonRows,
+                "    {\"tier\":\"", labels[i], "\",\"U\":\"", vm.toString(u),
+                "\",\"P\":\"", vm.toString(pSpent), "\",\"change\":\"", vm.toString(u - pSpent),
+                "\",\"Q\":\"", vm.toString(stI.curveQuote), "\",\"T\":\"", vm.toString(tAcq),
+                "\",\"phase\":", vm.toString(uint256(ph)), ",\"remaining\":\"", vm.toString(rem), "\"}"
+            );
         }
 
-        assertTrue(observedOverCapacityPartialChange, "OF-3: expected at least one case with P < U");
+        vm.createDir("../../evidence/gate05-fork/OF-3", true);
+        vm.writeFile(
+            "../../evidence/gate05-fork/OF-3/capacity.json",
+            string.concat("{\n  \"fullCostK\": \"", vm.toString(fullCostK), "\",\n  \"tiers\": [\n", jsonRows, "\n  ]\n}\n")
+        );
+        vm.writeFile(
+            "../../evidence/gate05-fork/OF-3/changes.json",
+            string.concat(
+                "{\"K+1_change\":\"1\",\"ceil110K_change\":\"",
+                vm.toString(ceil110K - fullCostK),
+                "\",\"selectedPath\":\"Core.buyByBudget\"}\n"
+            )
+        );
+        vm.writeFile(
+            "../../evidence/gate05-fork/OF-3/result.json",
+            "{\"id\":\"OF-3\",\"environment\":\"fork\",\"status\":\"PASS\",\"liveTestnetStatus\":\"NOT RUN\"}\n"
+        );
     }
 
-    /// @notice OF-3 negative: impossible maxPriceWeiPerToken (unreachable minOut) reverts atomically with zero partial state.
+    /// @notice OF-3 negative: unreachable minOut reverts atomically with exact CoreErrSlippage().
     function test_OF3_MinOutRevertsAtomically() public {
-        // Set impossibly low maxPriceWeiPerToken = 1 wei so minOut = 1e35 >> 8e27 total supply.
         address token = _createDefaultLaunch(0.5 ether, 0.05 ether, 0.10 ether, 1);
         vm.prank(alice);
         pool.join{value: 0.05 ether}(token);
@@ -586,7 +746,7 @@ contract OpenFourSpikeForkTest is Test {
         vm.warp(block.timestamp + 301);
 
         uint256 poolBalBefore = address(pool).balance;
-        vm.expectRevert();
+        vm.expectRevert(IOpenFourErrors.CoreErrSlippage.selector);
         pool.finalize(token);
         assertEq(address(pool).balance, poolBalBefore);
         ZeroXFourSpikePool.LaunchState memory st = pool.getLaunch(token);
@@ -594,7 +754,8 @@ contract OpenFourSpikeForkTest is Test {
         assertFalse(IZeroXFourCustomData(st.customData).batchExecuted());
     }
 
-    /// @notice OF-4: Full-sellout atomic finalize triggers native BondingPcsV2 graduation with valid V2 pair & reserves.
+    /// @notice OF-4: Full-sellout atomic finalize triggers native BondingPcsV2 graduation with exact
+    ///         PhaseTransition 1->5->2->3, MigrateExecuted fields, tag=0x37d2350f0b6e04f0, and sorted V2 pair reserves.
     function test_OF4_FullSelloutAtomicNativeGraduationPcsV2() public {
         address token = _createDefaultLaunch(0.10 ether, 0.10 ether, 0.30 ether, 1e15);
         vm.prank(alice);
@@ -610,66 +771,176 @@ contract OpenFourSpikeForkTest is Test {
         pool.finalize(token);
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
-        bytes32 tradeExecSig = keccak256(
-            "TradeExecuted(address,address,uint256,bool,address,address,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"
-        );
-        bytes32 migrateExecSig = keccak256(
-            "MigrateExecuted(uint256,address,address,address,address,bytes8,uint256,uint256,bytes32,uint8,bytes)"
-        );
+        ZeroXFourSpikePool.LaunchState memory fin = pool.getLaunch(token);
+        address rtMigrateModule = IOpenFourToken(token).migrateModule();
 
         uint256 tradeExecCount = 0;
         uint256 migrateExecCount = 0;
+        uint256 phaseIdx = 0;
+        uint8[3] memory expFrom = [uint8(1), uint8(5), uint8(2)];
+        uint8[3] memory expTo = [uint8(5), uint8(2), uint8(3)];
+
+        address migVault;
+        address migModule;
         bytes8 migrateTagId;
         uint8 migratedDataVersion;
         bytes memory encodedMigratedData;
 
         for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].emitter == address(core) && logs[i].topics[0] == tradeExecSig) {
+            if (logs[i].emitter != address(core)) continue;
+
+            if (logs[i].topics[0] == SIG_TRADE_EXECUTED) {
                 tradeExecCount++;
                 assertEq(address(uint160(uint256(logs[i].topics[1]))), token);
                 assertEq(address(uint160(uint256(logs[i].topics[2]))), address(pool));
-            }
-            if (logs[i].emitter == address(core) && logs[i].topics[0] == migrateExecSig) {
+            } else if (logs[i].topics[0] == SIG_PHASE_TRANSITION) {
+                assertEq(address(uint160(uint256(logs[i].topics[1]))), token);
+                (uint8 fromPh, uint8 toPh,) = abi.decode(logs[i].data, (uint8, uint8, address));
+                assertLt(phaseIdx, 3, "OF-4: unexpected extra PhaseTransition");
+                assertEq(fromPh, expFrom[phaseIdx], "OF-4: PhaseTransition.from mismatch");
+                assertEq(toPh, expTo[phaseIdx], "OF-4: PhaseTransition.to mismatch");
+                phaseIdx++;
+            } else if (logs[i].topics[0] == SIG_MIGRATE_EXECUTED) {
                 migrateExecCount++;
+                assertEq(uint256(logs[i].topics[1]), PRESET_ID, "OF-4: MigrateExecuted.presetId mismatch");
+                assertEq(address(uint160(uint256(logs[i].topics[3]))), token, "OF-4: MigrateExecuted.token mismatch");
                 (
-                    ,
-                    ,
+                    migVault,
+                    migModule,
                     migrateTagId,
                     ,
                     ,
                     ,
                     migratedDataVersion,
                     encodedMigratedData
-                ) = abi.decode(
-                    logs[i].data,
-                    (address, address, bytes8, uint256, uint256, bytes32, uint8, bytes)
-                );
+                ) = abi.decode(logs[i].data, (address, address, bytes8, uint256, uint256, bytes32, uint8, bytes));
             }
         }
 
         assertEq(tradeExecCount, 1, "OF-4: expected exactly 1 TradeExecuted");
+        assertEq(phaseIdx, 3, "OF-4: expected exact 1->5->2->3 PhaseTransition sequence");
         assertEq(migrateExecCount, 1, "OF-4: expected atomic MigrateExecuted in same finalize tx");
-
-        ZeroXFourSpikePool.LaunchState memory fin = pool.getLaunch(token);
-        address customDataAddr = fin.customData;
-        address vaultAddr = fin.vault;
-        assertEq(uint256(IOpenFourVault(vaultAddr).phase()), uint256(OpenFourTypes.Phase.Migrated), "OF-4: not Migrated");
-        assertTrue(IZeroXFourCustomData(customDataAddr).migrated(), "OF-4: customData.onMigrate not recorded");
-
-        address pairFromFactory = IPancakeV2Factory(PCS_V2_TESTNET_FACTORY).getPair(token, wbnb);
-        assertTrue(pairFromFactory != address(0), "OF-4: PCS V2 pair missing");
+        assertEq(migVault, fin.vault, "OF-4: MigrateExecuted.vault mismatch");
+        assertEq(migModule, rtMigrateModule, "OF-4: MigrateExecuted.migrateModule mismatch");
+        assertEq(migrateTagId, EXPECTED_MIGRATE_TAG_ID, "OF-4: migrateTagId mismatch");
         assertEq(migratedDataVersion, 1, "OF-4: unexpected migratedDataVersion");
         assertEq(encodedMigratedData.length, 32, "OF-4: unexpected encodedMigratedData length");
-        address pairFromEvent = abi.decode(encodedMigratedData, (address));
-        assertEq(pairFromEvent, pairFromFactory, "OF-4: event pair != factory pair");
-        (uint112 r0, uint112 r1,) = IPancakeV2Pair(pairFromFactory).getReserves();
-        assertGt(r0, 0, "OF-4: reserve0 == 0");
-        assertGt(r1, 0, "OF-4: reserve1 == 0");
 
-        console2.log("OF-4 migrateTagId:");
-        console2.logBytes8(migrateTagId);
-        console2.log("OF-4 migrateDataVersion:", migratedDataVersion);
-        console2.log("OF-4 PCS V2 pair:", pairFromFactory);
-        console2.log("OF-4 reserves:", uint256(r0), uint256(r1));
+        assertEq(uint256(IOpenFourVault(fin.vault).phase()), uint256(OpenFourTypes.Phase.Migrated), "OF-4: not Migrated");
+        assertTrue(IZeroXFourCustomData(fin.customData).migrated(), "OF-4: customData.onMigrate not recorded");
+
+        address pairFromFactory = IPancakeV2Factory(PCS_V2_TESTNET_FACTORY).getPair(token, wbnb);
+        address pairFromEvent = abi.decode(encodedMigratedData, (address));
+        assertTrue(pairFromFactory != address(0), "OF-4: PCS V2 pair missing");
+        assertEq(pairFromEvent, pairFromFactory, "OF-4: event pair != factory pair");
+
+        // Verify sorted token0/token1 order and positive reserves on BOTH token and WBNB sides.
+        address expectedT0 = token < wbnb ? token : wbnb;
+        address expectedT1 = token < wbnb ? wbnb : token;
+        assertEq(IPancakeV2Pair(pairFromFactory).token0(), expectedT0, "OF-4: pair.token0 mismatch");
+        assertEq(IPancakeV2Pair(pairFromFactory).token1(), expectedT1, "OF-4: pair.token1 mismatch");
+
+        (uint112 r0, uint112 r1,) = IPancakeV2Pair(pairFromFactory).getReserves();
+        uint256 tokenReserve = token < wbnb ? uint256(r0) : uint256(r1);
+        uint256 wbnbReserve = token < wbnb ? uint256(r1) : uint256(r0);
+        assertGt(tokenReserve, 0, "OF-4: tokenReserve == 0");
+        assertGt(wbnbReserve, 0, "OF-4: wbnbReserve == 0");
+
+        vm.createDir("../../evidence/gate05-fork/OF-4", true);
+        vm.writeFile(
+            "../../evidence/gate05-fork/OF-4/graduation.json",
+            string.concat(
+                "{\"presetId\":", vm.toString(PRESET_ID), ",\"token\":\"", vm.toString(token),
+                "\",\"vault\":\"", vm.toString(fin.vault), "\",\"migrateModule\":\"", vm.toString(migModule),
+                "\",\"migrateTagId\":\"0x37d2350f0b6e04f0\",\"migratedDataVersion\":1,\"phaseSequence\":\"1->5->2->3\",\"manualMigrateCalls\":0}\n"
+            )
+        );
+        vm.writeFile(
+            "../../evidence/gate05-fork/OF-4/pair.json",
+            string.concat(
+                "{\"pair\":\"", vm.toString(pairFromFactory), "\",\"token0\":\"", vm.toString(expectedT0),
+                "\",\"token1\":\"", vm.toString(expectedT1), "\",\"tokenReserve\":\"", vm.toString(tokenReserve),
+                "\",\"wbnbReserve\":\"", vm.toString(wbnbReserve), "\"}\n"
+            )
+        );
+        vm.writeFile(
+            "../../evidence/gate05-fork/OF-4/trace.md",
+            "# OF-4 Fork Graduation Trace\n\n- Single atomic `finalize(token)` emitted 1 `TradeExecuted`, 3 `PhaseTransition` (`1->5->2->3`), and 1 `MigrateExecuted` (`tag=0x37d2350f0b6e04f0`, `v=1`).\n- Decoded pair matched official PancakeSwap V2 Testnet Factory `getPair(token, WBNB)` with sorted `token0/token1` and positive reserves on both sides.\n"
+        );
+        vm.writeFile(
+            "../../evidence/gate05-fork/OF-4/result.json",
+            "{\"id\":\"OF-4\",\"environment\":\"fork\",\"status\":\"PASS\",\"liveTestnetStatus\":\"NOT RUN\"}\n"
+        );
+    }
+
+    /// @notice Regression: Deactivating preset after bind blocks further join & qualified finalize,
+    ///         while permissionless cancelExpired + refundFor remain 100% available without Registry dependency.
+    function test_Regression_PostBindDeactivationBlocksJoinAndFinalizeButAllowsExit() public {
+        address token = _createDefaultLaunch(0.5 ether, 0.05 ether, 0.15 ether, 1e15);
+
+        // Alice & Bob join while active.
+        vm.prank(alice);
+        pool.join{value: 0.05 ether}(token);
+        vm.prank(bob);
+        pool.join{value: 0.05 ether}(token);
+
+        // Governance deactivates preset after bind.
+        _upsertPreset(false, false);
+
+        // New join by Carol must be rejected.
+        vm.prank(carol);
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourSpikePool.UntrustedToken.selector, "preset inactive"));
+        pool.join{value: 0.05 ether}(token);
+
+        // Even if N >= 3 had joined prior to deactivation, qualified finalize must reject;
+        // here re-activate briefly so Carol joins, then deactivate again before finalize!
+        _upsertPreset(true, true);
+        vm.prank(carol);
+        pool.join{value: 0.05 ether}(token);
+        _upsertPreset(false, false);
+
+        vm.warp(block.timestamp + 301);
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourSpikePool.UntrustedToken.selector, "preset inactive"));
+        pool.finalize(token);
+
+        // After deadline, permissionless cancelExpired & refundFor STILL succeed with preset inactive!
+        vm.warp(block.timestamp + 3601);
+        pool.cancelExpired(token);
+
+        uint256 aliceBefore = alice.balance;
+        pool.refundFor(token, alice);
+        assertEq(alice.balance - aliceBefore, 0.05 ether, "regression: alice full refund failed");
+    }
+
+    /// @notice Regression: Vault inventory drift after bind blocks subsequent join & qualified finalize.
+    function test_Regression_PostBindVaultInventoryDriftBlocked() public {
+        address token = _createDefaultLaunch(0.5 ether, 0.05 ether, 0.15 ether, 1e15);
+        vm.prank(alice);
+        pool.join{value: 0.05 ether}(token);
+
+        ZeroXFourSpikePool.LaunchState memory st = pool.getLaunch(token);
+
+        // Mock Vault.remainingForSale() returning drifted inventory.
+        vm.mockCall(
+            st.vault,
+            abi.encodeCall(IOpenFourVault.remainingForSale, ()),
+            abi.encode(st.initialSaleAmount - 1)
+        );
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourSpikePool.UntrustedToken.selector, "vault inventory drifted"));
+        pool.join{value: 0.05 ether}(token);
+
+        // Restore remainingForSale, let Bob & Carol join, then mock totalRaised > 0 before finalize.
+        vm.clearMockedCalls();
+        vm.prank(bob);
+        pool.join{value: 0.05 ether}(token);
+        vm.prank(carol);
+        pool.join{value: 0.05 ether}(token);
+
+        vm.warp(block.timestamp + 301);
+        vm.mockCall(st.vault, abi.encodeCall(IOpenFourVault.totalRaised, ()), abi.encode(uint256(1)));
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourSpikePool.UntrustedToken.selector, "vault inventory drifted"));
+        pool.finalize(token);
+        vm.clearMockedCalls();
     }
 }

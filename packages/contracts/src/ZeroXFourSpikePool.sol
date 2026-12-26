@@ -26,6 +26,8 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
         21888242871839275222246405745257275088548364400416034343698204186575808495617;
     bytes8 public constant TRADE_TAG_ID = bytes8(keccak256("module.trade.0xfour.v1"));
     bytes8 public constant CUSTOM_DATA_TAG_ID = bytes8(keccak256("module.data.0xfour.v1"));
+    bytes32 private constant ERC1967_BEACON_SLOT =
+        0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50;
     uint256 private constant NATIVE_REFUND_GAS_LIMIT = 30_000;
 
     enum Status {
@@ -40,6 +42,7 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
         address customData;
         address vault;
         uint256 launchId;
+        uint256 initialSaleAmount;
         uint256 denomination;
         uint8 tier;
         uint256 capWei;
@@ -82,7 +85,6 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
     error FeeCapExceeded(uint256 fee, uint256 maxFee);
     error MinOutNotMet(uint256 received, uint256 minOut);
     error UnexpectedNativeReceive();
-    error DustAlreadyPaid();
     error NoDust();
 
     event Bound(address indexed token, uint256 indexed launchId, address customData, address vault);
@@ -150,6 +152,8 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
         return launches[token];
     }
 
+    /// @notice Permissionlessly validates all 7 OpenFour slots, trusted Preset metadata/validator,
+    ///         Vault bindings & untouched inventory, and immutable CustomData rules.
     function bind(address token) public {
         LaunchState storage st = launches[token];
         if (st.status != Status.Unbound) return;
@@ -180,7 +184,6 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
         if (!exists || rtToken != token) revert UntrustedToken("not in core");
         if (paused) revert UntrustedToken("token paused");
         if (presetId != trustedPresetId) revert UntrustedToken("wrong preset");
-        if (!registry.isPresetActive(trustedPresetId)) revert UntrustedToken("preset inactive");
         if (antiSniperEnabled) revert UntrustedToken("antiSniper enabled");
         if (quoteAsset != wrappedNative) revert UntrustedToken("quote != WBNB");
         if (
@@ -190,6 +193,12 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
             revert UntrustedToken("missing slot");
         }
         if (maxSupply <= saleAmount || saleAmount == 0) revert UntrustedToken("bad supply");
+
+        // Verify Preset metadata, active flag, validator, and 7-slot Registry records & versions.
+        OpenFourTypes.Preset memory preset = registry.getPreset(trustedPresetId);
+        if (!preset.active || preset.validator == address(0)) revert UntrustedToken("preset inactive or unvalidated");
+        IOpenFourRegistry.TokenImplRecord memory tokRec = registry.getTokenImpl(preset.tokenImplId);
+        if (tokRec.implementation == address(0)) revert UntrustedToken("missing tokenImpl");
 
         // Cross-check token getters against Core runtime config.
         IOpenFourToken tok = IOpenFourToken(token);
@@ -201,19 +210,28 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
             revert UntrustedToken("token slot mismatch");
         }
 
-        // Verify Trade & CustomData module tag descriptors match trusted 0xFour v1 modules.
+        // Verify all 7 slot descriptors & frozen versions match their registered Registry records.
+        _requireTokenMatchesImpl(token, tokRec, "token impl mismatch");
+        _requireModuleMatchesRegistry(tokenModule, preset.tokenModuleId, "tokenModule mismatch");
+        _requireModuleMatchesRegistry(vault, preset.vaultModuleId, "vaultModule mismatch");
+        _requireModuleMatchesRegistry(curveModule, preset.curveModuleId, "curveModule mismatch");
+        _requireModuleMatchesRegistry(tradeModule, preset.tradeModuleId, "tradeModule mismatch");
+        _requireModuleMatchesRegistry(migrateModule, preset.migrateModuleId, "migrateModule mismatch");
+        _requireModuleMatchesRegistry(customData, preset.customDataId, "customDataModule mismatch");
+
         (bytes8 tradeTag,,) = IOpenFourToken(tradeModule).descriptor();
         (bytes8 customTag,,) = IOpenFourToken(customData).descriptor();
         if (tradeTag != TRADE_TAG_ID || customTag != CUSTOM_DATA_TAG_ID) {
             revert UntrustedToken("untrusted module tag");
         }
 
-        // Cross-check initial vault accounting and untouched sale inventory.
+        // Cross-check Vault bindings, Trading phase (reject Created), and untouched sale inventory.
         IOpenFourVault v = IOpenFourVault(vault);
-        if (v.totalRaised() != 0 || v.remainingForSale() != saleAmount) revert UntrustedToken("vault inventory touched");
-        if (v.phase() != OpenFourTypes.Phase.Trading && v.phase() != OpenFourTypes.Phase.Created) {
-            revert UntrustedToken("bad vault phase");
+        if (v.tokenAddress() != token || v.fourCore() != address(core) || v.quoteAsset() != wrappedNative) {
+            revert UntrustedToken("vault binding mismatch");
         }
+        if (v.phase() != OpenFourTypes.Phase.Trading) revert UntrustedToken("vault not Trading");
+        if (v.totalRaised() != 0 || v.remainingForSale() != saleAmount) revert UntrustedToken("vault inventory touched");
 
         // Cross-check immutable CustomData launch rules.
         IZeroXFourCustomData cd = IZeroXFourCustomData(customData);
@@ -232,6 +250,7 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
         st.customData = customData;
         st.vault = vault;
         st.launchId = launchId;
+        st.initialSaleAmount = saleAmount;
         st.denomination = cd.denomination();
         st.tier = cd.tier();
         st.capWei = cd.capWei();
@@ -245,12 +264,81 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
         emit Bound(token, launchId, customData, vault);
     }
 
+    function _requireTokenMatchesImpl(
+        address instance,
+        IOpenFourRegistry.TokenImplRecord memory tokRec,
+        string memory errMsg
+    ) internal view {
+        (bytes8 instTag,, string memory instVer) = IOpenFourToken(instance).descriptor();
+        (bytes8 implTag,,) = IOpenFourToken(tokRec.implementation).descriptor();
+        if (
+            instTag == bytes8(0) || instTag != implTag
+                || keccak256(bytes(instVer)) != keccak256(bytes(tokRec.version))
+        ) {
+            revert UntrustedToken(errMsg);
+        }
+    }
+
+    function _requireModuleMatchesRegistry(address instance, bytes32 moduleKey, string memory errMsg) internal view {
+        IOpenFourRegistry.ModuleRecord memory rec = registry.getModule(moduleKey);
+        address impl = registry.getModuleImplementation(moduleKey);
+        if (!rec.active || impl == address(0)) revert UntrustedToken(errMsg);
+        (bytes8 instTag,, string memory instVer) = IOpenFourToken(instance).descriptor();
+        (bytes8 implTag,,) = IOpenFourToken(impl).descriptor();
+        if (
+            instTag == bytes8(0) || instTag != implTag
+                || keccak256(bytes(instVer)) != keccak256(bytes(rec.metadata.version))
+        ) {
+            revert UntrustedToken(errMsg);
+        }
+    }
+
+    /// @dev Re-verifies live trading preconditions before accepting deposits (`join`) or executing
+    ///      a qualified batch purchase (`finalize` with N >= 3). Never called on cancel or refund paths.
+    function _requireLiveTradingPreconditions(address token, LaunchState storage st) internal view {
+        (
+            ,
+            ,
+            uint256 presetId,
+            address rtToken,
+            ,
+            ,
+            ,
+            ,
+            ,
+            address quoteAsset,
+            address vault,
+            ,
+            ,
+            ,
+            ,
+            address customData,
+            ,
+            bool exists,
+            bool paused,
+            bool antiSniperEnabled
+        ) = core.tokens(token);
+
+        if (!exists || rtToken != token || paused) revert UntrustedToken("token unavailable or paused");
+        if (presetId != trustedPresetId || antiSniperEnabled || quoteAsset != wrappedNative) {
+            revert UntrustedToken("core config drifted");
+        }
+        if (vault != st.vault || customData != st.customData) revert UntrustedToken("slot drifted");
+        if (!registry.isPresetActive(trustedPresetId)) revert UntrustedToken("preset inactive");
+
+        IOpenFourVault v = IOpenFourVault(st.vault);
+        if (v.phase() != OpenFourTypes.Phase.Trading) revert UntrustedToken("vault not Trading");
+        if (v.totalRaised() != 0 || v.remainingForSale() != st.initialSaleAmount) {
+            revert UntrustedToken("vault inventory drifted");
+        }
+        if (IZeroXFourCustomData(st.customData).batchExecuted()) revert UntrustedToken("batch already executed");
+    }
+
     function join(address token) external payable nonReentrant {
         bind(token);
-        (,,,,,,,,,,,,,,,,,, bool paused,) = core.tokens(token);
-        if (paused) revert UntrustedToken("token paused");
         LaunchState storage st = launches[token];
         if (st.status != Status.Active) revert NotOpen();
+        _requireLiveTradingPreconditions(token, st);
         if (block.timestamp < st.startTime || block.timestamp >= st.endTime) revert NotOpen();
         if (st.participantCount >= st.maxParticipants) revert LaunchFull();
         if (msg.value != st.denomination) revert WrongDenomination(msg.value, st.denomination);
@@ -264,7 +352,7 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
         emit Joined(token, st.launchId, msg.sender, idx, msg.value);
     }
 
-    function finalize(address token) external nonReentrant {
+    function finalize(address token) external nonReentrant returns (uint256 netSpent, uint256 tokensAcquired) {
         bind(token);
         LaunchState storage st = launches[token];
         if (st.status != Status.Active) revert AlreadyFinalized();
@@ -272,15 +360,15 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
 
         uint16 n = st.participantCount;
         if (n < MIN_PARTICIPANTS) {
+            // Permissionless cancellation for N < 3: never depends on Registry/paused state.
             st.status = Status.Cancelled;
             st.refundPerTicket = n == 0 ? 0 : st.denomination;
             emit Cancelled(token, st.launchId, "insufficient_participants", n, st.totalDeposited);
-            return;
+            return (0, 0);
         }
 
         if (block.timestamp >= st.deadline) revert DeadlinePassed();
-        (,,,,,,,,,,,,,,,,,, bool paused,) = core.tokens(token);
-        if (paused) revert UntrustedToken("token paused");
+        _requireLiveTradingPreconditions(token, st);
 
         uint256 dTotal = st.totalDeposited;
         uint256 uBudget = dTotal < st.capWei ? dTotal : st.capWei;
@@ -346,11 +434,16 @@ contract ZeroXFourSpikePool is ReentrancyGuard, IZeroXFourLaunchPool {
             dustBnb,
             dustToken
         );
+        return (pSpent, tAcquired);
     }
 
+    /// @notice Permissionless expiry cancellation once `block.timestamp >= deadline`.
+    ///         Never depends on Registry active status or Core pause status once bound.
     function cancelExpired(address token) external nonReentrant {
-        bind(token);
         LaunchState storage st = launches[token];
+        if (st.status == Status.Unbound) {
+            bind(token);
+        }
         if (st.status != Status.Active) revert AlreadyFinalized();
         if (block.timestamp < st.deadline) revert DeadlineNotReached();
 
