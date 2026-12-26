@@ -11,6 +11,8 @@ export {
 } from "./store.js";
 export {
   RelayerService,
+  classifyClaimSimulationError,
+  type ClaimSimulationFailureReason,
   type IncomingRelayPayload,
   type RelayHttpResult,
   type RelayerChainAdapter,

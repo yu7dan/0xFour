@@ -6,11 +6,109 @@
  * 4. Cross-process durable queue (max 4 in-flight, max 256 queued), pre-broadcast signedTx persistence,
  *    crash/restart reconciliation & same-nonce gas-bump replacement
  */
-import { encodeFunctionData, getAddress, isAddress, zeroAddress, type Address, type Hash, type Hex } from "viem";
+import {
+  decodeErrorResult,
+  encodeFunctionData,
+  getAddress,
+  isAddress,
+  zeroAddress,
+  type Address,
+  type Hash,
+  type Hex,
+} from "viem";
 import { POOL_ABI, decodeGroth16ProofForSolidity } from "@0xfour/sdk";
 import { sha256HexString } from "./crypto.js";
 import { SlidingWindowLimiter } from "./rate-limit.js";
 import { DurableJobStore, sanitizeErrorMessage, type JobRecord } from "./store.js";
+
+export type ClaimSimulationFailureReason =
+  | "alreadySpent"
+  | "invalidProof"
+  | "notReady"
+  | "rpcUnavailable";
+
+const PROOF_REVERT_ERRORS = new Set([
+  "InvalidProof",
+  "NonCanonicalSignal",
+  "RootMismatch",
+  "DomainMismatch",
+  "TierMismatch",
+  "InvalidRecipient",
+  "InvalidRelayerPacked",
+  "InvalidPayoutBind",
+  "UntrustedToken",
+  "ZeroAddress",
+]);
+
+/**
+ * Classifies `simulateContract(zkClaim)` errors using decoded ABI custom errors, raw 4-byte revert selectors,
+ * and transport/RPC fault detection so AlreadySpent / NotSettled / RPC timeouts NEVER collapse into `invalidProof`.
+ */
+export function classifyClaimSimulationError(err: unknown): {
+  ok: false;
+  reason: ClaimSimulationFailureReason;
+} {
+  let decodedName: string | undefined;
+  let revertData: Hex | undefined;
+  let sawContractRevert = false;
+  const messages: string[] = [];
+
+  // Walk viem error cause chain cleanly
+  const visited = new Set<unknown>();
+  let cur: unknown = err;
+  while (cur && typeof cur === "object" && !visited.has(cur)) {
+    visited.add(cur);
+    const rec = cur as Record<string, unknown>;
+    if (typeof rec.shortMessage === "string") messages.push(rec.shortMessage);
+    if (typeof rec.message === "string") messages.push(rec.message);
+    if (typeof rec.details === "string") messages.push(rec.details);
+    if (rec.name === "ContractFunctionRevertedError" || rec.code === 3) {
+      sawContractRevert = true;
+    }
+    const data = rec.data;
+    if (data && typeof data === "object" && typeof (data as Record<string, unknown>).errorName === "string") {
+      decodedName = String((data as Record<string, unknown>).errorName);
+      sawContractRevert = true;
+      break;
+    }
+    if (typeof data === "string" && /^0x[0-9a-fA-F]{8,}$/.test(data)) {
+      revertData = data as Hex;
+      sawContractRevert = true;
+    }
+    cur = rec.cause;
+  }
+
+  if (!decodedName && revertData) {
+    try {
+      const decoded = decodeErrorResult({ abi: POOL_ABI, data: revertData });
+      decodedName = decoded.errorName;
+    } catch {
+      // Unknown revert selector
+    }
+  }
+
+  if (decodedName === "AlreadySpent") return { ok: false, reason: "alreadySpent" };
+  if (decodedName === "NotSettled") return { ok: false, reason: "notReady" };
+  if (decodedName && PROOF_REVERT_ERRORS.has(decodedName)) {
+    return { ok: false, reason: "invalidProof" };
+  }
+
+  const combined = messages.join(" ").toLowerCase();
+  if (combined.includes("alreadyspent")) return { ok: false, reason: "alreadySpent" };
+  if (combined.includes("notsettled")) return { ok: false, reason: "notReady" };
+  if (
+    sawContractRevert ||
+    combined.includes("invalidproof") ||
+    combined.includes("execution reverted") ||
+    combined.includes("rootmismatch") ||
+    combined.includes("domainmismatch") ||
+    combined.includes("invalidpayoutbind")
+  ) {
+    return { ok: false, reason: "invalidProof" };
+  }
+
+  return { ok: false, reason: "rpcUnavailable" };
+}
 
 const BN254_FR =
   21888242871839275222246405745257275088548364400416034343698204186575808495617n;
@@ -32,7 +130,7 @@ export interface RelayerChainAdapter {
     token: Address;
     proof: Hex;
     signals: readonly [bigint, bigint, bigint, bigint, bigint, bigint, bigint];
-  }): Promise<{ ok: true } | { ok: false; reason: "alreadySpent" | "invalidProof" | "notReady" }>;
+  }): Promise<{ ok: true } | { ok: false; reason: ClaimSimulationFailureReason }>;
   signTransaction(tx: {
     to: Address;
     data: Hex;
@@ -153,6 +251,9 @@ export class RelayerService {
           return { status: 200, body: { txHash: onChain.txHash, state: "confirmed" } };
         }
         return { status: 409, body: { error: "already_spent" } };
+      }
+      if (sim.reason === "rpcUnavailable") {
+        return { status: 503, retryAfterSeconds: 5, body: { error: "rpc_unavailable", switchRelay: true } };
       }
       return { status: 400, body: { error: sim.reason } };
     }

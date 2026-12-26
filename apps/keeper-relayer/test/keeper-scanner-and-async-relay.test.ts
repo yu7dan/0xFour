@@ -2,7 +2,18 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { keccak256, toHex, type Address, type Hash, type Hex } from "viem";
+import {
+  createPublicClient,
+  custom,
+  encodeErrorResult,
+  keccak256,
+  toHex,
+  type Address,
+  type Hash,
+  type Hex,
+} from "viem";
+import { bscTestnet } from "viem/chains";
+import { POOL_ABI, decodeGroth16ProofForSolidity } from "@0xfour/sdk";
 import {
   CreationSignerService,
   DurableJobStore,
@@ -10,6 +21,7 @@ import {
   KeeperService,
   RelayerService,
   SlidingWindowLimiter,
+  classifyClaimSimulationError,
   createServiceHttpServer,
   deriveAesKey,
   type KeeperChainAdapter,
@@ -477,6 +489,120 @@ describe("PR #23: Async Relayer 202 + GET /api/relay/:jobId and Autonomous Keepe
       now += 55_000;
       await keeper.reconcileInFlight();
       expect(bumpLevels).toEqual([0, 1, 2]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("decodes raw JSON-RPC code 3 custom error selectors via POOL_ABI (AlreadySpent, NotSettled, InvalidProof) and maps RPC timeouts to 503 rpc_unavailable", async () => {
+    const store = new DurableJobStore({
+      dbPath: makeTmpDb(),
+      encryptionKey: deriveAesKey("pr23-selector-secret"),
+    });
+
+    let mode: "alreadySpent" | "alreadySpentSameRec" | "notSettled" | "invalidProof" | "timeout" = "alreadySpent";
+    const selectorAlreadySpent = encodeErrorResult({ abi: POOL_ABI, errorName: "AlreadySpent" });
+    const selectorNotSettled = encodeErrorResult({ abi: POOL_ABI, errorName: "NotSettled" });
+    const selectorInvalidProof = encodeErrorResult({ abi: POOL_ABI, errorName: "InvalidProof" });
+    const expectedRecipient = "0x0000000000000000000000000000000000020001" as Address;
+    const reconciledTx = ("0x" + "aa".repeat(32)) as Hash;
+
+    const mockClient = createPublicClient({
+      chain: bscTestnet,
+      transport: custom(
+        {
+          request: async () => {
+            if (mode === "timeout") {
+              throw new Error("HTTP request failed: fetch timeout ETIMEDOUT");
+            }
+            const data =
+              mode === "alreadySpent" || mode === "alreadySpentSameRec"
+                ? selectorAlreadySpent
+                : mode === "notSettled"
+                  ? selectorNotSettled
+                  : selectorInvalidProof;
+            const rpcErr = Object.assign(new Error("execution reverted"), { code: 3, data });
+            throw rpcErr;
+          },
+        },
+        { retryCount: 0 }
+      ),
+    });
+
+    const relayer = new RelayerService({
+      chainId: CHAIN_ID,
+      pool: POOL,
+      store,
+      limiter: new SlidingWindowLimiter({ maxPerIp: 100, maxPerLaunch: 100 }),
+      instanceId: "selector-test",
+      chain: {
+        senderAddress: RELAYER_SENDER,
+        getPendingNonce: async () => 0,
+        getLatestNonce: async () => 0,
+        verifyAndSimulateClaim: async ({ token, proof, signals }) => {
+          try {
+            const decoded = decodeGroth16ProofForSolidity(proof);
+            await mockClient.simulateContract({
+              address: POOL,
+              abi: POOL_ABI,
+              functionName: "zkClaim",
+              args: [token, decoded.pA, decoded.pB, decoded.pC, signals],
+              account: RELAYER_SENDER,
+            });
+            return { ok: true };
+          } catch (err) {
+            return classifyClaimSimulationError(err);
+          }
+        },
+        signTransaction: async ({ nonce, data }) => {
+          const signedTx = toHex(`${nonce}:${data}`);
+          return { signedTx, txHash: keccak256(signedTx) };
+        },
+        broadcastRawTransaction: async (signedTx) => keccak256(signedTx),
+        getReceiptStatus: async () => "pending",
+        findClaimedByNullifier: async () =>
+          mode === "alreadySpentSameRec"
+            ? { txHash: reconciledTx, recipient: expectedRecipient }
+            : null,
+      },
+    });
+
+    try {
+      // 1. Raw code 3 AlreadySpent() selector with different/unknown recipient -> 409 already_spent (NOT 400 invalidProof!)
+      mode = "alreadySpent";
+      const rSpent = await relayer.handleSubmission(makeRelayBody(101n, 1), "10.2.0.1");
+      expect(rSpent.status).toBe(409);
+      if (rSpent.status === 409) expect(rSpent.body.error).toBe("already_spent");
+
+      // 2. Raw code 3 AlreadySpent() selector with SAME on-chain recipient -> reconciles to 200 confirmed!
+      mode = "alreadySpentSameRec";
+      const rReconciled = await relayer.handleSubmission(makeRelayBody(102n, 1), "10.2.0.2");
+      expect(rReconciled.status).toBe(200);
+      if (rReconciled.status === 200) {
+        expect(rReconciled.body.txHash).toBe(reconciledTx);
+        expect(rReconciled.body.state).toBe("confirmed");
+      }
+
+      // 3. Raw code 3 NotSettled() selector -> 400 notReady (NOT invalidProof!)
+      mode = "notSettled";
+      const rNotSettled = await relayer.handleSubmission(makeRelayBody(103n, 1), "10.2.0.3");
+      expect(rNotSettled.status).toBe(400);
+      if (rNotSettled.status === 400) expect(rNotSettled.body.error).toBe("notReady");
+
+      // 4. Raw code 3 InvalidProof() selector -> 400 invalidProof
+      mode = "invalidProof";
+      const rProof = await relayer.handleSubmission(makeRelayBody(104n, 1), "10.2.0.4");
+      expect(rProof.status).toBe(400);
+      if (rProof.status === 400) expect(rProof.body.error).toBe("invalidProof");
+
+      // 5. RPC timeout -> 503 rpc_unavailable + switchRelay (NOT 400 invalidProof!)
+      mode = "timeout";
+      const rTimeout = await relayer.handleSubmission(makeRelayBody(105n, 1), "10.2.0.5");
+      expect(rTimeout.status).toBe(503);
+      if (rTimeout.status === 503) {
+        expect(rTimeout.body.error).toBe("rpc_unavailable");
+        expect(rTimeout.body.switchRelay).toBe(true);
+      }
     } finally {
       store.close();
     }

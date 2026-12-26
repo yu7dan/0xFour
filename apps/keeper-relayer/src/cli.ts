@@ -27,7 +27,7 @@ import {
 import { deriveAesKey } from "./crypto.js";
 import { SlidingWindowLimiter } from "./rate-limit.js";
 import { DurableJobStore } from "./store.js";
-import { RelayerService } from "./relayer.js";
+import { RelayerService, classifyClaimSimulationError } from "./relayer.js";
 import { KeeperScanner, KeeperService } from "./keeper.js";
 import { CreationSignerService } from "./issuer.js";
 import { MediaStore } from "./media.js";
@@ -207,10 +207,7 @@ async function main() {
           });
           return { ok: true };
         } catch (err) {
-          const msg = err instanceof Error ? err.message.toLowerCase() : "";
-          if (msg.includes("alreadyspent")) return { ok: false, reason: "alreadySpent" };
-          if (msg.includes("notsettled")) return { ok: false, reason: "notReady" };
-          return { ok: false, reason: "invalidProof" };
+          return classifyClaimSimulationError(err);
         }
       },
       signTransaction: async ({ to, data, value, nonce, gasBumpLevel }) => {

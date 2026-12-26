@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Market } from "../src/components/Market.js";
 import { LaunchStudio, validatePublishedMetadataUri } from "../src/components/LaunchStudio.js";
 import { TokenRoom } from "../src/components/TokenRoom.js";
-import { ClaimPanel } from "../src/components/ClaimPanel.js";
+import { ClaimPanel, nextRelayFallbackState } from "../src/components/ClaimPanel.js";
 import { PortfolioView } from "../src/components/PortfolioView.js";
 import { decryptVoucherFile, encryptVoucherFile } from "../src/lib/voucherCrypto.js";
 import { mapRelayHttpError } from "../src/sdk-context.js";
@@ -420,6 +420,22 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
     expect(mapRelayHttpError(400, "malformed_json").code).toBe("invalidInput");
     expect(mapRelayHttpError(429, "rate_limited_ip").code).toBe("rateLimited");
     expect(mapRelayHttpError(503, "queue_full").code).toBe("relayUnavailable");
+  });
+
+  it("clears stale direct-fallback state on every new relay retry (rateLimited -> directAck -> retry alreadySpent must disable fallback)", () => {
+    let st = { relayFailed: false, directAck: false };
+    // Round 1: transient rateLimited opens fallback, user ticks directAck
+    st = nextRelayFallbackState(st, { type: "relay_start" });
+    st = nextRelayFallbackState(st, { type: "relay_error", code: "rateLimited" });
+    expect(st).toEqual({ relayFailed: true, directAck: false });
+    st = nextRelayFallbackState(st, { type: "toggle_direct_ack", value: true });
+    expect(st).toEqual({ relayFailed: true, directAck: true });
+
+    // Round 2: user retries relay -> IMMEDIATELY clears fallback & directAck; returning alreadySpent keeps fallback CLOSED
+    st = nextRelayFallbackState(st, { type: "relay_start" });
+    expect(st).toEqual({ relayFailed: false, directAck: false });
+    st = nextRelayFallbackState(st, { type: "relay_error", code: "alreadySpent" });
+    expect(st).toEqual({ relayFailed: false, directAck: false });
   });
 
   it("validates canonical metadata URI across local Vite proxy, public same-origin HTTPS, explicit API_BASE, and rejects foreign/non-canonical URIs", () => {

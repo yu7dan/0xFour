@@ -5,6 +5,24 @@ import { explorerTx, shortAddr } from "../lib/marketApi.js";
 import { decryptVoucherFile, MAX_VOUCHER_FILE_BYTES } from "../lib/voucherCrypto.js";
 import { Icon } from "./UI.js";
 
+export function nextRelayFallbackState(
+  prev: { relayFailed: boolean; directAck: boolean },
+  event:
+    | { type: "relay_start" }
+    | { type: "relay_error"; code?: string }
+    | { type: "relay_success" }
+    | { type: "toggle_direct_ack"; value: boolean }
+): { relayFailed: boolean; directAck: boolean } {
+  if (event.type === "relay_start" || event.type === "relay_success") {
+    return { relayFailed: false, directAck: false };
+  }
+  if (event.type === "toggle_direct_ack") {
+    return { relayFailed: prev.relayFailed, directAck: prev.relayFailed && event.value };
+  }
+  const openFallback = event.code === "relayUnavailable" || event.code === "rateLimited";
+  return { relayFailed: openFallback, directAck: false };
+}
+
 function getErrorCode(err: unknown): string | undefined {
   if (err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string") {
     return (err as { code: string }).code;
@@ -199,6 +217,14 @@ export function ClaimPanel({
     const ac = new AbortController();
     opAbortRef.current = ac;
 
+    // On every fresh relay attempt, immediately clear any stale fallback UI & ack from an earlier transient failure
+    // so a subsequent non-relay error (e.g. alreadySpent/proof) can NEVER leave direct self-pay clickable!
+    if (mode === "relay") {
+      const reset = nextRelayFallbackState({ relayFailed, directAck }, { type: "relay_start" });
+      setRelayFailed(reset.relayFailed);
+      setDirectAck(reset.directAck);
+    }
+
     setBusy(true);
     let localHandle: LocalHandle | null = null;
     try {
@@ -318,9 +344,13 @@ export function ClaimPanel({
       }
       // ONLY surface the self-paid direct fallback when the relayer actually failed (relayUnavailable / rateLimited),
       // NEVER on hygiene rejection, invalid voucher, spent nullifier, proof error, notReady, or cancellation!
-      const errCode = getErrorCode(err);
-      if (mode === "relay" && (errCode === "relayUnavailable" || errCode === "rateLimited")) {
-        setRelayFailed(true);
+      if (mode === "relay") {
+        const next = nextRelayFallbackState(
+          { relayFailed: false, directAck: false },
+          { type: "relay_error", code: getErrorCode(err) }
+        );
+        setRelayFailed(next.relayFailed);
+        setDirectAck(next.directAck);
       }
       notify(err instanceof Error ? err.message : l("Claim failed", "领币失败"), "err");
     } finally {
