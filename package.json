@@ -12,8 +12,11 @@
     "build": "pnpm -r --if-present build",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test",
+    "circuits:build": "pnpm --filter @0xfour/circuits build",
+    "circuits:test": "pnpm --filter @0xfour/circuits test",
     "contracts:build": "pnpm --filter @0xfour/contracts build",
     "contracts:test": "pnpm --filter @0xfour/contracts test",
-    "contracts:spike:fork": "pnpm --filter @0xfour/contracts test:spike:fork"
+    "contracts:spike:fork": "pnpm --filter @0xfour/contracts test:spike:fork",
+    "contracts:test:fork": "pnpm --filter @0xfour/contracts test:fork"
   }
 }
