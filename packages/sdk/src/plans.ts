@@ -59,6 +59,34 @@ export const DEFAULT_PLANS: readonly Plan[] = [
   },
 ] as const;
 
+/**
+ * BSC Testnet verifiable launch plans sized for 3-ticket live end-to-end demonstrations:
+ * - `testnet-partial-001`: 0.01 BNB/ticket, raiseAmount 0.05 BNB (3-ticket partial fill -> OpenFour trading)
+ * - `testnet-grad-001`: 0.01 BNB/ticket, raiseAmount 0.015 BNB (3-ticket cap 0.03 BNB -> auto PCS V2 graduation)
+ */
+export const TESTNET_PLANS: readonly Plan[] = [
+  {
+    planId: "testnet-partial-001",
+    d: DENOMINATIONS_WEI[0], // 0.01 BNB
+    maxParticipants: 256,
+    windowSeconds: 180n,
+    graceSeconds: 3600n,
+    maxPriceWeiPerToken: 1_000_000_000_000_000_000n,
+    maxFeeBps: 500,
+    raiseAmount: 50_000_000_000_000_000n, // 0.05 BNB
+  },
+  {
+    planId: "testnet-grad-001",
+    d: DENOMINATIONS_WEI[0], // 0.01 BNB
+    maxParticipants: 256,
+    windowSeconds: 180n,
+    graceSeconds: 3600n,
+    maxPriceWeiPerToken: 1_000_000_000_000_000_000n,
+    maxFeeBps: 500,
+    raiseAmount: 15_000_000_000_000_000n, // 0.015 BNB
+  },
+] as const;
+
 export function encodeLaunchConfigParams(cfg: {
   pool: Address;
   denomination: bigint;

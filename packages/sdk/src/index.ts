@@ -1,6 +1,6 @@
 export { createClient } from "./client.js";
 export { SdkClientError, asSdkError } from "./errors.js";
-export { DEFAULT_PLANS, encodeLaunchConfigParams, encodeTradeInitParams } from "./plans.js";
+export { DEFAULT_PLANS, TESTNET_PLANS, encodeLaunchConfigParams, encodeTradeInitParams } from "./plans.js";
 export {
   evaluateHygiene,
   formatGreenNoticeEn,

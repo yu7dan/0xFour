@@ -21,4 +21,19 @@ export {
   type CreationSignerAdapter,
   type IssueRequestBody,
 } from "./issuer.js";
-export { createServiceHttpServer } from "./server.js";
+export {
+  MediaStore,
+  validateAndSanitizeImage,
+  extractMultipartFile,
+  MAX_IMAGE_BYTES,
+  type SanitizedImage,
+  type TokenMetadataPayload,
+} from "./media.js";
+export {
+  MarketIndexer,
+  type IndexedCandle,
+  type IndexedTrade,
+  type IndexedTokenItem,
+  type IndexedTokenDetail,
+} from "./indexer.js";
+export { createServiceHttpServer, type ServiceHealthContext } from "./server.js";

@@ -6,15 +6,15 @@
   "license": "MIT",
   "scripts": {
     "dev": "vite --port 3000 --host 0.0.0.0",
-    "prebuild": "pnpm --filter @0xfour/sdk build && pnpm --filter @0xfour/openfour-widget build",
+    "prebuild": "pnpm --filter @0xfour/sdk build",
     "build": "vite build",
     "preview": "vite preview --port 3000 --host 0.0.0.0",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
-    "@0xfour/openfour-widget": "workspace:*",
     "@0xfour/sdk": "workspace:*",
+    "lightweight-charts": "^4.2.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.4.0",

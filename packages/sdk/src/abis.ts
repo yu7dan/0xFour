@@ -44,12 +44,19 @@ export const REGISTRY_ABI: Abi = parseHumanAbi([
 export const TOOLS_ABI: Abi = parseHumanAbi([
   "function getTokenBaseSchema() pure returns ((string name, string abiType, uint8 decimals, bool optional, string title, string defaultValue, string hint, string minValue, string maxValue)[])",
   "function getPresetEncodeSchemas(uint256 presetId) view returns ((string kind, uint8 version, (string name, string abiType, uint8 decimals, bool optional, string title, string defaultValue, string hint, string minValue, string maxValue)[] params) tokenSchema, (string kind, uint8 version, (string name, string abiType, uint8 decimals, bool optional, string title, string defaultValue, string hint, string minValue, string maxValue)[] params) vaultSchema, (string kind, uint8 version, (string name, string abiType, uint8 decimals, bool optional, string title, string defaultValue, string hint, string minValue, string maxValue)[] params) curveSchema, (string kind, uint8 version, (string name, string abiType, uint8 decimals, bool optional, string title, string defaultValue, string hint, string minValue, string maxValue)[] params) tradeSchema, (string kind, uint8 version, (string name, string abiType, uint8 decimals, bool optional, string title, string defaultValue, string hint, string minValue, string maxValue)[] params) migrateSchema, (string kind, uint8 version, (string name, string abiType, uint8 decimals, bool optional, string title, string defaultValue, string hint, string minValue, string maxValue)[] params) customDataSchema)",
+  "function getCreateTokenSigningPayload(address caller, uint256 requestId, uint256 presetId, uint256 validTimestamp, uint256 createFee, uint256 presaleQuote, bool antiSniperEnabled, address partner, (string name, string symbol, string tokenUri, uint256 maxSupply, uint256 saleAmount, uint256 raiseAmount, address quoteAsset, bytes32 tokenSalt, bytes tokenParams, bytes vaultParams, bytes curveParams, bytes tradeParams, bytes migrateParams, bytes customDataParams) initParams) view returns (bytes)",
+  "function estimateBuyByBudget(address token, address trader, uint256 maxQuotePayAmount, uint256 options, bytes proof) returns ((uint256 curveQuote, uint256 totalFee, uint256 userPays, uint256 userReceives, uint256 tokenAmount, uint256 executionPrice))",
+  "function estimateSell(address token, address trader, uint256 amount, uint256 options, bytes proof) returns ((uint256 curveQuote, uint256 totalFee, uint256 userPays, uint256 userReceives, uint256 tokenAmount, uint256 executionPrice))",
 ]);
 
 export const CORE_ABI: Abi = parseHumanAbi([
   "function wrappedNative() view returns (address)",
   "function registry() view returns (address)",
+  "function signer() view returns (address)",
   "function createToken(bytes createArgs, bytes signature) payable returns (address token)",
+  "function buy(address token, uint256 amount, uint256 maxPayAmount, uint256 options, bytes proof) payable",
+  "function buyByBudget(address token, uint256 maxPayAmount, uint256 minAmountOut, uint256 options, bytes proof) payable",
+  "function sell(address token, uint256 amount, uint256 minReceiveAmount, uint256 options, bytes proof)",
   "function tokens(address token) view returns (uint32 version, address creator, uint256 presetId, address tokenAddr, string name, string symbol, uint256 maxSupply, uint256 saleAmount, uint256 raiseAmount, address quoteAsset, address vault, address curveModule, address tradeModule, address migrateModule, address tokenModule, address customData, uint256 createBlock, bool exists, bool paused, bool antiSniperEnabled)",
   "event TokenCreated(uint256 requestId, uint256 indexed presetId, address indexed creator, address indexed token, string name, string symbol, uint256 maxSupply, uint256 saleAmount, uint256 raiseAmount, uint256 initialPrice, address quoteAsset, address vault, address curveModule, address tradeModule, address migrateModule, address customData, address tokenModule, string tokenMetaUri, uint256 flags, bytes encodedTags)",
   "event TradeExecuted(address indexed token, address indexed trader, uint256 indexed presetId, bool isBuy, address quoteAsset, address vault, uint256 requestedTokenAmount, uint256 tokenAmount, uint256 curveQuoteAmount, uint256 traderQuoteAmount, uint256 lastPrice, uint256 slippageLimit, uint256 protocolFee, uint256 taxFee, uint256 devFee, uint256 antiSniperFee, uint256 totalRaised, uint256 remainingForSale)",
@@ -102,4 +109,5 @@ export const PCS_V2_PAIR_ABI: Abi = parseHumanAbi([
   "function token0() view returns (address)",
   "function token1() view returns (address)",
   "function getReserves() view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast)",
+  "event Swap(address indexed sender, uint256 amount0In, uint256 amount1In, uint256 amount0Out, uint256 amount1Out, address indexed to)",
 ]);
