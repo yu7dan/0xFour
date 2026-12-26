@@ -767,6 +767,17 @@ export class MarketIndexer {
     return Number(r.c);
   }
 
+  listIndexedTokenAddresses(): { address: Address; customData: Address; createBlock: bigint }[] {
+    const rows = this.db
+      .prepare("SELECT address, custom_data, create_block FROM indexed_tokens ORDER BY create_block DESC")
+      .all() as { address: string; custom_data: string; create_block: number }[];
+    return rows.map((r) => ({
+      address: getAddress(r.address as Address),
+      customData: getAddress(r.custom_data as Address),
+      createBlock: BigInt(r.create_block),
+    }));
+  }
+
   private async fetchMetadata(uri: string): Promise<TokenMetadataPayload | null> {
     if (!uri) return null;
     // Fast-path: read same-origin hosted metadata directly from local MediaStore (zero network / zero SSRF)

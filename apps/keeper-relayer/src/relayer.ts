@@ -49,8 +49,9 @@ export interface RelayerChainAdapter {
 }
 
 export type RelayHttpResult =
-  | { status: 200; body: { txHash: Hash; state: string } }
-  | { status: 400 | 409 | 429 | 503; retryAfterSeconds?: number; body: { error: string; switchRelay?: boolean } };
+  | { status: 200; body: { jobId?: string; txHash: Hash; state: string } }
+  | { status: 202; body: { jobId: string; state: string } }
+  | { status: 400 | 404 | 409 | 429 | 503; retryAfterSeconds?: number; body: { error: string; switchRelay?: boolean } };
 
 export class RelayerService {
   private readonly chainId: number;
@@ -123,7 +124,10 @@ export class RelayerService {
         return { status: 409, body: { error: "nullifier_recipient_conflict" } };
       }
       if (existing.txHash) {
-        return { status: 200, body: { txHash: existing.txHash, state: existing.state } };
+        return { status: 200, body: { jobId: existing.publicJobId, txHash: existing.txHash, state: existing.state } };
+      }
+      if (existing.state === "queued" || existing.state === "reserved" || existing.state === "retryable") {
+        return { status: 202, body: { jobId: existing.publicJobId, state: existing.state } };
       }
     }
 
@@ -154,6 +158,7 @@ export class RelayerService {
       idempotencyKey,
       sender: this.chain.senderAddress,
       recipientDigest,
+      allowRetryFailed: true,
       payload: {
         to: this.pool,
         calldata,
@@ -178,7 +183,7 @@ export class RelayerService {
       return { status: 409, body: { error: "nullifier_recipient_conflict" } };
     }
     if (enq.status === "duplicate" && enq.job.txHash) {
-      return { status: 200, body: { txHash: enq.job.txHash, state: enq.job.state } };
+      return { status: 200, body: { jobId: enq.job.publicJobId, txHash: enq.job.txHash, state: enq.job.state } };
     }
 
     // Trigger immediate worker drain for low latency
@@ -186,14 +191,39 @@ export class RelayerService {
 
     const updated = this.store.getByIdempotencyKey(idempotencyKey);
     if (updated?.txHash) {
-      return { status: 200, body: { txHash: updated.txHash, state: updated.state } };
+      return { status: 200, body: { jobId: updated.publicJobId, txHash: updated.txHash, state: updated.state } };
     }
-    // Queued cleanly under in-flight cap (<= 4 in-flight)
+    // Queued cleanly under in-flight cap (<= 4 in-flight): return 202 + jobId (NEVER a fake zero hash!)
+    return {
+      status: 202,
+      body: {
+        jobId: updated?.publicJobId ?? enq.job.publicJobId,
+        state: updated?.state ?? "queued",
+      },
+    };
+  }
+
+  /**
+   * Public status lookup by opaque random jobId (zero IP / witness / depositor data).
+   */
+  getJobStatus(jobId: string):
+    | { status: 200; body: { jobId: string; state: string; txHash?: Hash; error?: string } }
+    | { status: 404; body: { error: "job_not_found" } } {
+    const job = this.store.getByPublicJobId(jobId);
+    if (!job || job.queue !== "relayer") {
+      return { status: 404, body: { error: "job_not_found" } };
+    }
+    const safeError =
+      job.state === "failed" && job.lastError
+        ? job.lastError.replace(/https?:\/\/[^\s"'`]+/gi, "[redacted-url]").slice(0, 120)
+        : undefined;
     return {
       status: 200,
       body: {
-        txHash: ("0x" + "00".repeat(32)) as Hash,
-        state: updated?.state ?? "queued",
+        jobId: job.publicJobId,
+        state: job.state,
+        ...(job.txHash ? { txHash: job.txHash } : {}),
+        ...(safeError ? { error: safeError } : {}),
       },
     };
   }

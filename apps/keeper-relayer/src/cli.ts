@@ -18,6 +18,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { bscTestnet } from "viem/chains";
 import {
   CORE_ABI,
+  CUSTOM_DATA_ABI,
   POOL_ABI,
   REGISTRY_ABI,
   TOOLS_ABI,
@@ -27,7 +28,7 @@ import { deriveAesKey } from "./crypto.js";
 import { SlidingWindowLimiter } from "./rate-limit.js";
 import { DurableJobStore } from "./store.js";
 import { RelayerService } from "./relayer.js";
-import { KeeperService } from "./keeper.js";
+import { KeeperScanner, KeeperService } from "./keeper.js";
 import { CreationSignerService } from "./issuer.js";
 import { MediaStore } from "./media.js";
 import { MarketIndexer } from "./indexer.js";
@@ -182,6 +183,8 @@ async function main() {
     transport: http(rpcUrl),
   });
 
+  let getTokenStartBlock: (token: Address) => bigint = () => deployBlock;
+
   const relayer = new RelayerService({
     chainId,
     pool,
@@ -235,19 +238,42 @@ async function main() {
       },
       findClaimedByNullifier: async (token, nullifier) => {
         try {
-          const logs = await publicClient.getLogs({
-            address: pool,
-            event: POOL_ABI.find((i) => i.type === "event" && i.name === "Claimed") as never,
-            args: { token, nullifier } as never,
-            fromBlock: deployBlock,
-            toBlock: "latest",
-          });
-          const first = logs[0] as unknown as {
-            transactionHash?: Hash;
-            args?: { recipient?: Address };
-          } | undefined;
-          if (first?.transactionHash && first.args?.recipient) {
-            return { txHash: first.transactionHash, recipient: first.args.recipient };
+          const claimedEvent = POOL_ABI.find((i) => i.type === "event" && i.name === "Claimed");
+          const start = getTokenStartBlock(token);
+          const latest = await publicClient.getBlockNumber();
+          const primary = latest - start > 30_000n && archiveClient ? archiveClient : publicClient;
+          const fallback = primary === archiveClient ? publicClient : archiveClient;
+          let cursor = start;
+          while (cursor <= latest) {
+            const end = cursor + 999n < latest ? cursor + 999n : latest;
+            let logs: unknown[] = [];
+            try {
+              logs = await primary.getLogs({
+                address: pool,
+                event: claimedEvent as never,
+                args: { token, nullifier } as never,
+                fromBlock: cursor,
+                toBlock: end,
+              });
+            } catch {
+              if (fallback) {
+                logs = await fallback.getLogs({
+                  address: pool,
+                  event: claimedEvent as never,
+                  args: { token, nullifier } as never,
+                  fromBlock: cursor,
+                  toBlock: end,
+                });
+              }
+            }
+            const first = logs[0] as unknown as {
+              transactionHash?: Hash;
+              args?: { recipient?: Address };
+            } | undefined;
+            if (first?.transactionHash && first.args?.recipient) {
+              return { txHash: first.transactionHash, recipient: first.args.recipient };
+            }
+            cursor = end + 1n;
           }
           return null;
         } catch {
@@ -339,6 +365,107 @@ async function main() {
     media,
   });
 
+  getTokenStartBlock = (token: Address) => {
+    const meta = indexer.listIndexedTokenAddresses().find((t) => t.address.toLowerCase() === token.toLowerCase());
+    return meta?.createBlock ?? deployBlock;
+  };
+
+  const keeperScanner = new KeeperScanner({
+    keeper,
+    adapter: {
+      listTokens: async () => indexer.listIndexedTokenAddresses().map((t) => t.address),
+      nowSec: async () => {
+        try {
+          const b = await publicClient.getBlock({ blockTag: "latest" });
+          return Number(b.timestamp);
+        } catch {
+          return Math.floor(Date.now() / 1000);
+        }
+      },
+      getLaunchState: async (token) => {
+        const raw = (await publicClient.readContract({
+          address: pool,
+          abi: POOL_ABI,
+          functionName: "getLaunch",
+          args: [token],
+        })) as Record<string, unknown>;
+        const status = Number(raw.status ?? 0);
+        if (status === 0) {
+          const meta = indexer.listIndexedTokenAddresses().find((t) => t.address.toLowerCase() === token.toLowerCase());
+          if (!meta) return null;
+          const [et, dl] = await Promise.all([
+            publicClient.readContract({ address: meta.customData, abi: CUSTOM_DATA_ABI, functionName: "endTime" }) as Promise<bigint>,
+            publicClient.readContract({ address: meta.customData, abi: CUSTOM_DATA_ABI, functionName: "deadline" }) as Promise<bigint>,
+          ]);
+          return {
+            status: 0,
+            participantCount: 0,
+            endTime: Number(et),
+            deadline: Number(dl),
+            dueRefunds: 0n,
+          };
+        }
+        return {
+          status,
+          participantCount: Number(raw.participantCount ?? 0),
+          endTime: Number(raw.endTime ?? 0),
+          deadline: Number(raw.deadline ?? 0),
+          dueRefunds: BigInt((raw.dueRefunds as bigint) ?? 0n),
+        };
+      },
+      getJoinedParticipants: async (token) => {
+        const meta = indexer.listIndexedTokenAddresses().find((t) => t.address.toLowerCase() === token.toLowerCase());
+        const start = meta?.createBlock ?? deployBlock;
+        const latest = await publicClient.getBlockNumber();
+        const joinedEvent = POOL_ABI.find((i) => i.type === "event" && i.name === "Joined");
+        const participants: Address[] = [];
+        let cursor = start;
+        const primary = latest - start > 30_000n && archiveClient ? archiveClient : publicClient;
+        const fallback = primary === archiveClient ? publicClient : archiveClient;
+        while (cursor <= latest) {
+          const end = cursor + 999n < latest ? cursor + 999n : latest;
+          try {
+            const logs = await primary.getLogs({
+              address: pool,
+              event: joinedEvent as never,
+              args: { token } as never,
+              fromBlock: cursor,
+              toBlock: end,
+            });
+            for (const l of logs) {
+              const p = (l as unknown as { args?: { participant?: Address } }).args?.participant;
+              if (p) participants.push(getAddress(p));
+            }
+          } catch (err) {
+            if (!fallback) throw err;
+            const logs = await fallback.getLogs({
+              address: pool,
+              event: joinedEvent as never,
+              args: { token } as never,
+              fromBlock: cursor,
+              toBlock: end,
+            });
+            for (const l of logs) {
+              const p = (l as unknown as { args?: { participant?: Address } }).args?.participant;
+              if (p) participants.push(getAddress(p));
+            }
+          }
+          cursor = end + 1n;
+        }
+        return participants;
+      },
+      hasRefunded: async (token, participant) =>
+        Boolean(
+          await publicClient.readContract({
+            address: pool,
+            abi: POOL_ABI,
+            functionName: "hasRefunded",
+            args: [token, participant],
+          })
+        ),
+    },
+  });
+
   // Startup crash reconciliation
   await relayer.reconcileInFlight();
   await keeper.reconcileInFlight();
@@ -383,12 +510,28 @@ async function main() {
     }
     const res = await indexer.syncOnce();
     console.log(`[0xFour indexer] synced to block ${res.indexedBlock}/${res.headBlock} (${res.tokenCount} tokens)`);
+    await relayer.processNextBatch();
+    await keeperScanner.scanAndProcess();
   })().catch((err) => {
     console.warn("[0xFour indexer] initial sync warning:", sanitizeLogMessage(err));
   });
 
+  let workerTickBusy = false;
   setInterval(() => {
     void indexer.syncOnce().catch(() => {});
+    if (workerTickBusy) return;
+    workerTickBusy = true;
+    void (async () => {
+      try {
+        await relayer.reconcileInFlight();
+        await relayer.processNextBatch();
+        await keeperScanner.scanAndProcess();
+      } catch (err) {
+        console.warn("[0xFour worker] tick warning:", sanitizeLogMessage(err));
+      } finally {
+        workerTickBusy = false;
+      }
+    })();
   }, 6000);
 }
 

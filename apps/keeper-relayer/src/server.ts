@@ -194,6 +194,17 @@ export function createServiceHttpServer(deps: {
       return;
     }
 
+    if (req.method === "GET" && url.startsWith("/api/relay/")) {
+      const jobId = url.slice("/api/relay/".length);
+      if (!/^[0-9a-f]{32}$/.test(jobId)) {
+        sendJson(res, 400, { error: "invalid_job_id" }, { "Cache-Control": "no-store" });
+        return;
+      }
+      const statusRes = deps.relayer.getJobStatus(jobId);
+      sendJson(res, statusRes.status, statusRes.body, { "Cache-Control": "no-store" });
+      return;
+    }
+
     if (req.method === "POST" && url === "/api/relay") {
       try {
         const raw = (await readRequestBuffer(req, MAX_JSON_BODY_BYTES)).toString("utf8");

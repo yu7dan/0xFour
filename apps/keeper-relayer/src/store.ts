@@ -4,6 +4,7 @@
  * - Stores signed tx & public summary encrypted with AES-256-GCM; NEVER stores IPs, cookies, or private witness.
  */
 import { DatabaseSync } from "node:sqlite";
+import { randomBytes } from "node:crypto";
 import type { Address, Hash, Hex } from "viem";
 import { decryptJson, encryptJson } from "./crypto.js";
 
@@ -27,6 +28,7 @@ export interface StoredJobPayload {
 
 export interface JobRecord {
   id: number;
+  publicJobId: string;
   queue: QueueName;
   idempotencyKey: string;
   sender: Address;
@@ -71,6 +73,7 @@ export class DurableJobStore {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS jobs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        public_job_id TEXT NOT NULL UNIQUE,
         queue TEXT NOT NULL,
         idempotency_key TEXT NOT NULL UNIQUE,
         sender TEXT NOT NULL,
@@ -95,6 +98,18 @@ export class DurableJobStore {
         updated_at_ms INTEGER NOT NULL
       );
     `);
+
+    // Backward-compatible migration for SQLite DBs created before public_job_id existed
+    const cols = this.db.prepare("PRAGMA table_info(jobs)").all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "public_job_id")) {
+      this.db.exec("ALTER TABLE jobs ADD COLUMN public_job_id TEXT;");
+      const rows = this.db.prepare("SELECT id FROM jobs WHERE public_job_id IS NULL").all() as Array<{ id: number }>;
+      const upd = this.db.prepare("UPDATE jobs SET public_job_id = ? WHERE id = ?");
+      for (const r of rows) {
+        upd.run(randomBytes(16).toString("hex"), r.id);
+      }
+    }
+    this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_public_id ON jobs(public_job_id);");
   }
 
   close(): void {
@@ -120,6 +135,7 @@ export class DurableJobStore {
   private hydrate(row: Record<string, unknown>): JobRecord {
     return {
       id: Number(row.id),
+      publicJobId: String(row.public_job_id),
       queue: row.queue as QueueName,
       idempotencyKey: String(row.idempotency_key),
       sender: String(row.sender) as Address,
@@ -146,6 +162,7 @@ export class DurableJobStore {
     sender: Address;
     recipientDigest: string;
     payload: StoredJobPayload;
+    allowRetryFailed?: boolean;
   }):
     | { status: "enqueued"; job: JobRecord }
     | { status: "duplicate"; job: JobRecord }
@@ -161,6 +178,36 @@ export class DurableJobStore {
         if (job.recipientDigest !== input.recipientDigest) {
           return { status: "conflict", job };
         }
+        if (input.allowRetryFailed && job.state === "failed") {
+          const queuedRow = this.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM jobs WHERE queue = ? AND state IN ('queued','retryable')"
+            )
+            .get(input.queue) as { cnt: number };
+          if (Number(queuedRow.cnt) >= this.maxQueued) {
+            return { status: "queue_full" };
+          }
+          const now = this.nowMs();
+          const encrypted = encryptJson(this.encKey, input.payload);
+          this.db
+            .prepare(
+              `UPDATE jobs
+               SET state = 'queued',
+                   nonce = NULL,
+                   tx_hash = NULL,
+                   encrypted_payload = ?,
+                   lease_owner = NULL,
+                   lease_until_ms = NULL,
+                   last_error = NULL,
+                   updated_at_ms = ?
+               WHERE id = ?`
+            )
+            .run(encrypted, now, job.id);
+          const refreshed = this.db
+            .prepare("SELECT * FROM jobs WHERE id = ?")
+            .get(job.id) as Record<string, unknown>;
+          return { status: "enqueued", job: this.hydrate(refreshed) };
+        }
         return { status: "duplicate", job };
       }
 
@@ -175,16 +222,18 @@ export class DurableJobStore {
       }
 
       const now = this.nowMs();
+      const publicJobId = randomBytes(16).toString("hex");
       const encrypted = encryptJson(this.encKey, input.payload);
       const info = this.db
         .prepare(
           `INSERT INTO jobs (
-            queue, idempotency_key, sender, state, recipient_digest,
+            public_job_id, queue, idempotency_key, sender, state, recipient_digest,
             nonce, tx_hash, encrypted_payload, lease_owner, lease_until_ms,
             attempts, last_error, created_at_ms, updated_at_ms
-          ) VALUES (?, ?, ?, 'queued', ?, NULL, NULL, ?, NULL, NULL, 0, NULL, ?, ?)`
+          ) VALUES (?, ?, ?, ?, 'queued', ?, NULL, NULL, ?, NULL, NULL, 0, NULL, ?, ?)`
         )
         .run(
+          publicJobId,
           input.queue,
           input.idempotencyKey,
           input.sender.toLowerCase(),
@@ -347,6 +396,14 @@ export class DurableJobStore {
     const row = this.db
       .prepare("SELECT * FROM jobs WHERE idempotency_key = ?")
       .get(key) as Record<string, unknown> | undefined;
+    return row ? this.hydrate(row) : null;
+  }
+
+  getByPublicJobId(publicJobId: string): JobRecord | null {
+    if (!/^[a-f0-9]{32}$/.test(publicJobId)) return null;
+    const row = this.db
+      .prepare("SELECT * FROM jobs WHERE public_job_id = ?")
+      .get(publicJobId) as Record<string, unknown> | undefined;
     return row ? this.hydrate(row) : null;
   }
 

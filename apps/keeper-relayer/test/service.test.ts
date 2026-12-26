@@ -254,10 +254,14 @@ describe("RES-06 & RES-07: Durable Keeper/Relayer Concurrency, Nonce Reconciliat
       instanceId: "cap-test",
     });
 
-    // 4 go in-flight + 256 go queued = 260 accepted
+    // 4 go in-flight (200 + txHash) + 256 go queued (202 + jobId, NEVER a fake zero hash) = 260 accepted
     for (let i = 1; i <= 260; i++) {
       const res = await svc.handleSubmission(makeValidPayload(BigInt(1000 + i), i), `10.1.${i >> 8}.${i & 255}`);
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(i <= 4 ? 200 : 202);
+      if (res.status === 202) {
+        expect(res.body.jobId.length).toBeGreaterThanOrEqual(16);
+        expect(res.body.state).toBe("queued");
+      }
     }
 
     // 261st (257th queued) MUST be rejected with 503 + switchRelay

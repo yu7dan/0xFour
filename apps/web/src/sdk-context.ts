@@ -80,19 +80,42 @@ export function buildWebSdk(cfg: WebRuntimeConfig, wallet?: WalletClient): SDK {
       }
       return res.json();
     },
-    relays: cfg.relayUrls.map((url) => async (req) => {
+    relays: cfg.relayUrls.map((url) => async (req, op) => {
+      const ZERO_HASH = "0x" + "00".repeat(32);
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: op?.signal,
         body: JSON.stringify({
           ...req,
           signals: req.signals.map((s) => s.toString()),
         }),
       });
       if (res.status === 429) throw new Error("429 rate limit");
-      if (!res.ok) throw new Error(`Relay error ${res.status}`);
-      const data = (await res.json()) as { txHash: `0x${string}` };
-      return data.txHash;
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: `Relay error ${res.status}` }));
+        throw new Error((err as { error?: string }).error || `Relay error ${res.status}`);
+      }
+      const data = (await res.json()) as { jobId?: string; txHash?: `0x${string}`; state?: string };
+      if (data.txHash && data.txHash !== ZERO_HASH) {
+        return data.txHash;
+      }
+      if (res.status === 202 && data.jobId) {
+        op?.onProgress?.("queued");
+        const statusBase = url.replace(/\/+$/, "");
+        const deadline = Date.now() + 90_000;
+        while (Date.now() < deadline) {
+          if (op?.signal?.aborted) throw new Error("relay_aborted");
+          await new Promise((r) => setTimeout(r, 1500));
+          const poll = await fetch(`${statusBase}/${data.jobId}`, { signal: op?.signal });
+          if (!poll.ok) throw new Error(`Relay poll error ${poll.status}`);
+          const st = (await poll.json()) as { state: string; txHash?: `0x${string}`; error?: string };
+          if (st.txHash && st.txHash !== ZERO_HASH) return st.txHash;
+          if (st.state === "failed") throw new Error(st.error || "relay_failed");
+        }
+        throw new Error("relay_poll_timeout");
+      }
+      throw new Error("relay_missing_tx_hash");
     }),
   });
 }

@@ -19,9 +19,10 @@ import {
 import { Market } from "./components/Market.js";
 import { LaunchStudio } from "./components/LaunchStudio.js";
 import { TokenRoom } from "./components/TokenRoom.js";
+import { PortfolioView } from "./components/PortfolioView.js";
 import { Change, Icon } from "./components/UI.js";
 
-type RouteView = "markets" | "launch" | "token";
+type RouteView = "markets" | "launch" | "portfolio" | "token";
 
 export function App() {
   const [zh, setZh] = useState(true);
@@ -164,6 +165,10 @@ export function App() {
         setView("launch");
         return;
       }
+      if (h === "#/portfolio" || h === "#/claim") {
+        setView("portfolio");
+        return;
+      }
       setView("markets");
     };
     applyHash();
@@ -177,9 +182,9 @@ export function App() {
     window.location.hash = `#/token/${addr}`;
   }
 
-  function openView(next: "markets" | "launch") {
+  function openView(next: "markets" | "launch" | "portfolio") {
     setView(next);
-    window.location.hash = next === "launch" ? "#/launch" : "#/";
+    window.location.hash = next === "launch" ? "#/launch" : next === "portfolio" ? "#/portfolio" : "#/";
   }
 
   async function handleConnect() {
@@ -253,6 +258,14 @@ export function App() {
           >
             <Icon name="rocket" size={15} />
             {l("Create Token", "发币工作室")}
+          </button>
+          <button
+            type="button"
+            className={view === "portfolio" ? "selected" : ""}
+            onClick={() => openView("portfolio")}
+          >
+            <Icon name="shield-check" size={15} />
+            {l("My Claims", "我的认购")}
           </button>
 
           <button type="button" className="ico" onClick={() => setZh((v) => !v)} title="Language">
@@ -345,10 +358,29 @@ export function App() {
           />
         )}
 
+        {view === "portfolio" && (
+          <PortfolioView
+            sdk={sdk}
+            tokens={tokens}
+            walletAddr={walletAddr}
+            chainId={cfg.chainId}
+            onConnect={() => void handleConnect()}
+            onOpenToken={openToken}
+            onRefresh={() => void loadMarkets()}
+            notify={notify}
+            zh={zh}
+          />
+        )}
+
         {view === "token" && (
           <TokenRoom
             detail={detail}
             loading={detailLoading}
+            sdk={sdk}
+            walletAddr={walletAddr}
+            walletChainId={walletChainId}
+            onConnect={() => void handleConnect()}
+            notify={notify}
             zh={zh}
             theme={theme}
             ts={ts}

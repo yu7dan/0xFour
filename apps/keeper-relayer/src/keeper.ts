@@ -82,6 +82,7 @@ export class KeeperService {
       idempotencyKey: key,
       sender: this.chain.senderAddress,
       recipientDigest: sha256HexString(key),
+      allowRetryFailed: true,
       payload: {
         to: this.pool,
         calldata,
@@ -161,6 +162,108 @@ export class KeeperService {
       if (!job.txHash || opts?.replaceStuckWithGasBump) {
         await this.executeJob(job, job.txHash ? 1 : 0);
       }
+    }
+  }
+}
+
+export interface KeeperScanLaunchState {
+  status: number; // 0 Unbound, 1 Active, 2 Settled, 3 Cancelled
+  participantCount: number;
+  endTime: number;
+  deadline: number;
+  dueRefunds: bigint;
+}
+
+export interface KeeperScannerAdapter {
+  listTokens(): Promise<readonly Address[]>;
+  nowSec(): Promise<number>;
+  getLaunchState(token: Address): Promise<KeeperScanLaunchState | null>;
+  getJoinedParticipants(token: Address): Promise<readonly Address[]>;
+  hasRefunded(token: Address, participant: Address): Promise<boolean>;
+}
+
+/**
+ * Autonomous production Keeper scanner:
+ * Discovers all launches (including 0-ticket launches), enqueues `finalize` / `cancelExpired`
+ * on window close or expiry, and computes per-address `Joined \ Refunded` diffs for `refundFor`.
+ */
+export class KeeperScanner {
+  private readonly keeper: KeeperService;
+  private readonly adapter: KeeperScannerAdapter;
+  private running = false;
+
+  constructor(opts: { keeper: KeeperService; adapter: KeeperScannerAdapter }) {
+    this.keeper = opts.keeper;
+    this.adapter = opts.adapter;
+  }
+
+  async scanAndProcess(): Promise<{
+    scanned: number;
+    enqueued: number;
+    processed: number;
+  }> {
+    if (this.running) return { scanned: 0, enqueued: 0, processed: 0 };
+    this.running = true;
+    try {
+      await this.keeper.reconcileInFlight();
+      const [tokens, nowSec] = await Promise.all([
+        this.adapter.listTokens(),
+        this.adapter.nowSec(),
+      ]);
+
+      let enqueued = 0;
+      for (const token of tokens) {
+        let st: KeeperScanLaunchState | null = null;
+        try {
+          st = await this.adapter.getLaunchState(token);
+        } catch {
+          continue;
+        }
+        if (!st) continue;
+
+        // Unbound (0 tickets) or Active launch past endTime
+        if ((st.status === 0 || st.status === 1) && st.endTime > 0 && nowSec >= st.endTime) {
+          if (st.participantCount >= 3 && nowSec <= st.deadline) {
+            const res = this.keeper.enqueueAction({ kind: "finalize", token });
+            if (res === "enqueued") enqueued++;
+          } else if (st.participantCount < 3 || nowSec > st.deadline) {
+            const res = this.keeper.enqueueAction({ kind: "cancelExpired", token });
+            if (res === "enqueued") enqueued++;
+          }
+          continue;
+        }
+
+        // Settled or Cancelled launch with remaining unpaid refunds -> per-address refundFor
+        if ((st.status === 2 || st.status === 3) && st.dueRefunds > 0n) {
+          let participants: readonly Address[] = [];
+          try {
+            participants = await this.adapter.getJoinedParticipants(token);
+          } catch {
+            continue;
+          }
+          const seen = new Set<string>();
+          for (const rawP of participants) {
+            const p = getAddress(rawP);
+            const key = p.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            try {
+              const already = await this.adapter.hasRefunded(token, p);
+              if (!already) {
+                const res = this.keeper.enqueueAction({ kind: "refundFor", token, participant: p });
+                if (res === "enqueued") enqueued++;
+              }
+            } catch {
+              // skip on transient RPC error; next scan tick will retry
+            }
+          }
+        }
+      }
+
+      const processed = await this.keeper.processNextBatch();
+      return { scanned: tokens.length, enqueued, processed };
+    } finally {
+      this.running = false;
     }
   }
 }
