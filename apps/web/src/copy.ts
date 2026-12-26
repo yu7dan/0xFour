@@ -136,7 +136,7 @@ export const VERIFY_COPY = {
     groth16Title: "Groth16 证明与公开信号完整性说明",
     groth16Body:
       "每笔领币均在本地 Web Worker 中校验 WASM / zkey / Verification Key 的 SHA-256，并对 7 项有序公开信号 [finalRoot, D_L, nullifier, tier, recipient, relayerPacked, bind] 生成零知识证明；篡改任一信号均会被链上 ClaimVerifier 拒绝。",
-    noPairingNotice: "隐私保护约束：本验证台仅输出聚合统计、独立集合与守恒方程，禁止生成 A ↔ B 配对表。",
+    noPairingNotice: "隐私保护约束：本验证台仅输出聚合统计、独立集合与守恒方程，禁止生成充值地址与领取地址的配对表。",
     failedLoad: "暂无法读取该代币的链上验证数据（请确认代币地址及当前测试网配置）。",
   },
   en: {
@@ -154,7 +154,7 @@ export const VERIFY_COPY = {
     groth16Body:
       "Each claim verifies SHA-256 of WASM, zkey, and Verification Key locally inside a Web Worker and proves 7 ordered public signals [finalRoot, D_L, nullifier, tier, recipient, relayerPacked, bind]; mutating any single signal is rejected by ClaimVerifier.",
     noPairingNotice:
-      "Privacy invariant: this verifier only reports aggregate invariants and independent checks — never an A ↔ B pairing table.",
+      "Privacy invariant: this verifier only reports aggregate invariants and independent checks — never a depositor-to-recipient pairing table.",
     failedLoad: "Unable to load on-chain audit data for this token on the active testnet deployment.",
   },
 } as const;

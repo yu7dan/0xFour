@@ -54,7 +54,7 @@ describe("RES-09 Hygiene Engine (Red > Amber > Green)", () => {
       ["original depositor A1", { recipientRaw: A1 }, "recipient_is_depositor"],
       ["other depositor A2", { recipientRaw: A2 }, "recipient_is_depositor"],
       ["already used B", { recipientRaw: USED_B }, "recipient_already_used_in_launch"],
-      ["direct funding edge A <-> B", { directEdgeObserved: true }, "direct_funding_edge_with_depositor"],
+      ["direct funding edge between depositor and recipient", { directEdgeObserved: true }, "direct_funding_edge_with_depositor"],
     ];
 
     for (const [label, override, expectedReason] of redCases) {
