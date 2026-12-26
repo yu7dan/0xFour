@@ -99,6 +99,16 @@ async function main() {
   const keeperAccount = privateKeyToAccount(keeperKey);
   const issuerAccount = privateKeyToAccount(issuerKey);
 
+  // Enforce strict role separation: all 3 operational addresses MUST be pairwise distinct
+  const uniqueAddrs = new Set([
+    relayerAccount.address.toLowerCase(),
+    keeperAccount.address.toLowerCase(),
+    issuerAccount.address.toLowerCase(),
+  ]);
+  if (uniqueAddrs.size !== 3) {
+    throw new Error("Role isolation violation: RELAYER_PRIVATE_KEY, KEEPER_PRIVATE_KEY, and ISSUER_PRIVATE_KEY must derive 3 distinct addresses");
+  }
+
   const dbPath = resolve(dataDir, "jobs.sqlite");
   const marketDbPath = resolve(dataDir, "market.sqlite");
   const encKey = deriveAesKey(loadOrCreatePersistentStoreSecret(dataDir));
@@ -136,23 +146,23 @@ async function main() {
     throw new Error(`RPC chainId mismatch: expected ${chainId}, got ${actualChainId}`);
   }
 
-  let onChainSigner: Address | undefined;
+  let issuerVerified = false;
+  let issuerDisableReason = "";
   try {
-    onChainSigner = getAddress(
+    const onChainSigner = getAddress(
       (await publicClient.readContract({
         address: getAddress(coreAddr),
         abi: CORE_ABI,
         functionName: "signer",
       })) as Address
     );
-  } catch {
-    // Some OpenFourCore builds don't expose public signer() getter; log warning only.
-  }
-
-  if (onChainSigner && onChainSigner.toLowerCase() !== issuerAccount.address.toLowerCase()) {
-    throw new Error(
-      `ISSUER_PRIVATE_KEY (${issuerAccount.address}) does not match OpenFourCore.signer() (${onChainSigner})`
-    );
+    if (onChainSigner.toLowerCase() === issuerAccount.address.toLowerCase()) {
+      issuerVerified = true;
+    } else {
+      issuerDisableReason = `ISSUER_PRIVATE_KEY (${issuerAccount.address}) != OpenFourCore.signer() (${onChainSigner})`;
+    }
+  } catch (err) {
+    issuerDisableReason = `Failed to verify OpenFourCore.signer(): ${err instanceof Error ? err.message : String(err)}`;
   }
 
   const relayerWallet = createWalletClient({
@@ -280,6 +290,7 @@ async function main() {
     presetId,
     wrappedNative,
     poolAddress: pool,
+    media,
     allowLocalUri: chainId === 97 || chainId === 31337,
     signer: {
       signCreateTokenPayload: async (p) => {
@@ -303,6 +314,11 @@ async function main() {
       },
     },
   });
+
+  if (!issuerVerified) {
+    issuer.setEnabled(false);
+    console.error(`[0xFour issuer] DISABLED (returning 503 while keeper/relayer stay active): ${issuerDisableReason}`);
+  }
 
   const indexer = new MarketIndexer({
     dbPath: marketDbPath,

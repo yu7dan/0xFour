@@ -172,14 +172,19 @@ export function LaunchStudio({
       };
       const pub = await apiPost<{ tokenUri: string; metadata: TokenMetadata }>("/api/metadata", metaReq);
 
-      // Read-back verification before requesting wallet signature
+      // Strict mandatory read-back verification before requesting wallet signature
       const marker = "/api/metadata/";
       const idx = pub.tokenUri.indexOf(marker);
-      if (idx >= 0) {
-        const verified = await apiGet<TokenMetadata>(pub.tokenUri.slice(idx));
-        if (verified.image !== logoUrl || verified.symbol !== cleanSymbol) {
-          throw new Error(l("Metadata verification mismatch.", "元数据回读核对不一致，已中止签名。"));
-        }
+      if (idx < 0 || !/^\/api\/metadata\/[a-f0-9]{24}\.json$/.test(pub.tokenUri.slice(idx))) {
+        throw new Error(l("Unexpected metadata URI returned by server.", "服务端返回的元数据 URI 格式无效，已中止签名。"));
+      }
+      const verified = await apiGet<TokenMetadata>(pub.tokenUri.slice(idx));
+      if (
+        verified.image !== logoUrl ||
+        verified.name !== cleanName ||
+        verified.symbol.toUpperCase() !== cleanSymbol
+      ) {
+        throw new Error(l("Metadata verification mismatch.", "元数据回读核对不一致，已中止签名。"));
       }
 
       setStageText(l("Requesting issuer signature & wallet confirmation...", "正在请求发行签名并唤起钱包确认..."));

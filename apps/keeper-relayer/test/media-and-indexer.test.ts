@@ -116,6 +116,33 @@ describe("PR #22: MediaStore (EXIF stripping), CreationSigner 6-slot verificatio
     expect(cleanJpg.width).toBe(128);
     expect(cleanJpg.bytes.toString("latin1")).not.toContain("GPS_SECRET_COORDS");
 
+    // Trailing data appended after JPEG EOI must be stripped; truncated JPEG without EOI must be rejected
+    const trailingJpg = Buffer.concat([makeTestJpeg(64, 64, false), Buffer.from("TRAILING_SECRET_PAYLOAD", "ascii")]);
+    const strippedTrailing = validateAndSanitizeImage(trailingJpg);
+    expect(strippedTrailing.bytes.toString("latin1")).not.toContain("TRAILING_SECRET_PAYLOAD");
+    const truncatedJpg = makeTestJpeg(64, 64, false).subarray(0, -2);
+    expect(() => validateAndSanitizeImage(truncatedJpg)).toThrow("truncated_jpeg_missing_eoi");
+
+    // Truncated WebP rejected; trailing bytes past RIFF stripped
+    const vp8Body = Buffer.alloc(14, 0);
+    vp8Body[3] = 0x9d;
+    vp8Body[4] = 0x01;
+    vp8Body[5] = 0x2a;
+    vp8Body.writeUInt16LE(64, 6);
+    vp8Body.writeUInt16LE(64, 8);
+    const vp8Chunk = Buffer.concat([Buffer.from("VP8 ", "ascii"), Buffer.from([14, 0, 0, 0]), vp8Body]);
+    const riffHeader = Buffer.alloc(12);
+    riffHeader.write("RIFF", 0, "ascii");
+    riffHeader.writeUInt32LE(4 + vp8Chunk.length, 4);
+    riffHeader.write("WEBP", 8, "ascii");
+    const cleanWebpInput = Buffer.concat([riffHeader, vp8Chunk, Buffer.from("TRAILING_WEBP_JUNK", "ascii")]);
+    const sanitizedWebp = validateAndSanitizeImage(cleanWebpInput);
+    expect(sanitizedWebp.ext).toBe(".webp");
+    expect(sanitizedWebp.bytes.toString("latin1")).not.toContain("TRAILING_WEBP_JUNK");
+    expect(() => validateAndSanitizeImage(Buffer.concat([riffHeader, vp8Chunk]).subarray(0, -2))).toThrow(
+      "truncated_webp_riff"
+    );
+
     expect(() => validateAndSanitizeImage(makeTestPng(8, 8))).toThrow("invalid_image_dimensions");
     expect(() => validateAndSanitizeImage(Buffer.from("not-an-image"))).toThrow("unsupported_image_format");
   });
@@ -179,6 +206,21 @@ describe("PR #22: MediaStore (EXIF stripping), CreationSigner 6-slot verificatio
   });
 
   it("enforces 6-slot initParams validation in CreationSignerService and supports testnet plans", async () => {
+    const dir = makeTmpDir();
+    const media = new MediaStore({
+      dataDir: dir,
+      publicBase: "https://preview.0xfour.test",
+      strictUploadOrigin: true,
+    });
+    const uploaded = media.saveImage(makeTestPng(64, 64));
+    const metaRes = media.saveMetadata({
+      name: "Grad Test",
+      symbol: "GRAD",
+      description: "Hosted metadata",
+      image: uploaded.url,
+    });
+    if (metaRes.status !== 200) throw new Error("meta save failed");
+
     const pool = "0xd20ae26A39193cCBD3dB18965Af596D1a72C66b1" as Address;
     const wbnb = "0xae13d989daC2f0dEbFf460aC112a837C89BAa7cd" as Address;
     const caller = "0x1111111111111111111111111111111111111111" as Address;
@@ -186,6 +228,7 @@ describe("PR #22: MediaStore (EXIF stripping), CreationSigner 6-slot verificatio
       presetId: 9004001n,
       wrappedNative: wbnb,
       poolAddress: pool,
+      media,
       signer: {
         signCreateTokenPayload: async () => ("0x" + "ab".repeat(65)) as Hex,
       },
@@ -204,13 +247,52 @@ describe("PR #22: MediaStore (EXIF stripping), CreationSigner 6-slot verificatio
       maxFeeBps: gradPlan.maxFeeBps,
     });
 
+    // Reject arbitrary external HTTPS metadata URI when MediaStore is bound
+    const extMeta = await issuer.issue({
+      caller,
+      request: {
+        name: "Grad Test",
+        symbol: "GRAD",
+        iconURI: "https://evil.example/meta.json",
+        planId: gradPlan.planId,
+        capWei: "30000000000000000",
+      },
+      initParams: ["0x", "0x", "0x", "0x", "0x", goodCustomData],
+    });
+    expect(extMeta.status).toBe(400);
+
+    // Reject non-zero startDelay in customDataParams
+    const delayedCustomData = encodeLaunchConfigParams({
+      pool,
+      denomination: gradPlan.d,
+      capWei: 30_000_000_000_000_000n,
+      maxParticipants: gradPlan.maxParticipants,
+      startDelay: 600n,
+      windowSeconds: gradPlan.windowSeconds,
+      graceSeconds: gradPlan.graceSeconds,
+      maxPriceWeiPerToken: gradPlan.maxPriceWeiPerToken,
+      maxFeeBps: gradPlan.maxFeeBps,
+    });
+    const badDelay = await issuer.issue({
+      caller,
+      request: {
+        name: "Grad Test",
+        symbol: "GRAD",
+        iconURI: metaRes.body.tokenUri,
+        planId: gradPlan.planId,
+        capWei: "30000000000000000",
+      },
+      initParams: ["0x", "0x", "0x", "0x", "0x", delayedCustomData],
+    });
+    expect(badDelay.status).toBe(400);
+
     // Reject non-empty tradeParams (slot 3)
     const badSlot = await issuer.issue({
       caller,
       request: {
         name: "Grad Test",
         symbol: "GRAD",
-        iconURI: "https://preview.0xfour.test/api/metadata/aaaaaaaaaaaaaaaaaaaaaaaa.json",
+        iconURI: metaRes.body.tokenUri,
         planId: gradPlan.planId,
         capWei: "30000000000000000",
       },
@@ -236,7 +318,7 @@ describe("PR #22: MediaStore (EXIF stripping), CreationSigner 6-slot verificatio
       request: {
         name: "Grad Test",
         symbol: "GRAD",
-        iconURI: "https://preview.0xfour.test/api/metadata/aaaaaaaaaaaaaaaaaaaaaaaa.json",
+        iconURI: metaRes.body.tokenUri,
         planId: gradPlan.planId,
         capWei: "30000000000000000",
       },
@@ -244,13 +326,13 @@ describe("PR #22: MediaStore (EXIF stripping), CreationSigner 6-slot verificatio
     });
     expect(badPlan.status).toBe(400);
 
-    // Valid request passes
+    // Valid hosted metadata + valid 6 slots passes
     const ok = await issuer.issue({
       caller,
       request: {
         name: "Grad Test",
         symbol: "GRAD",
-        iconURI: "https://preview.0xfour.test/api/metadata/aaaaaaaaaaaaaaaaaaaaaaaa.json",
+        iconURI: metaRes.body.tokenUri,
         planId: gradPlan.planId,
         capWei: "30000000000000000",
       },
@@ -425,6 +507,92 @@ describe("PR #22: MediaStore (EXIF stripping), CreationSigner 6-slot verificatio
       await new Promise<void>((r) => srv.close(() => r()));
       indexer.close();
       store.close();
+    }
+  });
+
+  it("does not skip failed block ranges during RPC outage, retries gaps cleanly, and blocks unconfirmed ensureTokenIndexed", async () => {
+    const dir = makeTmpDir();
+    const core = "0x08f22A54069e3ec7B5AC97490295c8CEf4BA2f31" as Address;
+    const pool = "0xd20ae26A39193cCBD3dB18965Af596D1a72C66b1" as Address;
+    const wbnb = "0xae13d989daC2f0dEbFf460aC112a837C89BAa7cd" as Address;
+    const token = "0x4a74a60d7A3aC5fA80646C704C89D0982B41FD50" as Address;
+    const vault = "0x2222222222222222222222222222222222222222" as Address;
+    const customData = "0x3333333333333333333333333333333333333333" as Address;
+    const creator = "0x4444444444444444444444444444444444444444" as Address;
+
+    let outage = true;
+    const mockClient = {
+      getBlockNumber: async () => 105n,
+      getBlock: async ({ blockNumber }: { blockNumber: bigint }) => ({
+        number: blockNumber,
+        timestamp: 1700000000n + blockNumber * 3n,
+      }),
+      getLogs: async ({ event }: { event: { name: string } }) => {
+        if (outage) throw new Error("rpc_transient_outage");
+        if (event.name === "TokenCreated") {
+          return [
+            {
+              blockNumber: 100n,
+              args: {
+                requestId: 7n,
+                presetId: 9004001n,
+                creator,
+                token,
+                name: "Recovered Token",
+                symbol: "RECOV",
+                maxSupply: 1_000_000_000n * 10n ** 18n,
+                saleAmount: 800_000_000n * 10n ** 18n,
+                raiseAmount: 50_000_000_000_000_000n,
+                initialPrice: 62_500_000n,
+                quoteAsset: wbnb,
+                vault,
+                customData,
+                tokenMetaUri: "https://preview.0xfour.test/api/metadata/cccccccccccccccccccccccc.json",
+              },
+            },
+          ];
+        }
+        return [];
+      },
+      readContract: async ({ functionName }: { functionName: string }) => {
+        if (functionName === "tokens") {
+          // createBlock = 104n > safeHead (102n) -> unconfirmed!
+          return [1, creator, 9004001n, token, "Unconfirmed", "UNCF", 0n, 0n, 0n, wbnb, vault, wbnb, wbnb, wbnb, wbnb, customData, 104n, true, false, false];
+        }
+        return 0n;
+      },
+    } as unknown as PublicClient;
+
+    const indexer = new MarketIndexer({
+      dbPath: resolve(dir, "gap.sqlite"),
+      client: mockClient,
+      core,
+      pool,
+      wbnb,
+      presetId: 9004001n,
+      deployBlock: 100n,
+      confirmations: 3n,
+    });
+
+    try {
+      // Unconfirmed token (< 3 confirmations) MUST NOT be persisted by ensureTokenIndexed
+      const unconf = await indexer.ensureTokenIndexed(token);
+      expect(unconf).toBe(false);
+      expect(indexer.countTokens()).toBe(0);
+
+      // Tick 1 under RPC outage: cursor MUST NOT advance past block 100!
+      const res1 = await indexer.syncOnce();
+      expect(res1.indexedBlock).toBe(99);
+      expect(indexer.getGaps().length).toBeGreaterThan(0);
+
+      // Tick 2 after RPC recovers: gap retried and cleared, block 100 recovered!
+      outage = false;
+      const res2 = await indexer.syncOnce();
+      expect(res2.tokenCount).toBe(1);
+      expect(res2.indexedBlock).toBe(102);
+      expect(indexer.getGaps().length).toBe(0);
+    } finally {
+      indexer.close();
     }
   });
 });

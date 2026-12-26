@@ -1048,13 +1048,20 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
         throw new SdkClientError("accountChanged", { retryable: false });
       }
 
-      const coreAddress = await getCoreAddress(op?.signal, snap.primaryClient);
+      const [coreAddress, quoteAsset] = await Promise.all([
+        getCoreAddress(op?.signal, snap.primaryClient),
+        getWrappedNative(op?.signal, snap.primaryClient),
+      ]);
       const createFee = verifyAndExtractCreateFee(issued.createArg, {
         presetId: config.presetId,
+        maxCreateFee: 0n,
         name,
         symbol,
         tokenUri: iconURI,
+        maxSupply: 1_000_000_000n * 10n ** 18n,
+        saleAmount: 800_000_000n * 10n ** 18n,
         raiseAmount: plan.raiseAmount,
+        quoteAsset,
         customDataParams: initParams[5]!,
       });
       op?.onProgress?.("signing");
@@ -2264,10 +2271,14 @@ function verifyAndExtractCreateFee(
   createArg: Hex,
   expected: {
     presetId: bigint;
+    maxCreateFee: bigint;
     name: string;
     symbol: string;
     tokenUri: string;
+    maxSupply: bigint;
+    saleAmount: bigint;
     raiseAmount: bigint;
+    quoteAsset: Address;
     customDataParams: Hex;
   }
 ): bigint {
@@ -2275,12 +2286,21 @@ function verifyAndExtractCreateFee(
     presetId: bigint;
     createFee: bigint;
     presaleQuote: bigint;
+    antiSniperEnabled: boolean;
+    partner: Address;
     initParams: {
       name: string;
       symbol: string;
       tokenUri: string;
+      maxSupply: bigint;
+      saleAmount: bigint;
       raiseAmount: bigint;
+      quoteAsset: Address;
+      tokenParams: Hex;
+      vaultParams: Hex;
+      curveParams: Hex;
       tradeParams: Hex;
+      migrateParams: Hex;
       customDataParams: Hex;
     };
   };
@@ -2327,19 +2347,31 @@ function verifyAndExtractCreateFee(
     throw new SdkClientError("invalidInput", { retryable: false });
   }
 
+  const isEmptySlot = (v: Hex) => !v || v === "0x";
+  const createFee = BigInt(decoded.createFee);
   if (
     BigInt(decoded.presetId) !== expected.presetId ||
+    createFee > expected.maxCreateFee ||
     BigInt(decoded.presaleQuote) !== 0n ||
+    Boolean(decoded.antiSniperEnabled) !== false ||
+    getAddress(decoded.partner).toLowerCase() !== zeroAddress ||
     decoded.initParams.name !== expected.name ||
     decoded.initParams.symbol !== expected.symbol ||
     decoded.initParams.tokenUri !== expected.tokenUri ||
+    BigInt(decoded.initParams.maxSupply) !== expected.maxSupply ||
+    BigInt(decoded.initParams.saleAmount) !== expected.saleAmount ||
     BigInt(decoded.initParams.raiseAmount) !== expected.raiseAmount ||
-    (decoded.initParams.tradeParams !== "0x" && decoded.initParams.tradeParams.length > 2) ||
+    getAddress(decoded.initParams.quoteAsset).toLowerCase() !== expected.quoteAsset.toLowerCase() ||
+    !isEmptySlot(decoded.initParams.tokenParams) ||
+    !isEmptySlot(decoded.initParams.vaultParams) ||
+    !isEmptySlot(decoded.initParams.curveParams) ||
+    !isEmptySlot(decoded.initParams.tradeParams) ||
+    !isEmptySlot(decoded.initParams.migrateParams) ||
     decoded.initParams.customDataParams.toLowerCase() !== expected.customDataParams.toLowerCase()
   ) {
     throw new SdkClientError("invalidInput", { retryable: false });
   }
-  return BigInt(decoded.createFee);
+  return createFee;
 }
 
 // --- Pure synchronous Base32 + SHA-256 helpers for synchronous `confirmBackup()` ---

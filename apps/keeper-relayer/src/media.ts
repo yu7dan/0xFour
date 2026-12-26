@@ -5,6 +5,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 
 export const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 export const MIN_IMAGE_DIM = 16;
@@ -60,6 +61,7 @@ function sanitizePng(buf: Buffer): SanitizedImage {
   }
   const keepTypes = new Set(["IHDR", "PLTE", "tRNS", "IDAT", "IEND"]);
   const chunks: Buffer[] = [sig];
+  const idatParts: Buffer[] = [];
   let offset = 8;
   let width = 0;
   let height = 0;
@@ -75,13 +77,19 @@ function sanitizePng(buf: Buffer): SanitizedImage {
       throw new Error("truncated_png_chunk");
     }
     if (type === "IHDR") {
-      if (len < 13) throw new Error("invalid_png_ihdr");
+      if (len !== 13) throw new Error("invalid_png_ihdr");
       width = buf.readUInt32BE(offset + 8);
       height = buf.readUInt32BE(offset + 12);
       sawIhdr = true;
     }
-    if (type === "IDAT") sawIdat = true;
-    if (type === "IEND") sawIend = true;
+    if (type === "IDAT") {
+      sawIdat = true;
+      idatParts.push(buf.subarray(offset + 8, offset + 8 + len));
+    }
+    if (type === "IEND") {
+      if (len !== 0) throw new Error("invalid_png_iend");
+      sawIend = true;
+    }
     if (keepTypes.has(type)) {
       chunks.push(buf.subarray(offset, offset + total));
     }
@@ -94,6 +102,12 @@ function sanitizePng(buf: Buffer): SanitizedImage {
   }
   if (width < MIN_IMAGE_DIM || height < MIN_IMAGE_DIM || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM) {
     throw new Error("invalid_image_dimensions");
+  }
+  // Bounded inflate validation of IDAT payload to reject truncated/corrupted pixel streams
+  try {
+    zlib.inflateSync(Buffer.concat(idatParts), { maxOutputLength: 64 * 1024 * 1024 });
+  } catch {
+    throw new Error("invalid_png_idat");
   }
   return {
     ext: ".png",
@@ -149,9 +163,43 @@ function sanitizeJpeg(buf: Buffer): SanitizedImage {
     }
 
     if (marker === 0xda) {
-      // Start of Scan: copy remaining compressed bitstream through EOI
+      // Start of Scan: verify scan header and locate real EOI (FF D9), rejecting truncated streams
+      // and stripping any trailing payload appended after EOI.
+      const scanDataStart = offset + segLen;
+      let p = scanDataStart;
+      let eoiPos = -1;
+      while (p + 1 < buf.length) {
+        if (buf[p] === 0xff) {
+          const next = buf[p + 1]!;
+          if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) {
+            p += 2;
+            continue;
+          }
+          if (next === 0xff) {
+            p += 1;
+            continue;
+          }
+          if (next === 0xd9) {
+            eoiPos = p + 2;
+            break;
+          }
+          // Another scan or marker inside progressive JPEG
+          if (p + 3 < buf.length) {
+            const innerLen = buf.readUInt16BE(p + 2);
+            if (innerLen >= 2 && p + 2 + innerLen <= buf.length) {
+              p += 2 + innerLen;
+              continue;
+            }
+          }
+          break;
+        }
+        p++;
+      }
+      if (eoiPos === -1) {
+        throw new Error("truncated_jpeg_missing_eoi");
+      }
       out.push(Buffer.from([0xff, 0xda]));
-      out.push(buf.subarray(offset));
+      out.push(buf.subarray(offset, eoiPos));
       sawSos = true;
       break;
     }
@@ -188,72 +236,78 @@ function sanitizeWebp(buf: Buffer): SanitizedImage {
   ) {
     throw new Error("invalid_webp_signature");
   }
+  const riffSize = buf.readUInt32LE(4);
+  if (riffSize < 12 || 8 + riffSize > buf.length) {
+    throw new Error("truncated_webp_riff");
+  }
+  const riffEnd = 8 + riffSize;
   const chunkFourCC = buf.subarray(12, 16).toString("ascii");
   let width = 0;
   let height = 0;
 
   if (chunkFourCC === "VP8 ") {
-    if (buf.length < 30 || buf[23] !== 0x9d || buf[24] !== 0x01 || buf[25] !== 0x2a) {
+    if (riffEnd < 30 || buf[23] !== 0x9d || buf[24] !== 0x01 || buf[25] !== 0x2a) {
       throw new Error("invalid_webp_vp8");
     }
     width = buf.readUInt16LE(26) & 0x3fff;
     height = buf.readUInt16LE(28) & 0x3fff;
-    if (width < MIN_IMAGE_DIM || height < MIN_IMAGE_DIM || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM) {
-      throw new Error("invalid_image_dimensions");
-    }
-    return { ext: ".webp", mime: "image/webp", width, height, bytes: buf };
-  }
-
-  if (chunkFourCC === "VP8L") {
-    if (buf.length < 25 || buf[20] !== 0x2f) throw new Error("invalid_webp_vp8l");
+  } else if (chunkFourCC === "VP8L") {
+    if (riffEnd < 25 || buf[20] !== 0x2f) throw new Error("invalid_webp_vp8l");
     const bits = buf.readUInt32LE(21);
     width = (bits & 0x3fff) + 1;
     height = ((bits >> 14) & 0x3fff) + 1;
-    if (width < MIN_IMAGE_DIM || height < MIN_IMAGE_DIM || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM) {
-      throw new Error("invalid_image_dimensions");
-    }
-    return { ext: ".webp", mime: "image/webp", width, height, bytes: buf };
-  }
-
-  if (chunkFourCC === "VP8X") {
-    if (buf.length < 30) throw new Error("invalid_webp_vp8x");
+  } else if (chunkFourCC === "VP8X") {
+    if (riffEnd < 30) throw new Error("invalid_webp_vp8x");
     width = 1 + (buf[24]! | (buf[25]! << 8) | (buf[26]! << 16));
     height = 1 + (buf[27]! | (buf[28]! << 8) | (buf[29]! << 16));
-    if (width < MIN_IMAGE_DIM || height < MIN_IMAGE_DIM || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM) {
-      throw new Error("invalid_image_dimensions");
-    }
-    // Strip EXIF and XMP chunks & clear their flags in VP8X header
-    const keptChunks: Buffer[] = [];
-    let offset = 12;
-    while (offset + 8 <= buf.length) {
-      const id = buf.subarray(offset, offset + 4).toString("ascii");
-      const size = buf.readUInt32LE(offset + 4);
-      const padded = size + (size % 2);
-      if (offset + 8 + padded > buf.length) break;
-      const chunk = Buffer.from(buf.subarray(offset, offset + 8 + padded));
-      if (id === "VP8X") {
-        // Clear EXIF (bit 3 = 0x08) and XMP (bit 2 = 0x04)
-        chunk[8] = chunk[8]! & ~0x0c;
-        keptChunks.push(chunk);
-      } else if (id !== "EXIF" && id !== "XMP ") {
-        keptChunks.push(chunk);
-      }
-      offset += 8 + padded;
-    }
-    const payload = Buffer.concat([Buffer.from("WEBP", "ascii"), ...keptChunks]);
-    const header = Buffer.alloc(8);
-    header.write("RIFF", 0, "ascii");
-    header.writeUInt32LE(payload.length, 4);
-    return {
-      ext: ".webp",
-      mime: "image/webp",
-      width,
-      height,
-      bytes: Buffer.concat([header, payload]),
-    };
+  } else {
+    throw new Error("unsupported_webp_chunk");
   }
 
-  throw new Error("unsupported_webp_chunk");
+  if (width < MIN_IMAGE_DIM || height < MIN_IMAGE_DIM || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM) {
+    throw new Error("invalid_image_dimensions");
+  }
+
+  // Strictly walk all RIFF chunks inside riffEnd, reject truncated chunks, strip EXIF/XMP/ICCP
+  // and any trailing bytes past RIFF, and re-emit a clean framed RIFF/WEBP container.
+  const allowedChunks = new Set(["VP8 ", "VP8L", "VP8X", "ALPH", "ANIM", "ANMF"]);
+  const keptChunks: Buffer[] = [];
+  let offset = 12;
+  let sawFrameChunk = false;
+  while (offset < riffEnd) {
+    if (offset + 8 > riffEnd) throw new Error("truncated_webp_chunk_header");
+    const id = buf.subarray(offset, offset + 4).toString("ascii");
+    const size = buf.readUInt32LE(offset + 4);
+    const padded = size + (size % 2);
+    if (offset + 8 + padded > riffEnd) throw new Error("truncated_webp_chunk_body");
+    if (allowedChunks.has(id)) {
+      const chunk = Buffer.from(buf.subarray(offset, offset + 8 + padded));
+      if (id === "VP8X") {
+        // Clear ICCP (0x20), EXIF (0x08), XMP (0x04) flags
+        chunk[8] = chunk[8]! & ~0x2c;
+      } else if (id === "VP8 " || id === "VP8L" || id === "ANMF") {
+        sawFrameChunk = true;
+      }
+      keptChunks.push(chunk);
+    }
+    offset += 8 + padded;
+  }
+
+  if (!sawFrameChunk) {
+    throw new Error("incomplete_webp");
+  }
+
+  const payload = Buffer.concat([Buffer.from("WEBP", "ascii"), ...keptChunks]);
+  const header = Buffer.alloc(8);
+  header.write("RIFF", 0, "ascii");
+  header.writeUInt32LE(payload.length, 4);
+  return {
+    ext: ".webp",
+    mime: "image/webp",
+    width,
+    height,
+    bytes: Buffer.concat([header, payload]),
+  };
 }
 
 export function validateAndSanitizeImage(raw: Buffer): SanitizedImage {

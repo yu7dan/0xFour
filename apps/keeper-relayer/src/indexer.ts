@@ -149,6 +149,7 @@ export class MarketIndexer {
   private readonly deployBlock: bigint;
   private readonly confirmations: bigint;
   private readonly media?: MediaStore;
+  private readonly allowedMetadataOrigins: readonly string[];
   private readonly metaCache = new Map<string, { ts: number; data: TokenMetadataPayload | null }>();
   private readonly blockTsCache = new Map<number, number>();
   private syncing = false;
@@ -167,6 +168,7 @@ export class MarketIndexer {
     deployBlock: bigint;
     confirmations?: bigint;
     media?: MediaStore;
+    allowedMetadataOrigins?: readonly string[];
   }) {
     this.db = new DatabaseSync(opts.dbPath);
     this.db.exec("PRAGMA journal_mode = WAL;");
@@ -184,6 +186,7 @@ export class MarketIndexer {
     this.deployBlock = opts.deployBlock;
     this.confirmations = opts.confirmations ?? 3n;
     this.media = opts.media;
+    this.allowedMetadataOrigins = (opts.allowedMetadataOrigins ?? []).map((o) => o.replace(/\/+$/, ""));
   }
 
   close(): void {
@@ -269,17 +272,22 @@ export class MarketIndexer {
     const n = Number(blockNum);
     const cached = this.blockTsCache.get(n);
     if (cached !== undefined) return cached;
-    try {
-      const b = await this.client.getBlock({ blockNumber: blockNum });
-      const ts = Number(b.timestamp);
-      if (this.blockTsCache.size > 4000) {
-        this.blockTsCache.delete(this.blockTsCache.keys().next().value!);
+    const clients = this.archiveClient ? [this.client, this.archiveClient] : [this.client];
+    for (const c of clients) {
+      try {
+        const b = await c.getBlock({ blockNumber: blockNum });
+        const ts = Number(b.timestamp);
+        if (!Number.isFinite(ts) || ts <= 0) continue;
+        if (this.blockTsCache.size > 4000) {
+          this.blockTsCache.delete(this.blockTsCache.keys().next().value!);
+        }
+        this.blockTsCache.set(n, ts);
+        return ts;
+      } catch {
+        // try next client
       }
-      this.blockTsCache.set(n, ts);
-      return ts;
-    } catch {
-      return Math.floor(Date.now() / 1000);
     }
+    throw new Error(`block_timestamp_unavailable:${n}`);
   }
 
   private async getLogsChunked(params: {
@@ -288,8 +296,9 @@ export class MarketIndexer {
     fromBlock: bigint;
     toBlock: bigint;
     preferArchive?: boolean;
-  }): Promise<unknown[]> {
-    const out: unknown[] = [];
+  }): Promise<{ logs: unknown[]; failedRanges: { from: bigint; to: bigint }[] }> {
+    const logs: unknown[] = [];
+    const failedRanges: { from: bigint; to: bigint }[] = [];
     let cursor = params.fromBlock;
     let step = 1000n;
     const primary = params.preferArchive && this.archiveClient ? this.archiveClient : this.client;
@@ -304,14 +313,14 @@ export class MarketIndexer {
         toBlock: end,
       };
       try {
-        const logs = await primary.getLogs(req);
-        out.push(...logs);
+        const chunk = await primary.getLogs(req);
+        logs.push(...chunk);
         cursor = end + 1n;
       } catch {
         if (secondary) {
           try {
-            const logs = await secondary.getLogs(req);
-            out.push(...logs);
+            const chunk = await secondary.getLogs(req);
+            logs.push(...chunk);
             cursor = end + 1n;
             continue;
           } catch {
@@ -321,6 +330,7 @@ export class MarketIndexer {
         if (step > 250n) {
           step = step / 2n;
         } else {
+          failedRanges.push({ from: cursor, to: end });
           this.db
             .prepare("INSERT OR IGNORE INTO index_gaps(from_block, to_block) VALUES(?, ?)")
             .run(Number(cursor), Number(end));
@@ -328,20 +338,20 @@ export class MarketIndexer {
         }
       }
     }
-    return out;
+    return { logs, failedRanges };
   }
 
   /**
-   * Fast on-demand indexing of a known token address (reads Core.tokens(addr) + scans its
-   * creation/trade window around createBlock using archive fallback so live tokens appear immediately).
+   * Fast on-demand indexing of a known token address (only after 3 confirmations: createBlock <= safeHead).
+   * Scans its creation/trade window around createBlock using archive fallback so confirmed tokens appear immediately.
    */
   async ensureTokenIndexed(addrRaw: string): Promise<boolean> {
     if (!isAddress(addrRaw)) return false;
     const tokenAddr = getAddress(addrRaw);
     const existing = this.db
-      .prepare("SELECT address FROM indexed_tokens WHERE address = ?")
-      .get(tokenAddr) as { address: string } | undefined;
-    if (existing) return true;
+      .prepare("SELECT address, token_meta_uri FROM indexed_tokens WHERE address = ?")
+      .get(tokenAddr) as { address: string; token_meta_uri: string } | undefined;
+    if (existing && existing.token_meta_uri) return true;
 
     try {
       const tuple = (await this.client.readContract({
@@ -355,14 +365,15 @@ export class MarketIndexer {
       if (!exists || presetId !== this.presetId) return false;
       const createBlock = BigInt(tuple[16] as bigint);
       const latest = await this.client.getBlockNumber();
-      const safeHead = latest > this.confirmations ? latest - this.confirmations : latest;
-      const scanEnd = createBlock + 2000n < safeHead ? createBlock + 2000n : safeHead;
+      const safeHead = latest > this.confirmations ? latest - this.confirmations : 0n;
+      // Enforce 3-confirmation finality: refuse to persist unconfirmed rows
+      if (createBlock > safeHead) return false;
 
-      // Scan creation window with archive fallback to capture exact tokenMetaUri & initial trades
-      const rawLogs = await this.getLogsChunked({
+      const scanEnd = createBlock + 2000n < safeHead ? createBlock + 2000n : safeHead;
+      const { logs: rawLogs } = await this.getLogsChunked({
         address: this.core,
         fromBlock: createBlock,
-        toBlock: scanEnd >= createBlock ? scanEnd : createBlock,
+        toBlock: scanEnd,
         preferArchive: safeHead - createBlock > 30_000n,
       });
 
@@ -389,7 +400,7 @@ export class MarketIndexer {
         .prepare("SELECT address FROM indexed_tokens WHERE address = ?")
         .get(tokenAddr);
       if (!nowFound) {
-        // Fallback direct row insert from Core.tokens() even if archive pruned logs
+        // Confirmed fallback row (upgraded via UPSERT once TokenCreated event is recovered)
         const ts = await this.getBlockTimestamp(createBlock);
         this.db
           .prepare(`
@@ -430,12 +441,17 @@ export class MarketIndexer {
     migrateLogs: unknown[],
     fallbackBlock: bigint
   ): Promise<void> {
-    const insertToken = this.db.prepare(`
-      INSERT OR IGNORE INTO indexed_tokens(
+    const upsertToken = this.db.prepare(`
+      INSERT INTO indexed_tokens(
         address, request_id, preset_id, creator, name, symbol,
         max_supply_wei, sale_amount_wei, raise_amount_wei, initial_price_wei,
         quote_asset, vault, custom_data, token_meta_uri, create_block, create_timestamp
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(address) DO UPDATE SET
+        request_id = CASE WHEN indexed_tokens.request_id = '0' AND excluded.request_id != '0' THEN excluded.request_id ELSE indexed_tokens.request_id END,
+        initial_price_wei = CASE WHEN indexed_tokens.initial_price_wei = '0' AND excluded.initial_price_wei != '0' THEN excluded.initial_price_wei ELSE indexed_tokens.initial_price_wei END,
+        token_meta_uri = CASE WHEN indexed_tokens.token_meta_uri = '' AND excluded.token_meta_uri != '' THEN excluded.token_meta_uri ELSE indexed_tokens.token_meta_uri END,
+        create_timestamp = excluded.create_timestamp
     `);
 
     for (const raw of createdLogs) {
@@ -446,7 +462,7 @@ export class MarketIndexer {
       if (pid !== this.presetId) continue;
       const bnum = log.blockNumber ?? fallbackBlock;
       const ts = await this.getBlockTimestamp(bnum);
-      insertToken.run(
+      upsertToken.run(
         getAddress(a.token as Address),
         String(a.requestId ?? "0"),
         pid.toString(),
@@ -548,14 +564,34 @@ export class MarketIndexer {
       const prevIndexed = this.getIndexedBlock();
       const fromBlock = prevIndexed >= this.deployBlock ? prevIndexed + 1n : this.deployBlock;
 
+      // 1. Retry any previously failed gap ranges before advancing cursor
+      const existingGaps = this.getGaps();
+      for (const g of existingGaps.slice(0, 6)) {
+        const gf = BigInt(g.from);
+        const gt = BigInt(g.to);
+        if (gt > safeHead) continue;
+        const gapArchive = safeHead - gf > 30_000n;
+        const [gc, gtr, gm] = await Promise.all([
+          this.getLogsChunked({ address: this.core, event: TOKEN_CREATED_EVENT, fromBlock: gf, toBlock: gt, preferArchive: gapArchive }),
+          this.getLogsChunked({ address: this.core, event: TRADE_EXECUTED_EVENT, fromBlock: gf, toBlock: gt, preferArchive: gapArchive }),
+          this.getLogsChunked({ address: this.core, event: MIGRATE_EXECUTED_EVENT, fromBlock: gf, toBlock: gt, preferArchive: gapArchive }),
+        ]);
+        if (gc.failedRanges.length === 0 && gtr.failedRanges.length === 0 && gm.failedRanges.length === 0) {
+          try {
+            await this.ingestCoreEvents(gc.logs, gtr.logs, gm.logs, gf);
+            this.db.prepare("DELETE FROM index_gaps WHERE from_block = ? AND to_block = ?").run(g.from, g.to);
+          } catch {
+            // keep gap for next retry if block timestamp fetch failed
+          }
+        }
+      }
+
       if (fromBlock <= safeHead) {
-        // Bound each sync tick to <= 6,000 blocks so startup and live tip polling stay snappy,
-        // while always scanning the recent tip window first if lagging behind.
         const maxRange = 6000n;
         const chunkEnd = fromBlock + maxRange - 1n < safeHead ? fromBlock + maxRange - 1n : safeHead;
         const preferArchive = safeHead - fromBlock > 30_000n;
 
-        const [createdLogs, tradeLogs, migrateLogs] = await Promise.all([
+        const [createdRes, tradeRes, migrateRes] = await Promise.all([
           this.getLogsChunked({
             address: this.core,
             event: TOKEN_CREATED_EVENT,
@@ -579,9 +615,23 @@ export class MarketIndexer {
           }),
         ]);
 
-        await this.ingestCoreEvents(createdLogs, tradeLogs, migrateLogs, fromBlock);
+        const allFailures = [
+          ...createdRes.failedRanges,
+          ...tradeRes.failedRanges,
+          ...migrateRes.failedRanges,
+        ];
 
-        // Also scan latest 1000 tip blocks whenever catching up from history so brand-new tokens appear immediately!
+        let ingestOk = true;
+        try {
+          await this.ingestCoreEvents(createdRes.logs, tradeRes.logs, migrateRes.logs, fromBlock);
+        } catch {
+          ingestOk = false;
+          this.db
+            .prepare("INSERT OR IGNORE INTO index_gaps(from_block, to_block) VALUES(?, ?)")
+            .run(Number(fromBlock), Number(chunkEnd));
+        }
+
+        // Also scan latest 1000 tip blocks whenever catching up from history so brand-new tokens appear immediately
         if (chunkEnd < safeHead) {
           const tipStart = safeHead > 999n ? safeHead - 999n : 0n;
           const [tipCreated, tipTrades, tipMigrates] = await Promise.all([
@@ -589,7 +639,7 @@ export class MarketIndexer {
             this.getLogsChunked({ address: this.core, event: TRADE_EXECUTED_EVENT, fromBlock: tipStart, toBlock: safeHead }),
             this.getLogsChunked({ address: this.core, event: MIGRATE_EXECUTED_EVENT, fromBlock: tipStart, toBlock: safeHead }),
           ]);
-          await this.ingestCoreEvents(tipCreated, tipTrades, tipMigrates, tipStart);
+          await this.ingestCoreEvents(tipCreated.logs, tipTrades.logs, tipMigrates.logs, tipStart).catch(() => {});
         }
 
         const insertTrade = this.db.prepare(`
@@ -620,7 +670,7 @@ export class MarketIndexer {
               toBlock: chunkEnd,
               preferArchive,
             });
-            for (const raw of swaps) {
+            for (const raw of swaps.logs) {
               const log = raw as {
                 transactionHash?: Hex;
                 logIndex?: number;
@@ -661,7 +711,15 @@ export class MarketIndexer {
           }
         }
 
-        this.setIndexedBlock(chunkEnd);
+        // Only advance cursor past blocks that succeeded with zero gaps!
+        if (ingestOk && allFailures.length === 0) {
+          this.setIndexedBlock(chunkEnd);
+        } else if (ingestOk && allFailures.length > 0) {
+          const earliestFailure = allFailures.reduce((min, f) => (f.from < min ? f.from : min), allFailures[0]!.from);
+          if (earliestFailure > fromBlock) {
+            this.setIndexedBlock(earliestFailure - 1n);
+          }
+        }
       }
       this.lastUpdatedAt = Date.now();
       return {
@@ -681,22 +739,32 @@ export class MarketIndexer {
 
   private async fetchMetadata(uri: string): Promise<TokenMetadataPayload | null> {
     if (!uri) return null;
+    // Fast-path: read same-origin hosted metadata directly from local MediaStore (zero network / zero SSRF)
     const local = this.media?.resolveLocalMetadataByUri(uri);
     if (local) return local;
 
     const cached = this.metaCache.get(uri);
     if (cached && Date.now() - cached.ts < 60_000) return cached.data;
 
-    if (!/^https?:\/\/.+/.test(uri)) return null;
+    // External legacy metadata fetches are strictly restricted to explicit HTTPS origin allowlist,
+    // no redirects, and <= 32KB bounded response body (prevents SSRF).
+    const allowed = this.allowedMetadataOrigins.some((origin) => uri.startsWith(`${origin}/`));
+    if (!allowed || !uri.startsWith("https://")) return null;
+
     try {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 2500);
-      const res = await fetch(uri, { signal: ctrl.signal });
+      const res = await fetch(uri, { signal: ctrl.signal, redirect: "error" });
       clearTimeout(t);
       if (!res.ok) return null;
+      const cl = Number(res.headers.get("content-length") ?? "0");
+      if (cl > 32_768) return null;
+      const text = await res.text();
+      if (Buffer.byteLength(text, "utf8") > 32_768) return null;
+
       const ct = res.headers.get("content-type") ?? "";
       if (ct.includes("application/json") || uri.endsWith(".json")) {
-        const j = (await res.json()) as Partial<TokenMetadataPayload>;
+        const j = JSON.parse(text) as Partial<TokenMetadataPayload>;
         const data: TokenMetadataPayload = {
           name: String(j.name ?? ""),
           symbol: String(j.symbol ?? ""),
@@ -708,19 +776,6 @@ export class MarketIndexer {
             telegram: String(j.links?.telegram ?? (j as { telegram?: string }).telegram ?? ""),
           },
           updated_at: String(j.updated_at ?? ""),
-        };
-        this.metaCache.set(uri, { ts: Date.now(), data });
-        return data;
-      }
-      // Backwards compatibility: old launches stored direct image URL in tokenMetaUri
-      if (ct.startsWith("image/") || /\.(png|jpg|jpeg|webp|svg)(\?|$)/i.test(uri)) {
-        const data: TokenMetadataPayload = {
-          name: "",
-          symbol: "",
-          description: "",
-          image: uri,
-          links: { website: "", twitter: "", telegram: "" },
-          updated_at: "",
         };
         this.metaCache.set(uri, { ts: Date.now(), data });
         return data;

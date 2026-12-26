@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Address, Hash, Hex, PublicClient, WalletClient } from "viem";
+import { encodeAbiParameters, zeroAddress, type Address, type Hash, type Hex, type PublicClient, type WalletClient } from "viem";
 import {
   addressToField,
   deriveClaimSecret,
@@ -857,5 +857,127 @@ describe("@0xfour/sdk v1 frozen contract", () => {
     if (result && result.type === "result") {
       expect(result.publicSignals).toEqual(fx.publicSignals);
     }
+  });
+
+  it("rejects any mutated createArg field (createFee, antiSniper, partner, supplies, quoteAsset, slots) with zero writeContract calls", async () => {
+    const { state, manifestHash, fetchFn } = await buildFixtureState();
+    const rpcA = makeMockRpc(state, "A");
+    const rpcB = makeMockRpc(state, "B");
+    const wallet = makeMockWallet(state);
+
+    function encodeCreateArg(overrides: Record<string, unknown>, customDataParams: Hex): Hex {
+      const base = {
+        requestId: 1n,
+        presetId: 1n,
+        validTimestamp: 9999999999n,
+        createFee: 0n,
+        presaleQuote: 0n,
+        antiSniperEnabled: false,
+        partner: zeroAddress,
+        initParams: {
+          name: "Safe Token",
+          symbol: "SAFE",
+          tokenUri: "https://preview.0xfour.test/api/metadata/aaaaaaaaaaaaaaaaaaaaaaaa.json",
+          maxSupply: 1_000_000_000n * 10n ** 18n,
+          saleAmount: 800_000_000n * 10n ** 18n,
+          raiseAmount: 1_000_000_000_000_000_000n,
+          quoteAsset: WBNB,
+          tokenSalt: ("0x" + "22".repeat(32)) as Hex,
+          tokenParams: "0x" as Hex,
+          vaultParams: "0x" as Hex,
+          curveParams: "0x" as Hex,
+          tradeParams: "0x" as Hex,
+          migrateParams: "0x" as Hex,
+          customDataParams,
+        },
+      };
+      const merged = {
+        ...base,
+        ...overrides,
+        initParams: { ...base.initParams, ...((overrides.initParams as Record<string, unknown>) ?? {}) },
+      };
+      return encodeAbiParameters(
+        [
+          {
+            type: "tuple",
+            components: [
+              { name: "requestId", type: "uint256" },
+              { name: "presetId", type: "uint256" },
+              { name: "validTimestamp", type: "uint256" },
+              { name: "createFee", type: "uint256" },
+              { name: "presaleQuote", type: "uint256" },
+              { name: "antiSniperEnabled", type: "bool" },
+              { name: "partner", type: "address" },
+              {
+                name: "initParams",
+                type: "tuple",
+                components: [
+                  { name: "name", type: "string" },
+                  { name: "symbol", type: "string" },
+                  { name: "tokenUri", type: "string" },
+                  { name: "maxSupply", type: "uint256" },
+                  { name: "saleAmount", type: "uint256" },
+                  { name: "raiseAmount", type: "uint256" },
+                  { name: "quoteAsset", type: "address" },
+                  { name: "tokenSalt", type: "bytes32" },
+                  { name: "tokenParams", type: "bytes" },
+                  { name: "vaultParams", type: "bytes" },
+                  { name: "curveParams", type: "bytes" },
+                  { name: "tradeParams", type: "bytes" },
+                  { name: "migrateParams", type: "bytes" },
+                  { name: "customDataParams", type: "bytes" },
+                ],
+              },
+            ],
+          },
+        ],
+        [merged as never]
+      );
+    }
+
+    const mutations: Record<string, unknown>[] = [
+      { createFee: 1n },
+      { presaleQuote: 1n },
+      { antiSniperEnabled: true },
+      { partner: A2 },
+      { initParams: { maxSupply: 999n } },
+      { initParams: { saleAmount: 777n } },
+      { initParams: { quoteAsset: A3 } },
+      { initParams: { tokenParams: "0x1234" as Hex } },
+      { initParams: { vaultParams: "0x1234" as Hex } },
+      { initParams: { curveParams: "0x1234" as Hex } },
+      { initParams: { tradeParams: "0x1234" as Hex } },
+      { initParams: { migrateParams: "0x1234" as Hex } },
+    ];
+
+    for (const mut of mutations) {
+      const sdk = createClient({
+        chainId: CHAIN_ID,
+        registry: REGISTRY,
+        pool: POOL,
+        presetId: 1n,
+        rpc: [rpcA, rpcB],
+        wallet,
+        manifest: { uri: "https://assets.example/claim-manifest.json", sha256: manifestHash },
+        worker: () => ({ postMessage: () => {}, terminate: () => {} }) as never,
+        issue: async (_caller, _req, initParams) => ({
+          createArg: encodeCreateArg(mut, initParams[5]!),
+          signature: ("0x" + "aa".repeat(65)) as Hex,
+        }),
+        relays: [],
+        fetchFn,
+      });
+
+      await expect(
+        sdk.create({
+          name: "Safe Token",
+          symbol: "SAFE",
+          iconURI: "https://preview.0xfour.test/api/metadata/aaaaaaaaaaaaaaaaaaaaaaaa.json",
+          planId: "micro-001",
+          capWei: 10_000_000_000_000_000n,
+        })
+      ).rejects.toMatchObject({ code: "invalidInput" });
+    }
+    expect(state.writeCalls.length).toBe(0);
   });
 });

@@ -16,6 +16,7 @@ import {
 } from "viem";
 import { randomBytes } from "node:crypto";
 import { DEFAULT_PLANS, TESTNET_PLANS, type Plan } from "@0xfour/sdk";
+import type { MediaStore } from "./media.js";
 
 export interface IssueRequestBody {
   caller: Address;
@@ -76,6 +77,7 @@ export class CreationSignerService {
   private readonly poolAddress?: Address;
   private readonly createFee: bigint;
   private readonly allowLocalUri: boolean;
+  private readonly media?: MediaStore;
   private readonly plans: readonly Plan[];
   private readonly signer: CreationSignerAdapter;
   private readonly nowSec: () => bigint;
@@ -86,6 +88,7 @@ export class CreationSignerService {
     poolAddress?: Address;
     createFee?: bigint;
     allowLocalUri?: boolean;
+    media?: MediaStore;
     plans?: readonly Plan[];
     signer: CreationSignerAdapter;
     nowSec?: () => bigint;
@@ -95,6 +98,7 @@ export class CreationSignerService {
     this.poolAddress = opts.poolAddress ? getAddress(opts.poolAddress) : undefined;
     this.createFee = opts.createFee ?? 0n;
     this.allowLocalUri = opts.allowLocalUri ?? false;
+    this.media = opts.media;
     this.plans = opts.plans ?? [...DEFAULT_PLANS, ...TESTNET_PLANS];
     this.signer = opts.signer;
     this.nowSec = opts.nowSec ?? (() => BigInt(Math.floor(Date.now() / 1000)));
@@ -129,7 +133,20 @@ export class CreationSignerService {
     const name = String(body.request.name ?? "").trim();
     const symbol = String(body.request.symbol ?? "").trim();
     const iconURI = String(body.request.iconURI ?? "").trim();
-    if (!name || !symbol || !isValidTokenUri(iconURI, this.allowLocalUri)) {
+    if (!name || !symbol) {
+      return { status: 400, body: { error: "invalid_metadata" } };
+    }
+    if (this.media) {
+      // Strict same-origin metadata enforcement: issuer ONLY signs existing hosted metadata matching name & symbol
+      const expectedPrefix = `${this.media.publicBase}/api/metadata/`;
+      if (!iconURI.startsWith(expectedPrefix)) {
+        return { status: 400, body: { error: "metadata_must_be_hosted" } };
+      }
+      const stored = this.media.resolveLocalMetadataByUri(iconURI);
+      if (!stored || stored.name !== name || stored.symbol.toUpperCase() !== symbol.toUpperCase()) {
+        return { status: 400, body: { error: "metadata_mismatch_or_missing" } };
+      }
+    } else if (!isValidTokenUri(iconURI, this.allowLocalUri)) {
       return { status: 400, body: { error: "invalid_metadata" } };
     }
 
@@ -182,6 +199,7 @@ export class CreationSignerService {
           BigInt(cfg.denomination) !== plan.d ||
           BigInt(cfg.capWei) !== capWei ||
           Number(cfg.maxParticipants) !== plan.maxParticipants ||
+          BigInt(cfg.startDelay) !== 0n ||
           BigInt(cfg.windowSeconds) !== plan.windowSeconds ||
           BigInt(cfg.graceSeconds) !== plan.graceSeconds ||
           BigInt(cfg.maxPriceWeiPerToken) !== plan.maxPriceWeiPerToken ||
