@@ -7,15 +7,33 @@
 *backup*.json
 *backup*.four
 *viewing-key*.json
-backend/data/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+
+# Internal development & planning artifacts (never public)
+.internal-docs/
+handoff/
+evidence/
 deployments/
 openfour-docs/
-# Browser prototypes and draft artwork are separate from the app
 design/
+backend/data/
+.tmp/
+
+# Build & tool outputs
 node_modules/
+dist/
+build/
+out/
+cache/
+broadcast/
 .next/
+.turbo/
 *.tsbuildinfo
 next-env.d.ts
+packages/circuits/build/
 circuits/build/
 *.ptau
 *.zkey
@@ -26,6 +44,3 @@ coverage/
 .DS_Store
 .idea/
 .vscode/
-
-# Internal competition planning
-/docs/参赛推进计划.md
