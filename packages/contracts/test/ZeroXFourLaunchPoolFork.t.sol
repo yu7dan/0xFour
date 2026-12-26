@@ -9,15 +9,18 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {OpenFourTypes} from "../src/openfour/libraries/OpenFourTypes.sol";
 import {IOpenFourRegistry} from "../src/openfour/interfaces/IOpenFourRegistry.sol";
 import {IOpenFourCore} from "../src/openfour/interfaces/IOpenFourCore.sol";
+import {IOpenFourErrors} from "../src/openfour/interfaces/IOpenFourErrors.sol";
 import {IOpenFourFeeRouter} from "../src/openfour/interfaces/IOpenFourFeeRouter.sol";
 import {IOpenFourVault} from "../src/openfour/interfaces/IOpenFourVault.sol";
 
 import {IZeroXFourCustomData} from "../src/interfaces/IZeroXFourCustomData.sol";
 import {IPoseidon2, Poseidon2Bytecode} from "../src/libraries/Poseidon2Bytecode.sol";
+import {ZeroXFourDomainHash} from "../src/libraries/ZeroXFourDomainHash.sol";
 import {ClaimVerifier} from "../src/verifiers/ClaimVerifier.sol";
 import {ZeroXFourCustomDataModule} from "../src/ZeroXFourCustomDataModule.sol";
 import {ZeroXFourTradeModule} from "../src/ZeroXFourTradeModule.sol";
 import {ZeroXFourPresetValidator} from "../src/ZeroXFourPresetValidator.sol";
+import {ZeroXFourBindingGuard} from "../src/ZeroXFourBindingGuard.sol";
 import {ZeroXFourLaunchPool} from "../src/ZeroXFourLaunchPool.sol";
 
 interface IRegAdmin is IOpenFourRegistry {
@@ -95,11 +98,10 @@ contract ForkRejectBnbParticipant {
 /// @title ZeroXFourLaunchPoolForkTest
 /// @notice Gate 1 real OpenFour BSC Testnet fork tests (block 150650540) for production `ZeroXFourLaunchPool`
 ///         using the REAL Groth16 `ClaimVerifier` and REAL locked Groth16 proofs (zero mock verifiers!):
-///         - Dual-launch real Groth16 E2E: Launch 1 oversubscribed non-graduated + open trading + competing-B race;
-///           Launch 2 full-sellout atomic PCS V2 graduation + factory/reserves check + cross-domain rejection
-///         - PRO-01..06 Fork failure matrix (creation signatures, time upper bounds, trade locks, non-core hooks,
-///           createEnabled=false, post-bind Registry drift with independent exits, N<3 auto-cancel)
-///         - PRO-08 real Fork 4096-leaf capacity & finalize gas < 50% of 30M block limit
+///         - Dual-launch real Groth16 E2E: Launch 1 oversubscribed non-graduated + pre-settlement buy/sell lock +
+///           open trading + competing-B race; Launch 2 full-sellout atomic PCS V2 graduation + cross-domain rejection
+///         - PRO-01..06 Fork failure matrix with exact error assertions and isolated fresh LaunchConfig per test
+///         - PRO-08 real Fork FULL 4,096 sequential `join()` tree + independent root verification + `< block.gaslimit / 2`
 ///         - RES-08 real Fork WBNB fallback & double-failure atomic rollback
 contract ZeroXFourLaunchPoolForkTest is Test {
     bytes32 private constant ERC1967_IMPL_SLOT =
@@ -128,6 +130,7 @@ contract ZeroXFourLaunchPoolForkTest is Test {
     address private wbnb;
     IPoseidon2 private poseidon2;
     ClaimVerifier private verifier;
+    ZeroXFourBindingGuard private bindingGuard;
     ZeroXFourLaunchPool private pool;
     ZeroXFourTradeModule private tradeImpl;
     ZeroXFourCustomDataModule private customImpl;
@@ -145,35 +148,61 @@ contract ZeroXFourLaunchPoolForkTest is Test {
         return address(uint160(uint256(vm.load(proxy, ERC1967_IMPL_SLOT))));
     }
 
+    function _salt(string memory label) internal view returns (bytes32) {
+        if (vm.envOr("USE_FORK_SNAPSHOT", false)) {
+            return keccak256(abi.encodePacked("PRO08.", label));
+        }
+        return keccak256(abi.encodePacked("0xFour.Fork.", label));
+    }
+
     function setUp() public {
+        if (vm.envOr("USE_FORK_SNAPSHOT", false)) {
+            vm.loadAllocs("../../evidence/gate1/.fork-150650540-state.json");
+            string memory addrs = vm.readFile("../../evidence/gate1/.fork-150650540-addrs.json");
+            registry = IRegAdmin(vm.parseJsonAddress(addrs, ".registry"));
+            feeRouter = IFRAdmin(vm.parseJsonAddress(addrs, ".feeRouter"));
+            createDeployer = IDepAdmin(vm.parseJsonAddress(addrs, ".createDeployer"));
+            core = ICoreAdm(vm.parseJsonAddress(addrs, ".core"));
+            tools = vm.parseJsonAddress(addrs, ".tools");
+            wbnb = vm.parseJsonAddress(addrs, ".wbnb");
+            poseidon2 = IPoseidon2(vm.parseJsonAddress(addrs, ".poseidon2"));
+            verifier = ClaimVerifier(vm.parseJsonAddress(addrs, ".verifier"));
+            bindingGuard = ZeroXFourBindingGuard(vm.parseJsonAddress(addrs, ".bindingGuard"));
+            pool = ZeroXFourLaunchPool(payable(vm.parseJsonAddress(addrs, ".pool")));
+            tradeImpl = ZeroXFourTradeModule(vm.parseJsonAddress(addrs, ".tradeImpl"));
+            customImpl = ZeroXFourCustomDataModule(vm.parseJsonAddress(addrs, ".customImpl"));
+            validator = ZeroXFourPresetValidator(vm.parseJsonAddress(addrs, ".validator"));
+            vm.deal(creator, 10 ether);
+            return;
+        }
         wbnb = IOpenFourCore(SRC_CORE).wrappedNative();
         registry = IRegAdmin(
-            address(new ERC1967Proxy{salt: keccak256("0xFour.Fork.Reg")}(_implOf(SRC_REGISTRY), abi.encodeCall(IRegAdmin.initialize, ())))
+            address(new ERC1967Proxy{salt: _salt("Reg")}(_implOf(SRC_REGISTRY), abi.encodeCall(IRegAdmin.initialize, ())))
         );
         feeRouter = IFRAdmin(
             address(
-                new ERC1967Proxy{salt: keccak256("0xFour.Fork.FR")}(
+                new ERC1967Proxy{salt: _salt("FR")}(
                     _implOf(SRC_FEE_ROUTER), abi.encodeCall(IFRAdmin.initialize, (address(registry), treasury))
                 )
             )
         );
         createDeployer = IDepAdmin(
             address(
-                new ERC1967Proxy{salt: keccak256("0xFour.Fork.Dep")}(
+                new ERC1967Proxy{salt: _salt("Dep")}(
                     _implOf(SRC_DEPLOYER), abi.encodeCall(IDepAdmin.initialize, (address(registry)))
                 )
             )
         );
         core = ICoreAdm(
             address(
-                new ERC1967Proxy{salt: keccak256("0xFour.Fork.Core")}(
+                new ERC1967Proxy{salt: _salt("Core")}(
                     _implOf(SRC_CORE),
                     abi.encodeCall(ICoreAdm.initialize, (address(registry), address(feeRouter), wbnb, vm.addr(SIGNER_PK)))
                 )
             )
         );
         tools = address(
-            new ERC1967Proxy{salt: keccak256("0xFour.Fork.Tools")}(
+            new ERC1967Proxy{salt: _salt("Tools")}(
                 _implOf(SRC_TOOLS), abi.encodeCall(IToolsAdm.initialize, (address(core)))
             )
         );
@@ -212,13 +241,22 @@ contract ZeroXFourLaunchPoolForkTest is Test {
         }
 
         poseidon2 = IPoseidon2(Poseidon2Bytecode.deploy());
-        verifier = new ClaimVerifier{salt: keccak256("0xFour.Fork.Verifier")}();
-        pool = new ZeroXFourLaunchPool{salt: keccak256("0xFour.Fork.Pool")}(
-            address(registry), address(core), PRESET_ID, treasury, address(poseidon2), address(verifier)
+        verifier = new ClaimVerifier{salt: _salt("Verifier")}();
+        bindingGuard = new ZeroXFourBindingGuard{salt: _salt("Guard")}(
+            address(registry), address(core), PRESET_ID, address(poseidon2)
         );
-        tradeImpl = new ZeroXFourTradeModule{salt: keccak256("0xFour.Fork.Trade")}();
-        customImpl = new ZeroXFourCustomDataModule{salt: keccak256("0xFour.Fork.Custom")}();
-        validator = new ZeroXFourPresetValidator{salt: keccak256("0xFour.Fork.Validator")}(address(pool), wbnb);
+        pool = new ZeroXFourLaunchPool{salt: _salt("Pool")}(
+            address(registry),
+            address(core),
+            PRESET_ID,
+            treasury,
+            address(poseidon2),
+            address(verifier),
+            address(bindingGuard)
+        );
+        tradeImpl = new ZeroXFourTradeModule{salt: _salt("Trade")}();
+        customImpl = new ZeroXFourCustomDataModule{salt: _salt("Custom")}();
+        validator = new ZeroXFourPresetValidator{salt: _salt("Validator")}(address(pool), wbnb);
 
         bytes32 idTrade = keccak256("TRADE_0XFOUR_V1");
         bytes32 idCustom = keccak256("CUSTOM_DATA_0XFOUR_V1");
@@ -263,6 +301,20 @@ contract ZeroXFourLaunchPoolForkTest is Test {
         vm.deal(bob, 10 ether);
         vm.deal(carol, 10 ether);
         vm.deal(trader, 10 ether);
+    }
+
+    function _freshValidCfg() internal view returns (IZeroXFourCustomData.LaunchConfig memory) {
+        return IZeroXFourCustomData.LaunchConfig({
+            pool: address(pool),
+            denomination: 0.05 ether,
+            capWei: 0.10 ether,
+            maxParticipants: 64,
+            startDelay: 0,
+            windowSeconds: 300,
+            graceSeconds: 3600,
+            maxPriceWeiPerToken: 1e15,
+            maxFeeBps: 500
+        });
     }
 
     function _signCreate(bytes memory createArgs, address sender, uint256 pk) internal view returns (bytes memory) {
@@ -362,28 +414,60 @@ contract ZeroXFourLaunchPoolForkTest is Test {
         }
     }
 
-    /// @notice Gate 1 Real Groth16 Dual-Launch Fork E2E:
-    ///         - Launch 1: Oversubscribed non-graduated + pre-settlement Trade lock + post-settlement open buy & sell +
-    ///           competing-B race (`B0` vs `B0_alt` for same ticket) + real Groth16 claims into 0-BNB recipients
-    ///         - Launch 2: Full-sellout atomic PCS V2 graduation + factory/reserves check + cross-domain rejection +
-    ///           real Groth16 claims into 0-BNB recipients + 0-wei conservation & dust collection
+    /// @dev Independently computes the Depth-12 Poseidon2 Merkle root for `count` sequential leaves `i = 0..count-1`
+    ///      (depositor = `address(uint160(0x300000 + i))`, commitment = `i + 1`) from scratch without touching Pool state.
+    function _computeIndependentMerkleRoot(uint256 dL, uint8 tier, uint256 count) internal view returns (uint256) {
+        uint256[12] memory zeros;
+        uint256 z = 0;
+        for (uint256 lv = 0; lv < 12; lv++) {
+            zeros[lv] = z;
+            z = ZeroXFourDomainHash.ticketNode(poseidon2, lv, z, z);
+        }
+        uint256[12] memory frontier;
+        uint256 root = z;
+        for (uint256 idx = 0; idx < count; idx++) {
+            address dep = address(uint160(0x300000 + idx));
+            uint256 cur = ZeroXFourDomainHash.ticketLeaf(poseidon2, dL, dep, tier, idx + 1);
+            uint256 pos = idx;
+            for (uint256 lv = 0; lv < 12; lv++) {
+                if ((pos & 1) == 0) {
+                    frontier[lv] = cur;
+                    cur = ZeroXFourDomainHash.ticketNode(poseidon2, lv, cur, zeros[lv]);
+                } else {
+                    cur = ZeroXFourDomainHash.ticketNode(poseidon2, lv, frontier[lv], cur);
+                }
+                pos >>= 1;
+            }
+            root = cur;
+        }
+        return root;
+    }
+
+    /// @notice Gate 1 Real Groth16 Dual-Launch Fork E2E (oversubscribed + graduated, real ClaimVerifier, 0 mock verifiers).
     function test_Fork_DualLaunchRealGroth16_OversubscribedAndGraduated() public {
         string memory json = vm.readFile("../circuits/vectors/claim-v1-vectors.json");
 
         address tok1 = _createWith(LAUNCH1_REQ_ID, LAUNCH1_SALT, 0.5 ether, 0.05 ether, 0.10 ether, 64);
         address tok2 = _createWith(LAUNCH2_REQ_ID, LAUNCH2_SALT, 0.10 ether, 0.10 ether, 0.30 ether, 64);
 
+        console2.log("FORK_POOL:", address(pool));
+        console2.log("FORK_TOK1:", tok1);
+        console2.log("FORK_TOK2:", tok2);
+
         assertEq(address(pool), vm.parseJsonAddress(json, ".forkFixtures.launch1.pool"), "fork pool address drift");
         assertEq(tok1, vm.parseJsonAddress(json, ".forkFixtures.launch1.token"), "fork tok1 address drift");
         assertEq(tok2, vm.parseJsonAddress(json, ".forkFixtures.launch2.token"), "fork tok2 address drift");
 
-        // PRO-04: Pre-settlement direct buy & buyByBudget MUST revert via ZeroXFourTradeModule lock!
+        // PRO-04: Pre-settlement direct buy, buyByBudget, AND sell MUST revert with exact Trade lock errors!
         vm.prank(trader);
-        vm.expectRevert();
+        vm.expectRevert(IOpenFourErrors.CoreErrBudgetNotExecutable.selector);
         core.buyByBudget{value: 0.02 ether}(tok1, 0.02 ether, 1, 0, "");
         vm.prank(trader);
-        vm.expectRevert();
+        vm.expectRevert(IOpenFourErrors.CoreErrTradeRejected.selector);
         core.buy{value: 0.05 ether}(tok1, 1000 ether, 0.05 ether, 0, "");
+        vm.prank(trader);
+        vm.expectRevert(IOpenFourErrors.CoreErrTradeRejected.selector);
+        core.sell(tok1, 1000 ether, 0, 0, "");
 
         // Launch 1 joins with exact locked commitments -> incremental roots match locked fork vectors!
         address[3] memory deps = [alice, bob, carol];
@@ -406,9 +490,9 @@ contract ZeroXFourLaunchPoolForkTest is Test {
 
         vm.warp(block.timestamp + 301);
 
-        // Post-end pre-finalize direct buy still locked!
+        // Post-end pre-finalize direct buy still locked with exact selector!
         vm.prank(trader);
-        vm.expectRevert();
+        vm.expectRevert(IOpenFourErrors.CoreErrBudgetNotExecutable.selector);
         core.buyByBudget{value: 0.02 ether}(tok1, 0.02 ether, 1, 0, "");
 
         // Finalize Launch 1 (oversubscribed, non-graduated)
@@ -436,7 +520,6 @@ contract ZeroXFourLaunchPoolForkTest is Test {
         (uint256[2] memory pA0Alt, uint256[2][2] memory pB0Alt, uint256[2] memory pC0Alt, uint256[7] memory pub0Alt) =
             _parseProof(json, ".forkFixtures.launch1.competingClaim0.solidityCalldata");
 
-        // Verify reverse order in snapshot: B0_alt wins -> B0 reverts AlreadySpent!
         uint256 snapRace = vm.snapshotState();
         address b0Alt = address(uint160(pub0Alt[4]));
         assertEq(b0Alt.balance, 0);
@@ -446,7 +529,6 @@ contract ZeroXFourLaunchPoolForkTest is Test {
         pool.zkClaim(tok1, pA0, pB0, pC0, pub0);
         vm.revertToState(snapRace);
 
-        // Main order: B0 wins -> B0_alt reverts AlreadySpent!
         address b0 = address(uint160(pub0[4]));
         assertEq(b0.balance, 0);
         pool.zkClaim(tok1, pA0, pB0, pC0, pub0);
@@ -455,7 +537,6 @@ contract ZeroXFourLaunchPoolForkTest is Test {
         pool.zkClaim(tok1, pA0Alt, pB0Alt, pC0Alt, pub0Alt);
         assertEq(IERC20(tok1).balanceOf(b0Alt), 0);
 
-        // Remaining Launch 1 tickets (1 & 2) with REAL Groth16 proofs!
         for (uint256 i = 1; i < 3; i++) {
             (uint256[2] memory pA, uint256[2][2] memory pB, uint256[2] memory pC, uint256[7] memory pub) =
                 _parseProof(json, string.concat(".forkFixtures.launch1.claims[", vm.toString(i), "].solidityCalldata"));
@@ -490,7 +571,6 @@ contract ZeroXFourLaunchPoolForkTest is Test {
             assertEq(IERC20(tok2).balanceOf(b), st2.tokenPerTicket);
         }
 
-        // Refunds & dust collection across both launches -> exact 0 wei remaining liability!
         for (uint256 i = 0; i < 3; i++) {
             pool.refundFor(tok1, deps[i]);
             pool.refundFor(tok2, deps[i]);
@@ -500,120 +580,175 @@ contract ZeroXFourLaunchPoolForkTest is Test {
         assertEq(pool.totalNativeLiability(), 0);
         assertEq(pool.totalTokenLiability(tok1), 0);
         assertEq(pool.totalTokenLiability(tok2), 0);
+
+        // When invoked by `scripts/run-fork-tests.ts`, export the authentic block-150650540 OpenFour state
+        // (touching all read-only real BSC Testnet OpenFour implementation bytecodes so `vm.dumpState` includes them)
+        // so PRO-08 can execute all 4,096 real sequential `pool.join()` transactions locally without 4,096 WAN lookups.
+        if (vm.envOr("DUMP_FORK_STATE", false)) {
+            IOpenFourRegistry srcReg = IOpenFourRegistry(SRC_REGISTRY);
+            OpenFourTypes.Preset memory sp = srcReg.getPreset(SRC_BONDING_PRESET_ID);
+            address[12] memory roImpls = [
+                _implOf(SRC_REGISTRY),
+                _implOf(SRC_FEE_ROUTER),
+                _implOf(SRC_DEPLOYER),
+                _implOf(SRC_CORE),
+                _implOf(SRC_TOOLS),
+                srcReg.getTokenImpl(sp.tokenImplId).implementation,
+                srcReg.getModuleImplementation(keccak256("TOKEN_STANDARD")),
+                srcReg.getModuleImplementation(keccak256("VAULT_BASIC")),
+                srcReg.getModuleImplementation(keccak256("CURVE_BONDING")),
+                srcReg.getModuleImplementation(keccak256("MIGRATE_BONDING")),
+                wbnb,
+                PCS_V2_FACTORY
+            ];
+            for (uint256 i = 0; i < roImpls.length; i++) {
+                vm.etch(roImpls[i], roImpls[i].code);
+            }
+            vm.dumpState("../../evidence/gate1/.fork-150650540-state.json");
+            string memory addrsJson = string.concat(
+                "{",
+                '"registry":"', vm.toString(address(registry)), '",',
+                '"feeRouter":"', vm.toString(address(feeRouter)), '",',
+                '"createDeployer":"', vm.toString(address(createDeployer)), '",',
+                '"core":"', vm.toString(address(core)), '",',
+                '"tools":"', vm.toString(tools), '",',
+                '"wbnb":"', vm.toString(wbnb), '",',
+                '"poseidon2":"', vm.toString(address(poseidon2)), '",',
+                '"verifier":"', vm.toString(address(verifier)), '",',
+                '"bindingGuard":"', vm.toString(address(bindingGuard)), '",',
+                '"pool":"', vm.toString(address(pool)), '",',
+                '"tradeImpl":"', vm.toString(address(tradeImpl)), '",',
+                '"customImpl":"', vm.toString(address(customImpl)), '",',
+                '"validator":"', vm.toString(address(validator)), '"',
+                "}"
+            );
+            vm.writeFile("../../evidence/gate1/.fork-150650540-addrs.json", addrsJson);
+        }
     }
 
-    /// @notice PRO-01, PRO-02, PRO-04, PRO-06 Fork failure matrix:
-    ///         bad creation signature, expired validTimestamp, duplicate requestId, positive presaleQuote (OF-2),
-    ///         invalid quoteAsset, upper schedule bounds (> 7 days), non-Core hook rejection, createEnabled=false,
-    ///         post-bind Registry slot drift blocking join/finalize while keeping independent exits working, and N<3 cancel.
+    /// @notice PRO-01, PRO-02, PRO-04, PRO-06 Fork failure matrix with isolated fresh configs and exact revert selectors!
     function test_Fork_PRO01_PRO02_PRO04_PRO06_FailureMatrixAndRegistryDrift() public {
-        IZeroXFourCustomData.LaunchConfig memory okCfg = IZeroXFourCustomData.LaunchConfig({
-            pool: address(pool),
-            denomination: 0.05 ether,
-            capWei: 0.10 ether,
-            maxParticipants: 64,
-            startDelay: 0,
-            windowSeconds: 300,
-            graceSeconds: 3600,
-            maxPriceWeiPerToken: 1e15,
-            maxFeeBps: 500
-        });
-
         // 1) Invalid signer signature rejected
-        bytes memory argsBadSig =
-            _buildCreateArgs(6001, keccak256("s1"), 0.5 ether, okCfg, block.timestamp + 1 hours, 0, false, address(0), wbnb);
+        bytes memory argsBadSig = _buildCreateArgs(
+            6001, keccak256("s1"), 0.5 ether, _freshValidCfg(), block.timestamp + 1 hours, 0, false, address(0), wbnb
+        );
         bytes memory badSig = _signCreate(argsBadSig, creator, BAD_SIGNER_PK);
         vm.prank(creator);
-        vm.expectRevert();
+        vm.expectRevert(bytes("SignatureVerifier: invalid signature"));
         core.createToken(argsBadSig, badSig);
 
-        // 2) Expired validTimestamp rejected
-        bytes memory argsExpired =
-            _buildCreateArgs(6002, keccak256("s2"), 0.5 ether, okCfg, block.timestamp - 1, 0, false, address(0), wbnb);
+        // 2) Expired validTimestamp rejected with exact CoreErrRequestExpired
+        bytes memory argsExpired = _buildCreateArgs(
+            6002, keccak256("s2"), 0.5 ether, _freshValidCfg(), block.timestamp - 1, 0, false, address(0), wbnb
+        );
         bytes memory sigExpired = _signCreate(argsExpired, creator, SIGNER_PK);
         vm.prank(creator);
-        vm.expectRevert();
+        vm.expectRevert(IOpenFourErrors.CoreErrRequestExpired.selector);
         core.createToken(argsExpired, sigExpired);
 
         // 3) Wrong caller (sig for creator, submitted by alice) rejected
-        bytes memory argsWrongCaller =
-            _buildCreateArgs(6003, keccak256("s3"), 0.5 ether, okCfg, block.timestamp + 1 hours, 0, false, address(0), wbnb);
+        bytes memory argsWrongCaller = _buildCreateArgs(
+            6003, keccak256("s3"), 0.5 ether, _freshValidCfg(), block.timestamp + 1 hours, 0, false, address(0), wbnb
+        );
         bytes memory sigForCreator = _signCreate(argsWrongCaller, creator, SIGNER_PK);
         vm.prank(alice);
-        vm.expectRevert();
+        vm.expectRevert(bytes("SignatureVerifier: invalid signature"));
         core.createToken(argsWrongCaller, sigForCreator);
 
-        // 4) OF-2: Positive presaleQuote rejected by Trade lock!
+        // 4) OF-2: Positive presaleQuote rejected by exact Trade lock selector!
         bytes memory argsPresale = _buildCreateArgs(
-            6004, keccak256("s4"), 0.5 ether, okCfg, block.timestamp + 1 hours, 0.01 ether, false, address(0), wbnb
+            6004, keccak256("s4"), 0.5 ether, _freshValidCfg(), block.timestamp + 1 hours, 0.01 ether, false, address(0), wbnb
         );
         bytes memory sigPresale = _signCreate(argsPresale, creator, SIGNER_PK);
         vm.prank(creator);
-        vm.expectRevert();
+        vm.expectRevert(IOpenFourErrors.CoreErrTradeRejected.selector);
         core.createToken{value: 0.01 ether}(argsPresale, sigPresale);
 
-        // 5) Wrong quoteAsset rejected by validator
+        // 5) Wrong quoteAsset rejected by exact validator error
         bytes memory argsBadQuote = _buildCreateArgs(
-            6005, keccak256("s5"), 0.5 ether, okCfg, block.timestamp + 1 hours, 0, false, address(0), address(0x1234)
+            6005, keccak256("s5"), 0.5 ether, _freshValidCfg(), block.timestamp + 1 hours, 0, false, address(0), address(0x1234)
         );
         bytes memory sigBadQuote = _signCreate(argsBadQuote, creator, SIGNER_PK);
         vm.prank(creator);
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourPresetValidator.UnsupportedQuoteAsset.selector, address(0x1234)));
         core.createToken(argsBadQuote, sigBadQuote);
 
-        // 6) Schedule upper bounds (> 7 days) rejected by validator & CustomData
-        IZeroXFourCustomData.LaunchConfig memory overDelay = okCfg;
+        // 6) Isolated single-field schedule upper bounds (> 7 days) & cap upper bound -> exact validator errors!
+        IZeroXFourCustomData.LaunchConfig memory overDelay = _freshValidCfg();
         overDelay.startDelay = 7 days + 1;
         bytes memory argsDelay = _buildCreateArgs(
             6006, keccak256("s6"), 0.5 ether, overDelay, block.timestamp + 1 hours, 0, false, address(0), wbnb
         );
         bytes memory sigDelay = _signCreate(argsDelay, creator, SIGNER_PK);
         vm.prank(creator);
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourPresetValidator.InvalidSchedule.selector, uint64(300), uint64(3600)));
         core.createToken(argsDelay, sigDelay);
 
-        IZeroXFourCustomData.LaunchConfig memory overWin = okCfg;
+        IZeroXFourCustomData.LaunchConfig memory overWin = _freshValidCfg();
         overWin.windowSeconds = 7 days + 1;
-        bytes memory argsWin =
-            _buildCreateArgs(6007, keccak256("s7"), 0.5 ether, overWin, block.timestamp + 1 hours, 0, false, address(0), wbnb);
+        bytes memory argsWin = _buildCreateArgs(
+            6007, keccak256("s7"), 0.5 ether, overWin, block.timestamp + 1 hours, 0, false, address(0), wbnb
+        );
         bytes memory sigWin = _signCreate(argsWin, creator, SIGNER_PK);
         vm.prank(creator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(ZeroXFourPresetValidator.InvalidSchedule.selector, uint64(7 days + 1), uint64(3600))
+        );
         core.createToken(argsWin, sigWin);
 
-        IZeroXFourCustomData.LaunchConfig memory overGrace = okCfg;
+        IZeroXFourCustomData.LaunchConfig memory overGrace = _freshValidCfg();
         overGrace.graceSeconds = 7 days + 1;
         bytes memory argsGrace = _buildCreateArgs(
             6008, keccak256("s8"), 0.5 ether, overGrace, block.timestamp + 1 hours, 0, false, address(0), wbnb
         );
         bytes memory sigGrace = _signCreate(argsGrace, creator, SIGNER_PK);
         vm.prank(creator);
-        vm.expectRevert();
+        vm.expectRevert(
+            abi.encodeWithSelector(ZeroXFourPresetValidator.InvalidSchedule.selector, uint64(300), uint64(7 days + 1))
+        );
         core.createToken(argsGrace, sigGrace);
 
-        // 7) Valid launch created -> duplicate requestId rejected; non-Core afterHook/onMigrate rejected!
+        IZeroXFourCustomData.LaunchConfig memory overCap = _freshValidCfg();
+        overCap.capWei = uint256(64) * 0.05 ether + 1;
+        bytes memory argsCap = _buildCreateArgs(
+            6009, keccak256("s9"), 0.5 ether, overCap, block.timestamp + 1 hours, 0, false, address(0), wbnb
+        );
+        bytes memory sigCap = _signCreate(argsCap, creator, SIGNER_PK);
+        vm.prank(creator);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ZeroXFourPresetValidator.InvalidCap.selector,
+                uint256(64) * 0.05 ether + 1,
+                0.05 ether,
+                uint256(64) * 0.05 ether
+            )
+        );
+        core.createToken(argsCap, sigCap);
+
+        // 7) Valid launch created -> duplicate requestId rejected with exact CoreErrRequestAlreadyUsed!
         address tokCancel = _createWith(6010, keccak256("cancel"), 0.5 ether, 0.05 ether, 0.10 ether, 64);
         bytes memory dupArgs = _buildCreateArgs(
-            6010, keccak256("dup"), 0.5 ether, okCfg, block.timestamp + 1 hours, 0, false, address(0), wbnb
+            6010, keccak256("dup"), 0.5 ether, _freshValidCfg(), block.timestamp + 1 hours, 0, false, address(0), wbnb
         );
         bytes memory dupSig = _signCreate(dupArgs, creator, SIGNER_PK);
         vm.prank(creator);
-        vm.expectRevert();
+        vm.expectRevert(IOpenFourErrors.CoreErrRequestAlreadyUsed.selector);
         core.createToken(dupArgs, dupSig);
 
         // Create second launch to test PRO-02 createEnabled=false & post-bind Registry drift!
         address tokDrift = _createWith(6011, keccak256("drift"), 0.5 ether, 0.05 ether, 0.10 ether, 64);
 
-        // Turn createEnabled=false: new createToken MUST revert, while ALREADY-CREATED tokDrift still binds & joins!
+        // Turn createEnabled=false: new createToken MUST revert CoreErrPresetCreateDisabled, while tokDrift still binds & joins!
         OpenFourTypes.Preset memory disabledCreate = presetCfg;
         disabledCreate.createEnabled = false;
         registry.upsertPreset(disabledCreate);
 
-        bytes memory blockedNew =
-            _buildCreateArgs(6012, keccak256("new"), 0.5 ether, okCfg, block.timestamp + 1 hours, 0, false, address(0), wbnb);
+        bytes memory blockedNew = _buildCreateArgs(
+            6012, keccak256("new"), 0.5 ether, _freshValidCfg(), block.timestamp + 1 hours, 0, false, address(0), wbnb
+        );
         bytes memory blockedSig = _signCreate(blockedNew, creator, SIGNER_PK);
         vm.prank(creator);
-        vm.expectRevert();
+        vm.expectRevert(IOpenFourErrors.CoreErrPresetCreateDisabled.selector);
         core.createToken(blockedNew, blockedSig);
 
         vm.prank(alice);
@@ -655,8 +790,7 @@ contract ZeroXFourLaunchPoolForkTest is Test {
             })
         );
 
-        // Post-bind Registry preset slot drift (swap tradeModuleId to a newly registered v2 trade module) ->
-        // blocks join & finalize (at N>=3), while cancelExpired + refundFor STILL SUCCEED!
+        // Post-bind Registry preset slot drift blocks join & finalize (at N>=3), while cancelExpired + refundFor STILL SUCCEED!
         ZeroXFourTradeModule altTrade = new ZeroXFourTradeModule();
         bytes32 idTradeV2 = keccak256("TRADE_0XFOUR_V2_DRIFT");
         registry.upsertModule(
@@ -671,11 +805,11 @@ contract ZeroXFourLaunchPoolForkTest is Test {
         registry.upsertPreset(driftedPreset);
 
         vm.prank(trader);
-        vm.expectRevert(abi.encodeWithSelector(ZeroXFourLaunchPool.UntrustedToken.selector, "registry preset drifted"));
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourBindingGuard.UntrustedToken.selector, "registry preset drifted"));
         pool.join{value: 0.05 ether}(tokDrift, 222);
 
         vm.warp(stDrift.endTime);
-        vm.expectRevert(abi.encodeWithSelector(ZeroXFourLaunchPool.UntrustedToken.selector, "registry preset drifted"));
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourBindingGuard.UntrustedToken.selector, "registry preset drifted"));
         pool.finalize(tokDrift);
 
         // User exit rights remain 100% independent of Registry drift!
@@ -703,9 +837,8 @@ contract ZeroXFourLaunchPoolForkTest is Test {
         ZeroXFourLaunchPool.LaunchState memory stCancel = pool.getLaunch(tokCancel);
         assertEq(uint256(stCancel.status), uint256(ZeroXFourLaunchPool.Status.Cancelled));
         assertEq(IOpenFourVault(stCancel.vault).totalRaised(), 0);
-        // Market exit remains 0 after cancellation!
         vm.prank(trader);
-        vm.expectRevert();
+        vm.expectRevert(IOpenFourErrors.CoreErrBudgetNotExecutable.selector);
         core.buyByBudget{value: 0.01 ether}(tokCancel, 0.01 ether, 1, 0, "");
         uint256 a2 = alice.balance;
         uint256 b2 = bob.balance;
@@ -715,46 +848,33 @@ contract ZeroXFourLaunchPoolForkTest is Test {
         assertEq(bob.balance - b2, 0.05 ether);
     }
 
-    /// @notice PRO-08 Real OpenFour Fork full-tree (N=4096) boundary, real 4096th `join`, 4097th `LaunchFull`,
-    ///         real OpenFour `Core.buyByBudget` `finalize` gas (< 50% of 30M BSC block limit), and O(1) `refundFor`!
-    ///         Note: Full 4,096 sequential `join()` transactions with real Poseidon2 run in
-    ///         `ZeroXFourLaunchPoolUnitTest.test_PRO08_Full4096LeavesAndFinalizeGasUnder50Pct`; on remote RPC fork we
-    ///         execute real joins for leaves 0, 1, 2 and leaf 4095 (index 4095) while transparently advancing leaves
-    ///         3..4094 in local Pool storage to avoid 4,092 remote `eth_getAccount` HTTP round-trips (~15 min).
+    /// @notice PRO-08 Real OpenFour Fork FULL 4,096 sequential `join()` tree (ZERO `vm.store`!), independent
+    ///         4,096-leaf Merkle root verification, 4,097th `LaunchFull`, real OpenFour `Core.buyByBudget`
+    ///         `finalize` gas `< block.gaslimit / 2`, and O(1) `refundFor`!
     function test_Fork_PRO08_Full4096LeavesAndRealFinalizeGasUnder50Pct() public {
         address tok = _createWith(7001, keccak256("full4096"), 0.5 ether, 0.01 ether, 0.20 ether, 4096);
-        // Real sequential joins for leaves 0, 1, 2.
-        vm.prank(alice);
-        pool.join{value: 0.01 ether}(tok, 1);
-        vm.prank(bob);
-        pool.join{value: 0.01 ether}(tok, 2);
-        vm.prank(carol);
-        pool.join{value: 0.01 ether}(tok, 3);
+        uint256 lastJoinGas = 0;
 
-        // Transparently advance local Pool storage from N=3 -> N=4095 (4,092 synthetic tickets = 40.92 ether)
-        // so leaf index 4095 (4096th ticket) executes a REAL full 12-level Poseidon2 `join()` and `finalize()` runs
-        // against REAL OpenFour `Core.buyByBudget` with full 4,096-leaf accounting (`40.96 BNB` totalDeposited).
-        bytes32 launchBase = keccak256(abi.encode(tok, uint256(15))); // `_launches` mapping at storage slot 15
-        uint256 extraTickets = 4092;
-        uint256 extraWei = extraTickets * 0.01 ether;
-        // LaunchState slot +16 packs `uint16 maxFeeBps` (offset 0) and `uint16 participantCount` (offset 2 bytes = 16 bits).
-        uint256 slot16 = uint256(vm.load(address(pool), bytes32(uint256(launchBase) + 16)));
-        uint256 updatedSlot16 = (slot16 & 0xffff) | (uint256(4095) << 16);
-        vm.store(address(pool), bytes32(uint256(launchBase) + 16), bytes32(updatedSlot16));
-        // LaunchState slot +19 is `totalDeposited`.
-        vm.store(address(pool), bytes32(uint256(launchBase) + 19), bytes32(uint256(4095) * 0.01 ether));
-        // Slot 13 is `totalNativeLiability`.
-        uint256 curLiab = uint256(vm.load(address(pool), bytes32(uint256(13))));
-        vm.store(address(pool), bytes32(uint256(13)), bytes32(curLiab + extraWei));
-        vm.deal(address(pool), address(pool).balance + extraWei);
+        for (uint256 i = 0; i < 4096; i++) {
+            address u = address(uint160(0x300000 + i));
+            vm.deal(u, 0.01 ether);
+            vm.prank(u);
+            if (i == 4095) {
+                uint256 g0 = gasleft();
+                pool.join{value: 0.01 ether}(tok, i + 1);
+                lastJoinGas = g0 - gasleft();
+            } else {
+                pool.join{value: 0.01 ether}(tok, i + 1);
+            }
+        }
 
-        // Execute REAL 4,096th `join()` (index 4095, full 12-level Poseidon2 root update)!
-        uint256 joinGasBefore = gasleft();
-        vm.prank(trader);
-        pool.join{value: 0.01 ether}(tok, 4096);
-        uint256 lastJoinGas = joinGasBefore - gasleft();
-        assertEq(pool.getLaunch(tok).participantCount, 4096);
-        assertEq(pool.getLaunch(tok).totalDeposited, 40.96 ether);
+        ZeroXFourLaunchPool.LaunchState memory pre = pool.getLaunch(tok);
+        assertEq(pre.participantCount, 4096);
+        assertEq(pre.totalDeposited, 40.96 ether);
+
+        // Independently recompute the exact 4,096-leaf Poseidon2 Merkle root from scratch & assert bit-for-bit equality!
+        uint256 expectedRoot = _computeIndependentMerkleRoot(pre.domainLaunch, pre.tier, 4096);
+        assertEq(pre.currentRoot, expectedRoot, "PRO-08: real 4096-leaf fork root != independent root");
 
         // 4,097th MUST revert LaunchFull!
         vm.prank(creator);
@@ -765,42 +885,25 @@ contract ZeroXFourLaunchPoolForkTest is Test {
         uint256 gasBefore = gasleft();
         pool.finalize(tok);
         uint256 finalizeGas = gasBefore - gasleft();
+        uint256 blockGasLimit = vm.envOr("FORK_BLOCK_GAS_LIMIT", block.gaslimit);
+        assertGt(blockGasLimit, 0, "block.gaslimit must be > 0");
+        console2.log("PRO-08 REAL FORK block.gaslimit:", blockGasLimit);
         console2.log("PRO-08 REAL FORK last join gas (index 4095):", lastJoinGas);
         console2.log("PRO-08 REAL FORK finalize gas at N=4096:", finalizeGas);
-        assertLt(finalizeGas, 15_000_000, "PRO-08: real fork finalize gas >= 50% of 30M block limit");
+        assertLt(finalizeGas, blockGasLimit / 2, "PRO-08: real fork finalize gas >= 50% of fixed block.gaslimit");
+        assertLt(finalizeGas, 15_000_000, "PRO-08: real fork finalize gas >= 50% of 30M baseline");
 
-        // Verify exact 0-wei conservation at N=4096 and O(1) independent refund gas!
         ZeroXFourLaunchPool.LaunchState memory st = pool.getLaunch(tok);
+        assertEq(st.finalRoot, expectedRoot, "PRO-08: settled finalRoot != independent 4096-leaf root");
         assertEq(st.totalDeposited, st.netSpent + st.paidRefunds + st.dueRefunds + st.dustBnb, "PRO-08: D conservation");
         assertEq(st.tokensAcquired, st.claimedTokens + st.unclaimedTokens + st.dustToken, "PRO-08: T conservation");
+
+        address lastDepositor = address(uint160(0x300000 + 4095));
         uint256 refBefore = gasleft();
-        pool.refundFor(tok, trader);
+        pool.refundFor(tok, lastDepositor);
         uint256 refundGas = refBefore - gasleft();
         console2.log("PRO-08 REAL FORK single refundFor gas at N=4096:", refundGas);
         assertLt(refundGas, 200_000, "PRO-08: refundFor not O(1)");
-
-        // Write redacted Gate 1 fork summary (gitignored evidence/gate1/fork-summary.json).
-        string memory summary = string.concat(
-            "{\n",
-            '  "gate": "Gate 1 (Fork)",\n',
-            '  "forkBlock": 150650540,\n',
-            '  "realClaimVerifier": true,\n',
-            '  "forkLastJoinGasN4096": ',
-            vm.toString(lastJoinGas),
-            ",\n",
-            '  "forkFinalizeGasN4096": ',
-            vm.toString(finalizeGas),
-            ",\n",
-            '  "forkSingleRefundGasN4096": ',
-            vm.toString(refundGas),
-            ",\n",
-            '  "forkPro08Note": "Leaves 0..2 and 4095 executed via real join(); leaves 3..4094 preloaded in local Pool storage to avoid 4,092 remote RPC account round-trips; full 4,096 sequential real joins verified in Unit test_PRO08",\n',
-            '  "forkStatus": "PASS",\n',
-            '  "liveTestnetStatus": "NOT RUN",\n',
-            '  "browserStatus": "NOT RUN"\n',
-            "}\n"
-        );
-        vm.writeFile("../../evidence/gate1/fork-summary.json", summary);
     }
 
     /// @notice RES-08 Real OpenFour Fork WBNB fallback & double-failure atomic rollback!
@@ -823,9 +926,9 @@ contract ZeroXFourLaunchPoolForkTest is Test {
         uint256 r = st.refundPerTicket;
         assertGt(r, 0);
 
-        // Double failure: native BNB rejected AND real WBNB transfer reverts -> atomic rollback, liability preserved!
+        // Double failure: native BNB rejected AND real WBNB transfer reverts -> exact revert payload, atomic rollback!
         vm.mockCallRevert(wbnb, abi.encodeWithSelector(IERC20.transfer.selector, address(bad), r), "mock wbnb fail");
-        vm.expectRevert();
+        vm.expectRevert(bytes("mock wbnb fail"));
         pool.refundFor(tok, address(bad));
         assertFalse(pool.hasRefunded(tok, address(bad)));
         assertEq(pool.getLaunch(tok).dueRefunds, r * 3);

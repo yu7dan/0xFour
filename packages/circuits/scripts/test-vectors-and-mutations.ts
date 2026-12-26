@@ -304,6 +304,24 @@ function assertDeterministicMatch(actual: Record<string, unknown>, locked: Recor
   }
 }
 
+function assertCalldataMatchesPublicSignals(
+  calldata: SolidityCalldata,
+  publicSignals: string[],
+  label: string
+) {
+  assert.equal(calldata.pA.length, 2, `${label}.pA length`);
+  assert.equal(calldata.pB.length, 2, `${label}.pB length`);
+  assert.equal(calldata.pC.length, 2, `${label}.pC length`);
+  assert.equal(calldata.pubSignals.length, publicSignals.length, `${label}.pubSignals length`);
+  for (let i = 0; i < publicSignals.length; i++) {
+    assert.equal(
+      BigInt(calldata.pubSignals[i]!).toString(),
+      BigInt(publicSignals[i]!).toString(),
+      `${label}.pubSignals[${i}] mismatch vs publicSignals`
+    );
+  }
+}
+
 async function main() {
   const r1csPath = path.join(BUILD_DIR, "claim.r1cs");
   const wasmPath = path.join(BUILD_DIR, "claim_js/claim.wasm");
@@ -497,12 +515,12 @@ async function main() {
     publicSignals: prove4095.publicSignals,
   };
 
-  if (process.env.REGENERATE_VECTORS === "1") {
-    // Deterministic OpenFour BSC Testnet fork (block 150650540) Launch 1 & Launch 2 real Groth16 bundles!
-    const FORK_POOL = "0x9677DDc8b2AB7f639794083c2Bb98592e395e9C6";
-    const FORK_TOK1 = "0x22716B2729b92ebfa5764EC623470A033701555a";
-    const FORK_TOK2 = "0x45456Dd5daB1C0eD95eaE6fFc29e0558dB9122a2";
+  // Deterministic OpenFour BSC Testnet fork (block 150650540) Launch 1 & Launch 2 addresses!
+  const FORK_POOL = "0x862b588B014d3054B22165f4fc95E485E6b4B255";
+  const FORK_TOK1 = "0x22716B2729b92ebfa5764EC623470A033701555a";
+  const FORK_TOK2 = "0x45456Dd5daB1C0eD95eaE6fFc29e0558dB9122a2";
 
+  if (process.env.REGENERATE_VECTORS === "1") {
     const forkLaunch1 = await buildForkLaunchBundle(
       {
         fixtureId: "fork-block-150650540-launch1-oversubscribed",
@@ -577,7 +595,8 @@ async function main() {
     fs.writeFileSync(VECTORS_PATH, JSON.stringify(frozenBundle, null, 2) + "\n");
     console.log("Regenerated locked vectors/claim-v1-vectors.json");
   } else {
-    // STRICT VERIFICATION MODE: never mutate vectors; verify EVERY deterministic field AND EVERY frozen Groth16 proof!
+    // STRICT VERIFICATION MODE: never mutate vectors; verify EVERY deterministic field, calldata consistency,
+    // fork fixture counts/metadata, AND EVERY frozen Groth16 proof!
     assert(fs.existsSync(VECTORS_PATH), `Missing locked vectors at ${VECTORS_PATH}`);
     const locked = JSON.parse(fs.readFileSync(VECTORS_PATH, "utf8"));
     assert.equal(locked.zkeySha256, manifest.hashes.zkey, "Locked vectors zkeySha256 != manifest");
@@ -589,33 +608,66 @@ async function main() {
     assertDeterministicMatch(fix0.fixture, locked.fixtures.index0, "fixtures.index0");
     assertDeterministicMatch(index4095Fixture, locked.fixtures.index4095, "fixtures.index4095");
 
-    // Verify ALL frozen Groth16 proofs inside vectors/claim-v1-vectors.json against locked VK!
+    // Verify ALL frozen Groth16 proofs & calldata consistency for unit fixtures!
     for (const key of ["index2", "index2CompetingB2", "index0", "index4095"] as const) {
       const entry = locked.fixtures[key];
+      assertCalldataMatchesPublicSignals(entry.solidityCalldata, entry.publicSignals, `fixtures.${key}`);
       assert.equal(
         await snarkjs.groth16.verify(vk, entry.publicSignals, entry.proof),
         true,
         `Frozen Groth16 proof fixtures.${key} FAILED against locked VK!`
       );
     }
-    for (const launchKey of ["launch1", "launch2"] as const) {
-      const lf = locked.forkFixtures[launchKey];
+
+    // Explicitly verify Fork fixture counts, metadata, D_L, finalRoot, calldata consistency, and frozen proofs!
+    assert.equal(locked.forkFixtures.forkBlock, 150650540, "forkFixtures.forkBlock drift");
+    const expectedForkSpecs = [
+      { key: "launch1" as const, token: FORK_TOK1, launchId: 5001n, tier: 1, hasCompeting: true },
+      { key: "launch2" as const, token: FORK_TOK2, launchId: 5002n, tier: 2, hasCompeting: false },
+    ];
+    for (const spec of expectedForkSpecs) {
+      const lf = locked.forkFixtures[spec.key];
+      assert.equal(lf.chainId, "97", `${spec.key}.chainId`);
+      assert.equal(lf.pool.toLowerCase(), FORK_POOL.toLowerCase(), `${spec.key}.pool`);
+      assert.equal(lf.token.toLowerCase(), spec.token.toLowerCase(), `${spec.key}.token`);
+      assert.equal(lf.launchId, spec.launchId.toString(), `${spec.key}.launchId`);
+      assert.equal(lf.tier, spec.tier, `${spec.key}.tier`);
+      const expDL = hasher.domainLaunch(97n, FORK_POOL, spec.token, spec.launchId);
+      assert.equal(lf.D_L, expDL.toString(), `${spec.key}.D_L mismatch`);
+      assert.equal(lf.commitments.length, 3, `${spec.key}.commitments count`);
+      assert.equal(lf.leaves.length, 3, `${spec.key}.leaves count`);
+      assert.equal(lf.roots.length, 3, `${spec.key}.roots count`);
+      assert.equal(lf.claims.length, 3, `${spec.key}.claims count`);
+      assert.equal(lf.finalRoot, lf.roots[2], `${spec.key}.finalRoot != roots[2]`);
+
       for (let i = 0; i < lf.claims.length; i++) {
+        const c = lf.claims[i];
+        assertCalldataMatchesPublicSignals(c.solidityCalldata, c.publicSignals, `forkFixtures.${spec.key}.claims[${i}]`);
+        assert.equal(c.publicSignals[0], lf.finalRoot, `${spec.key}.claims[${i}] finalRoot mismatch`);
+        assert.equal(c.publicSignals[1], lf.D_L, `${spec.key}.claims[${i}] D_L mismatch`);
         assert.equal(
-          await snarkjs.groth16.verify(vk, lf.claims[i].publicSignals, lf.claims[i].proof),
+          await snarkjs.groth16.verify(vk, c.publicSignals, c.proof),
           true,
-          `Frozen fork proof ${launchKey}.claims[${i}] FAILED against locked VK!`
+          `Frozen fork proof ${spec.key}.claims[${i}] FAILED against locked VK!`
         );
       }
-      if (lf.competingClaim0) {
+      if (spec.hasCompeting) {
+        assert(lf.competingClaim0, `${spec.key}.competingClaim0 missing`);
+        assert.equal(lf.competingClaim0.nullifier, lf.claims[0].nullifier, "competingClaim0 nullifier mismatch");
+        assert.notEqual(lf.competingClaim0.recipient, lf.claims[0].recipient, "competingClaim0 recipient must differ");
+        assertCalldataMatchesPublicSignals(
+          lf.competingClaim0.solidityCalldata,
+          lf.competingClaim0.publicSignals,
+          `forkFixtures.${spec.key}.competingClaim0`
+        );
         assert.equal(
           await snarkjs.groth16.verify(vk, lf.competingClaim0.publicSignals, lf.competingClaim0.proof),
           true,
-          `Frozen fork proof ${launchKey}.competingClaim0 FAILED against locked VK!`
+          `Frozen fork proof ${spec.key}.competingClaim0 FAILED against locked VK!`
         );
       }
     }
-    console.log("Verified 100% of deterministic vectors & ALL 11 frozen Groth16 proofs against locked VK!");
+    console.log("Verified 100% of deterministic vectors, fork metadata/calldata, & ALL 11 frozen Groth16 proofs!");
   }
 
   console.log(

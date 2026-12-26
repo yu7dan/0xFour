@@ -6,25 +6,13 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IOpenFourCore} from "./openfour/interfaces/IOpenFourCore.sol";
 import {IOpenFourRegistry} from "./openfour/interfaces/IOpenFourRegistry.sol";
-import {IOpenFourToken} from "./openfour/interfaces/IOpenFourToken.sol";
-import {IOpenFourVault} from "./openfour/interfaces/IOpenFourVault.sol";
 import {IWrappedNative} from "./openfour/interfaces/IWrappedNative.sol";
-import {OpenFourTypes, ModuleEncodeSchema} from "./openfour/libraries/OpenFourTypes.sol";
 import {IZeroXFourCustomData} from "./interfaces/IZeroXFourCustomData.sol";
 import {IZeroXFourLaunchPool} from "./interfaces/IZeroXFourLaunchPool.sol";
 import {IClaimVerifier} from "./interfaces/IClaimVerifier.sol";
 import {IPoseidon2} from "./libraries/Poseidon2Bytecode.sol";
 import {ZeroXFourDomainHash} from "./libraries/ZeroXFourDomainHash.sol";
-
-interface IZeroXFourPresetValidatorView {
-    function trustedPool() external view returns (address);
-    function wrappedNative() external view returns (address);
-}
-
-interface IZeroXFourTradeView {
-    function boundToken() external view returns (address);
-    function fourCore() external view returns (address);
-}
+import {IZeroXFourBindingGuard} from "./ZeroXFourBindingGuard.sol";
 
 /// @title ZeroXFourLaunchPool
 /// @notice Production P0 Launch-Only private fair-launch pool for OpenFour & Four.meme:
@@ -183,6 +171,7 @@ contract ZeroXFourLaunchPool is ReentrancyGuard, IZeroXFourLaunchPool {
     address public immutable treasury;
     IPoseidon2 public immutable poseidon2;
     IClaimVerifier public immutable claimVerifier;
+    IZeroXFourBindingGuard public immutable bindingGuard;
 
     uint256[13] public merkleZeros;
     uint256 public totalNativeLiability;
@@ -202,20 +191,29 @@ contract ZeroXFourLaunchPool is ReentrancyGuard, IZeroXFourLaunchPool {
         uint256 trustedPresetId_,
         address treasury_,
         address poseidon2_,
-        address claimVerifier_
+        address claimVerifier_,
+        address bindingGuard_
     ) {
         if (
             registry_ == address(0) || core_ == address(0) || treasury_ == address(0) || poseidon2_ == address(0)
-                || claimVerifier_ == address(0)
+                || claimVerifier_ == address(0) || bindingGuard_ == address(0)
         ) revert ZeroAddress();
         registry = IOpenFourRegistry(registry_);
         core = IOpenFourCore(core_);
         wrappedNative = core.wrappedNative();
         if (wrappedNative == address(0)) revert ZeroAddress();
+        IZeroXFourBindingGuard guard = IZeroXFourBindingGuard(bindingGuard_);
+        if (
+            address(guard.registry()) != registry_ || address(guard.core()) != core_
+                || guard.trustedPresetId() != trustedPresetId_ || guard.wrappedNative() != wrappedNative
+                || address(guard.poseidon2()) != poseidon2_
+        ) revert UntrustedToken("bindingGuard mismatch");
+
         trustedPresetId = trustedPresetId_;
         treasury = treasury_;
         poseidon2 = IPoseidon2(poseidon2_);
         claimVerifier = IClaimVerifier(claimVerifier_);
+        bindingGuard = guard;
 
         uint256 z = 0;
         merkleZeros[0] = z;
@@ -248,287 +246,54 @@ contract ZeroXFourLaunchPool is ReentrancyGuard, IZeroXFourLaunchPool {
     }
 
     /// @notice Permissionlessly validates all 7 OpenFour slots, trusted Preset/validator, Vault binding & untouched
-    ///         inventory, and immutable CustomData rules, then initializes the empty Depth-12 Poseidon tree.
+    ///         inventory, and immutable CustomData rules via immutable `bindingGuard`, then initializes the empty tree.
     function bind(address token) public {
         LaunchState storage st = _launches[token];
         if (st.status != Status.Unbound) return;
 
-        (
-            ,
-            ,
-            uint256 presetId,
-            address rtToken,
-            ,
-            ,
-            uint256 maxSupply,
-            uint256 saleAmount,
-            ,
-            address quoteAsset,
-            address vault,
-            address curveModule,
-            address tradeModule,
-            address migrateModule,
-            address tokenModule,
-            address customData,
-            ,
-            bool exists,
-            bool paused,
-            bool antiSniperEnabled
-        ) = core.tokens(token);
-
-        if (!exists || rtToken != token) revert UntrustedToken("not in core");
-        if (paused) revert UntrustedToken("token paused");
-        if (presetId != trustedPresetId) revert UntrustedToken("wrong preset");
-        if (antiSniperEnabled) revert UntrustedToken("antiSniper enabled");
-        if (quoteAsset != wrappedNative) revert UntrustedToken("quote != WBNB");
-        if (
-            vault == address(0) || curveModule == address(0) || tradeModule == address(0)
-                || migrateModule == address(0) || tokenModule == address(0) || customData == address(0)
-        ) {
-            revert UntrustedToken("missing slot");
-        }
-        if (maxSupply <= saleAmount || saleAmount == 0) revert UntrustedToken("bad supply");
-
-        OpenFourTypes.Preset memory preset = registry.getPreset(trustedPresetId);
-        if (!preset.active || preset.validator == address(0) || preset.validator.code.length == 0) {
-            revert UntrustedToken("preset inactive or unvalidated");
-        }
-        if (
-            IZeroXFourPresetValidatorView(preset.validator).trustedPool() != address(this)
-                || IZeroXFourPresetValidatorView(preset.validator).wrappedNative() != wrappedNative
-        ) {
-            revert UntrustedToken("untrusted preset validator");
-        }
-        IOpenFourRegistry.TokenImplRecord memory tokRec = registry.getTokenImpl(preset.tokenImplId);
-        if (tokRec.implementation == address(0)) revert UntrustedToken("missing tokenImpl");
-
-        IOpenFourToken tok = IOpenFourToken(token);
-        if (
-            tok.vault() != vault || tok.curveModule() != curveModule || tok.tradeModule() != tradeModule
-                || tok.migrateModule() != migrateModule || tok.tokenModule() != tokenModule
-                || tok.customData() != customData
-        ) {
-            revert UntrustedToken("token slot mismatch");
-        }
-
-        _requireTokenMatchesImpl(token, tokRec, "token impl mismatch");
-        _requireModuleMatchesRegistry(
-            tokenModule, preset.tokenModuleId, IOpenFourRegistry.ModuleKind.Token, "token", false, "tokenModule mismatch"
-        );
-        _requireModuleMatchesRegistry(
-            vault, preset.vaultModuleId, IOpenFourRegistry.ModuleKind.Vault, "vault", false, "vaultModule mismatch"
-        );
-        _requireModuleMatchesRegistry(
-            curveModule, preset.curveModuleId, IOpenFourRegistry.ModuleKind.Curve, "curve", false, "curveModule mismatch"
-        );
-        _requireModuleMatchesRegistry(
-            tradeModule, preset.tradeModuleId, IOpenFourRegistry.ModuleKind.Trade, "trade", true, "tradeModule mismatch"
-        );
-        _requireModuleMatchesRegistry(
-            migrateModule,
-            preset.migrateModuleId,
-            IOpenFourRegistry.ModuleKind.Migrate,
-            "migrate",
-            false,
-            "migrateModule mismatch"
-        );
-        _requireModuleMatchesRegistry(
-            customData,
-            preset.customDataId,
-            IOpenFourRegistry.ModuleKind.CustomData,
-            "customData",
-            true,
-            "customDataModule mismatch"
-        );
-
-        (bytes8 tradeTag,,) = IOpenFourToken(tradeModule).descriptor();
-        (bytes8 customTag,,) = IOpenFourToken(customData).descriptor();
-        if (tradeTag != TRADE_TAG_ID || customTag != CUSTOM_DATA_TAG_ID) {
-            revert UntrustedToken("untrusted module tag");
-        }
-        if (
-            IZeroXFourTradeView(tradeModule).boundToken() != token
-                || IZeroXFourTradeView(tradeModule).fourCore() != address(core)
-        ) {
-            revert UntrustedToken("trade binding mismatch");
-        }
-
-        IOpenFourVault v = IOpenFourVault(vault);
-        if (v.tokenAddress() != token || v.fourCore() != address(core) || v.quoteAsset() != wrappedNative) {
-            revert UntrustedToken("vault binding mismatch");
-        }
-        if (v.phase() != OpenFourTypes.Phase.Trading) revert UntrustedToken("vault not Trading");
-        if (v.totalRaised() != 0 || v.remainingForSale() != saleAmount) revert UntrustedToken("vault inventory touched");
-
-        IZeroXFourCustomData cd = IZeroXFourCustomData(customData);
-        if (cd.token() != token || cd.core() != address(core) || cd.pool() != address(this)) {
-            revert UntrustedToken("customData mismatch");
-        }
-        if (cd.batchExecuted()) revert UntrustedToken("batch already executed");
-
-        (bool okReq, bytes memory reqData) = token.staticcall(abi.encodeWithSignature("requestId()"));
-        if (!okReq || reqData.length < 32) revert UntrustedToken("missing requestId");
-        uint256 launchId = abi.decode(reqData, (uint256));
-        if (launchId >= BN254_FR) revert UntrustedToken("launchId >= Fr");
-
-        uint256 dL = ZeroXFourDomainHash.domainLaunch(poseidon2, block.chainid, address(this), token, launchId);
-        bytes32 snapHash = _computePresetSnapshotHash(preset);
+        IZeroXFourBindingGuard.BoundLaunch memory b = bindingGuard.validateBind(address(this), token);
 
         st.status = Status.Active;
-        st.validator = preset.validator;
-        st.tokenModule = tokenModule;
-        st.vault = vault;
-        st.curveModule = curveModule;
-        st.tradeModule = tradeModule;
-        st.migrateModule = migrateModule;
-        st.customData = customData;
-        st.presetSnapshotHash = snapHash;
-        st.launchId = launchId;
-        st.domainLaunch = dL;
-        st.initialSaleAmount = saleAmount;
-        st.denomination = cd.denomination();
-        st.tier = cd.tier();
-        st.capWei = cd.capWei();
-        st.maxParticipants = cd.maxParticipants();
-        st.startTime = cd.startTime();
-        st.endTime = cd.endTime();
-        st.deadline = cd.deadline();
-        st.maxPriceWeiPerToken = cd.maxPriceWeiPerToken();
-        st.maxFeeBps = cd.maxFeeBps();
+        st.validator = b.validator;
+        st.tokenModule = b.tokenModule;
+        st.vault = b.vault;
+        st.curveModule = b.curveModule;
+        st.tradeModule = b.tradeModule;
+        st.migrateModule = b.migrateModule;
+        st.customData = b.customData;
+        st.presetSnapshotHash = b.presetSnapshotHash;
+        st.launchId = b.launchId;
+        st.domainLaunch = b.domainLaunch;
+        st.initialSaleAmount = b.initialSaleAmount;
+        st.denomination = b.denomination;
+        st.tier = b.tier;
+        st.capWei = b.capWei;
+        st.maxParticipants = b.maxParticipants;
+        st.startTime = b.startTime;
+        st.endTime = b.endTime;
+        st.deadline = b.deadline;
+        st.maxPriceWeiPerToken = b.maxPriceWeiPerToken;
+        st.maxFeeBps = b.maxFeeBps;
         st.currentRoot = merkleZeros[MERKLE_DEPTH];
 
-        emit Bound(token, launchId, dL, customData, vault);
-    }
-
-    function _requireTokenMatchesImpl(
-        address instance,
-        IOpenFourRegistry.TokenImplRecord memory tokRec,
-        string memory errMsg
-    ) internal view {
-        (bytes8 instTag,, string memory instVer) = IOpenFourToken(instance).descriptor();
-        (bytes8 implTag,,) = IOpenFourToken(tokRec.implementation).descriptor();
-        if (
-            instTag == bytes8(0) || instTag != implTag
-                || keccak256(bytes(instVer)) != keccak256(bytes(tokRec.version))
-        ) {
-            revert UntrustedToken(errMsg);
-        }
-    }
-
-    function _requireModuleMatchesRegistry(
-        address instance,
-        bytes32 moduleKey,
-        IOpenFourRegistry.ModuleKind expectedKind,
-        string memory expectedSchemaKind,
-        bool requireSchemaKind,
-        string memory errMsg
-    ) internal view {
-        IOpenFourRegistry.ModuleRecord memory rec = registry.getModule(moduleKey);
-        address impl = registry.getModuleImplementation(moduleKey);
-        if (!rec.active || impl == address(0) || rec.kind != expectedKind) revert UntrustedToken(errMsg);
-        (bytes8 instTag,, string memory instVer) = IOpenFourToken(instance).descriptor();
-        (bytes8 implTag,,) = IOpenFourToken(impl).descriptor();
-        if (
-            instTag == bytes8(0) || instTag != implTag
-                || keccak256(bytes(instVer)) != keccak256(bytes(rec.metadata.version))
-        ) {
-            revert UntrustedToken(errMsg);
-        }
-
-        (bool okSchema, bytes memory schemaData) = instance.staticcall(abi.encodeWithSignature("moduleEncodeSchema()"));
-        if (okSchema && schemaData.length > 0) {
-            ModuleEncodeSchema memory schema = abi.decode(schemaData, (ModuleEncodeSchema));
-            if (bytes(schema.kind).length > 0) {
-                if (keccak256(bytes(schema.kind)) != keccak256(bytes(expectedSchemaKind))) {
-                    revert UntrustedToken(errMsg);
-                }
-            } else if (requireSchemaKind) {
-                revert UntrustedToken(errMsg);
-            }
-        } else if (requireSchemaKind) {
-            revert UntrustedToken(errMsg);
-        }
-    }
-
-    function _moduleSnapshotWord(bytes32 moduleKey, IOpenFourRegistry.ModuleKind expectedKind)
-        internal
-        view
-        returns (bytes32)
-    {
-        IOpenFourRegistry.ModuleRecord memory rec = registry.getModule(moduleKey);
-        address impl = registry.getModuleImplementation(moduleKey);
-        if (!rec.active || impl == address(0) || rec.kind != expectedKind) {
-            revert UntrustedToken("registry module drifted");
-        }
-        return keccak256(abi.encode(moduleKey, uint8(rec.kind), impl, keccak256(bytes(rec.metadata.version))));
-    }
-
-    function _computePresetSnapshotHash(OpenFourTypes.Preset memory preset) internal view returns (bytes32) {
-        IOpenFourRegistry.TokenImplRecord memory tokRec = registry.getTokenImpl(preset.tokenImplId);
-        if (tokRec.implementation == address(0)) revert UntrustedToken("missing tokenImpl");
-        return keccak256(
-            abi.encode(
-                preset.validator,
-                preset.tokenImplId,
-                tokRec.implementation,
-                keccak256(bytes(tokRec.version)),
-                _moduleSnapshotWord(preset.tokenModuleId, IOpenFourRegistry.ModuleKind.Token),
-                _moduleSnapshotWord(preset.vaultModuleId, IOpenFourRegistry.ModuleKind.Vault),
-                _moduleSnapshotWord(preset.curveModuleId, IOpenFourRegistry.ModuleKind.Curve),
-                _moduleSnapshotWord(preset.tradeModuleId, IOpenFourRegistry.ModuleKind.Trade),
-                _moduleSnapshotWord(preset.migrateModuleId, IOpenFourRegistry.ModuleKind.Migrate),
-                _moduleSnapshotWord(preset.customDataId, IOpenFourRegistry.ModuleKind.CustomData)
-            )
-        );
+        emit Bound(token, b.launchId, b.domainLaunch, b.customData, b.vault);
     }
 
     function _requireLiveTradingPreconditions(address token, LaunchState storage st) internal view {
-        (
-            ,
-            ,
-            uint256 presetId,
-            address rtToken,
-            ,
-            ,
-            ,
-            ,
-            ,
-            address quoteAsset,
-            address vault,
-            address curveModule,
-            address tradeModule,
-            address migrateModule,
-            address tokenModule,
-            address customData,
-            ,
-            bool exists,
-            bool paused,
-            bool antiSniperEnabled
-        ) = core.tokens(token);
-
-        if (!exists || rtToken != token || paused) revert UntrustedToken("token unavailable or paused");
-        if (presetId != trustedPresetId || antiSniperEnabled || quoteAsset != wrappedNative) {
-            revert UntrustedToken("core config drifted");
-        }
-        if (
-            tokenModule != st.tokenModule || vault != st.vault || curveModule != st.curveModule
-                || tradeModule != st.tradeModule || migrateModule != st.migrateModule || customData != st.customData
-        ) {
-            revert UntrustedToken("slot drifted");
-        }
-        OpenFourTypes.Preset memory preset = registry.getPreset(trustedPresetId);
-        if (!preset.active) revert UntrustedToken("preset inactive");
-        if (preset.validator != st.validator) revert UntrustedToken("validator drifted");
-        if (_computePresetSnapshotHash(preset) != st.presetSnapshotHash) {
-            revert UntrustedToken("registry preset drifted");
-        }
-
-        IOpenFourVault v = IOpenFourVault(st.vault);
-        if (v.phase() != OpenFourTypes.Phase.Trading) revert UntrustedToken("vault not Trading");
-        if (v.totalRaised() != 0 || v.remainingForSale() != st.initialSaleAmount) {
-            revert UntrustedToken("vault inventory drifted");
-        }
-        if (IZeroXFourCustomData(st.customData).batchExecuted()) revert UntrustedToken("batch already executed");
+        bindingGuard.verifyLive(
+            token,
+            IZeroXFourBindingGuard.LiveSnapshot({
+                validator: st.validator,
+                tokenModule: st.tokenModule,
+                vault: st.vault,
+                curveModule: st.curveModule,
+                tradeModule: st.tradeModule,
+                migrateModule: st.migrateModule,
+                customData: st.customData,
+                presetSnapshotHash: st.presetSnapshotHash,
+                initialSaleAmount: st.initialSaleAmount
+            })
+        );
     }
 
     /// @notice Joins the launch with the fixed denomination `d` and an A-bound commitment `C_t = H(1001, D_L, A, s)`.

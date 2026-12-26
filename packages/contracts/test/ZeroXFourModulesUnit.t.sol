@@ -118,6 +118,20 @@ contract ZeroXFourModulesUnitTest is Test {
         );
         validator.validate(9004001, p);
 
+        // PRO-03: capWei > maxParticipants * denomination reverts!
+        bad = _validConfig();
+        bad.capWei = uint256(64) * 0.05 ether + 1;
+        p.customDataParams = abi.encode(bad);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ZeroXFourPresetValidator.InvalidCap.selector,
+                uint256(64) * 0.05 ether + 1,
+                0.05 ether,
+                uint256(64) * 0.05 ether
+            )
+        );
+        validator.validate(9004001, p);
+
         // Schedule upper bounds (> 7 days) revert in both Validator and CustomData!
         bad = _validConfig();
         bad.startDelay = 7 days + 1;

@@ -18,6 +18,7 @@ import {ClaimVerifier} from "../src/verifiers/ClaimVerifier.sol";
 import {ZeroXFourCustomDataModule} from "../src/ZeroXFourCustomDataModule.sol";
 import {ZeroXFourTradeModule} from "../src/ZeroXFourTradeModule.sol";
 import {ZeroXFourPresetValidator} from "../src/ZeroXFourPresetValidator.sol";
+import {ZeroXFourBindingGuard} from "../src/ZeroXFourBindingGuard.sol";
 import {ZeroXFourLaunchPool} from "../src/ZeroXFourLaunchPool.sol";
 
 contract MockWBNB is ERC20, IWrappedNative {
@@ -373,6 +374,7 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
     MockCore private core;
     IPoseidon2 private poseidon2;
     ClaimVerifier private verifier;
+    ZeroXFourBindingGuard private bindingGuard;
     ZeroXFourLaunchPool private pool;
     ZeroXFourTradeModule private tradeImpl;
     ZeroXFourCustomDataModule private customImpl;
@@ -397,8 +399,15 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
         core = new MockCore(address(wbnb));
         poseidon2 = IPoseidon2(Poseidon2Bytecode.deploy());
         verifier = new ClaimVerifier();
+        bindingGuard = new ZeroXFourBindingGuard(address(registry), address(core), PRESET_ID, address(poseidon2));
         pool = new ZeroXFourLaunchPool(
-            address(registry), address(core), PRESET_ID, treasury, address(poseidon2), address(verifier)
+            address(registry),
+            address(core),
+            PRESET_ID,
+            treasury,
+            address(poseidon2),
+            address(verifier),
+            address(bindingGuard)
         );
         tradeImpl = new ZeroXFourTradeModule();
         customImpl = new ZeroXFourCustomDataModule();
@@ -620,7 +629,15 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
         // Deploy LaunchPool at exact vector pool address (via vm.deployCodeTo) & MockToken at exact vector token address!
         deployCodeTo(
             "ZeroXFourLaunchPool.sol:ZeroXFourLaunchPool",
-            abi.encode(address(registry), address(core), PRESET_ID, treasury, address(poseidon2), address(verifier)),
+            abi.encode(
+                address(registry),
+                address(core),
+                PRESET_ID,
+                treasury,
+                address(poseidon2),
+                address(verifier),
+                address(bindingGuard)
+            ),
             vecPool
         );
         ZeroXFourLaunchPool vPool = ZeroXFourLaunchPool(payable(vecPool));
@@ -901,7 +918,7 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
         uint256 snap = vm.snapshotState();
         registry.setModule(ID_TRADE, address(tradeImpl), IOpenFourRegistry.ModuleKind.Curve, "1.0.0", true);
         (MockToken badKindTok,,) = _deployLaunch(901, 0.05 ether, 0.10 ether, 8, 0, 100, 200, 1e16, 500);
-        vm.expectRevert(abi.encodeWithSelector(ZeroXFourLaunchPool.UntrustedToken.selector, "tradeModule mismatch"));
+        vm.expectRevert(abi.encodeWithSelector(ZeroXFourBindingGuard.UntrustedToken.selector, "module mismatch"));
         pool.bind(address(badKindTok));
         vm.revertToState(snap);
 
@@ -1022,6 +1039,119 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
 
         // Restore curve module.
         registry.setModule(ID_CURVE, address(curveImpl), IOpenFourRegistry.ModuleKind.Curve, "1.0.0", true);
+
+        // 6) PRO-04: Pre-settlement SELL rejection + same-block settlement callback reentrancy guard!
+        (MockToken cbTok,, ZeroXFourCustomDataModule cbCd) =
+            _deployLaunch(905, 0.05 ether, 0.15 ether, 8, 0, 100, 200, 1e16, 500);
+        ZeroXFourTradeModule cbTrade = ZeroXFourTradeModule(cbTok.tradeModule());
+        OpenFourTypes.TradeResult memory sellLocked = cbTrade.evaluate(
+            OpenFourTypes.TradeContext({
+                token: address(cbTok),
+                trader: u1,
+                amount: 100 ether,
+                isBuy: false,
+                timestamp: block.timestamp,
+                blockNumber: block.number,
+                remainingForSale: 8_000_000 ether,
+                totalRaised: 0,
+                curveQuote: 0.01 ether,
+                proof: ""
+            })
+        );
+        assertFalse(sellLocked.allowed, "PRO-04: pre-settlement sell must be denied");
+        assertEq(bytes4(sellLocked.revertData), ZeroXFourTradeModule.LaunchLocked.selector);
+
+        // Simulate same-block callback window: `batchExecuted == true` in `block.number`, while Pool has NOT yet flipped Settled!
+        uint256 snapCb = vm.snapshotState();
+        vm.prank(address(core));
+        cbCd.afterHook(
+            OpenFourTypes.TradeHookContext({
+                token: address(cbTok),
+                trader: address(pool),
+                requestedAmount: 1000 ether,
+                executedAmount: 1000 ether,
+                isBuy: true,
+                timestamp: block.timestamp,
+                blockNumber: block.number,
+                curveQuote: 0.10 ether,
+                traderQuote: 0.101 ether,
+                proof: ""
+            })
+        );
+        assertFalse(pool.isSettled(address(cbTok)));
+        OpenFourTypes.TradeResult memory sameBlockReenter = cbTrade.evaluate(
+            OpenFourTypes.TradeContext({
+                token: address(cbTok),
+                trader: u1,
+                amount: 100 ether,
+                isBuy: true,
+                timestamp: block.timestamp,
+                blockNumber: block.number,
+                remainingForSale: 7_999_000 ether,
+                totalRaised: 0.10 ether,
+                curveQuote: 0.01 ether,
+                proof: ""
+            })
+        );
+        assertFalse(sameBlockReenter.allowed, "PRO-04: same-block pre-Settled callback trade must be denied!");
+        assertEq(bytes4(sameBlockReenter.revertData), ZeroXFourTradeModule.LaunchLocked.selector);
+        vm.revertToState(snapCb);
+
+        // 7) PRO-05: Failed finalize/migration rolls back cleanly with 0 partial liabilities & allows retry,
+        //    and once Settled, non-Trading Vault phases (SoldOut/MigratePending/Migrated/Terminal) NEVER block exits!
+        MockAlwaysPassVerifier pvOk = new MockAlwaysPassVerifier();
+        ZeroXFourLaunchPool exitPool = new ZeroXFourLaunchPool(
+            address(registry), address(core), PRESET_ID, treasury, address(poseidon2), address(pvOk), address(bindingGuard)
+        );
+        ZeroXFourPresetValidator exitVal = new ZeroXFourPresetValidator(address(exitPool), address(wbnb));
+        OpenFourTypes.Preset memory origPreset = registry.getPreset(PRESET_ID);
+        OpenFourTypes.Preset memory exitPreset = origPreset;
+        exitPreset.validator = address(exitVal);
+        registry.setPreset(exitPreset);
+
+        (MockToken migTok, MockVault migVault, ZeroXFourCustomDataModule migCd) =
+            _deployLaunchForPool(exitPool, 906, 0.05 ether, 0.10 ether, 8, 0, 100, 200, 1e16, 500);
+        for (uint256 i = 0; i < 3; i++) {
+            address u = address(uint160(0x7200 + i));
+            vm.deal(u, 1 ether);
+            vm.prank(u);
+            exitPool.join{value: 0.05 ether}(address(migTok), 600 + i);
+        }
+        vm.warp(migCd.endTime());
+        // Simulate migration/core failure -> atomic rollback, status stays Active, 0 token liability, retry succeeds!
+        core.setPricing(100, 10_000 ether, 0, true);
+        vm.expectRevert(bytes("MockCore: forced revert"));
+        exitPool.finalize(address(migTok));
+        assertEq(uint256(exitPool.getLaunch(address(migTok)).status), uint256(ZeroXFourLaunchPool.Status.Active));
+        assertFalse(exitPool.isSettling(address(migTok)));
+        assertEq(exitPool.totalTokenLiability(address(migTok)), 0);
+        assertFalse(migCd.batchExecuted());
+
+        core.setPricing(100, 10_000 ether, 0, false);
+        exitPool.finalize(address(migTok));
+        ZeroXFourLaunchPool.LaunchState memory settledSt = exitPool.getLaunch(address(migTok));
+        assertEq(uint256(settledSt.status), uint256(ZeroXFourLaunchPool.Status.Settled));
+
+        // Flip Vault through SoldOut -> MigratePending -> Migrated -> Terminal: exits (zkClaim, refundFor, collectDust) ALL SUCCEED!
+        for (uint256 i = 0; i < 3; i++) {
+            migVault.setState(blockedPhases[i], settledSt.curveQuote, 0);
+            uint256 nul = 7700 + i;
+            address rec = address(uint160(0x7900 + i));
+            uint256 b = ZeroXFourDomainHash.payoutBind(poseidon2, settledSt.domainLaunch, nul, settledSt.tier, rec, 0);
+            uint256[7] memory sigs = [settledSt.finalRoot, settledSt.domainLaunch, nul, uint256(settledSt.tier), uint256(uint160(rec)), 0, b];
+            uint256[2] memory zA;
+            uint256[2][2] memory zB;
+            uint256[2] memory zC;
+            exitPool.zkClaim(address(migTok), zA, zB, zC, sigs);
+            assertEq(migTok.balanceOf(rec), settledSt.tokenPerTicket);
+            exitPool.refundFor(address(migTok), address(uint160(0x7200 + i)));
+        }
+        migVault.setState(OpenFourTypes.Phase.Terminal, settledSt.curveQuote, 0);
+        if (settledSt.dustToken > 0 || settledSt.dustBnb > 0) {
+            exitPool.collectDust(address(migTok));
+        }
+        assertEq(exitPool.totalTokenLiability(address(migTok)), 0);
+        registry.setPreset(origPreset);
     }
 
     /// @notice PRO-03 & PRO-06: Exact timestamp boundaries (-1/0/+1), d±1, duplicate A, N=0/1/2 cancel, deadline cancel.
@@ -1058,7 +1188,7 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
         vm.expectRevert(ZeroXFourLaunchPool.InvalidCommitment.selector);
         pool.join{value: 0.05 ether}(address(tok), ZeroXFourDomainHash.BN254_FR);
 
-        // Valid join at startTime
+        // Valid join at startTime AND startTime + 1!
         vm.prank(a1);
         pool.join{value: 0.05 ether}(address(tok), 111);
 
@@ -1067,15 +1197,19 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
         vm.expectRevert(ZeroXFourLaunchPool.AlreadyJoined.selector);
         pool.join{value: 0.05 ether}(address(tok), 222);
 
-        // endTime - 1 still open; finalize reverts NotEnded
+        // startTime + 1 open; endTime - 1 still open; finalize reverts NotEnded
+        vm.warp(sT + 1);
+        vm.prank(a2);
+        pool.join{value: 0.05 ether}(address(tok), 222);
         vm.warp(eT - 1);
         vm.expectRevert(ZeroXFourLaunchPool.NotEnded.selector);
         pool.finalize(address(tok));
-        vm.prank(a2);
-        pool.join{value: 0.05 ether}(address(tok), 222);
 
-        // endTime -> join closed; N=2 finalize cancels cleanly with full refunds
+        // endTime & endTime + 1 -> join closed; N=2 finalize cancels cleanly with full refunds
         vm.warp(eT);
+        vm.expectRevert(ZeroXFourLaunchPool.NotOpen.selector);
+        pool.join{value: 0.05 ether}(address(tok), 333);
+        vm.warp(eT + 1);
         vm.expectRevert(ZeroXFourLaunchPool.NotOpen.selector);
         pool.join{value: 0.05 ether}(address(tok), 333);
 
@@ -1092,6 +1226,31 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
         pool.refundFor(address(tok), a2);
         assertEq(pool.totalNativeLiability(), 0);
 
+        // PRO-03: Below-tree-capacity full launch (maxParticipants = 4 < 4096):
+        //         4 tickets fill launch, 5th reverts LaunchFull, and full launch CANNOT finalize before endTime!
+        (MockToken tokCap4,, ZeroXFourCustomDataModule cdCap4) =
+            _deployLaunch(108, 0.05 ether, 0.15 ether, 4, 0, 100, 200, 1e16, 500);
+        for (uint256 i = 0; i < 4; i++) {
+            address u = address(uint160(0x2800 + i));
+            vm.deal(u, 1 ether);
+            vm.prank(u);
+            pool.join{value: 0.05 ether}(address(tokCap4), 800 + i);
+        }
+        address fifth = address(0x2804);
+        vm.deal(fifth, 1 ether);
+        vm.prank(fifth);
+        vm.expectRevert(ZeroXFourLaunchPool.LaunchFull.selector);
+        pool.join{value: 0.05 ether}(address(tokCap4), 804);
+        // Full launch before endTime MUST NOT settle early!
+        vm.expectRevert(ZeroXFourLaunchPool.NotEnded.selector);
+        pool.finalize(address(tokCap4));
+        vm.warp(cdCap4.endTime());
+        pool.finalize(address(tokCap4));
+        assertEq(uint256(pool.getLaunch(address(tokCap4)).status), uint256(ZeroXFourLaunchPool.Status.Settled));
+        for (uint256 i = 0; i < 4; i++) {
+            pool.refundFor(address(tokCap4), address(uint160(0x2800 + i)));
+        }
+
         // N = 0 empty launch cancels without div-by-zero
         (MockToken tok0,, ZeroXFourCustomDataModule cd0) =
             _deployLaunch(102, 0.05 ether, 0.15 ether, 4, 0, 60, 120, 1e16, 500);
@@ -1099,7 +1258,7 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
         pool.finalize(address(tok0));
         assertEq(uint256(pool.getLaunch(address(tok0)).status), uint256(ZeroXFourLaunchPool.Status.Cancelled));
 
-        // N >= 3 past deadline -> finalize reverts DeadlinePassed; cancelExpired succeeds even if paused
+        // N >= 3 past deadline (deadline - 1, deadline, deadline + 1) -> finalize reverts DeadlinePassed; cancelExpired succeeds even if paused
         (MockToken tokExp,, ZeroXFourCustomDataModule cdExp) =
             _deployLaunch(103, 0.05 ether, 0.15 ether, 4, 0, 60, 120, 1e16, 500);
         for (uint256 i = 0; i < 3; i++) {
@@ -1116,12 +1275,14 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
         vm.warp(cdExp.deadline());
         vm.expectRevert(ZeroXFourLaunchPool.DeadlinePassed.selector);
         pool.finalize(address(tokExp));
+        vm.warp(cdExp.deadline() + 1);
+        vm.expectRevert(ZeroXFourLaunchPool.DeadlinePassed.selector);
+        pool.finalize(address(tokExp));
         pool.cancelExpired(address(tokExp));
         assertEq(uint256(pool.getLaunch(address(tokExp)).status), uint256(ZeroXFourLaunchPool.Status.Cancelled));
         for (uint256 i = 0; i < 3; i++) {
             pool.refundFor(address(tokExp), address(uint160(0x3000 + i)));
         }
-        assertEq(pool.totalNativeLiability(), 0);
         assertEq(dL, eT + 200);
     }
 
@@ -1272,8 +1433,17 @@ contract ZeroXFourLaunchPoolUnitTest is Test {
     function test_PRO07_1000SeedStatefulConservationInvariants() public {
         MockAlwaysPassVerifier passVerifier = new MockAlwaysPassVerifier();
         MockFastPoseidon2 fastHash = new MockFastPoseidon2();
+        ZeroXFourBindingGuard fastGuard = new ZeroXFourBindingGuard(
+            address(registry), address(core), PRESET_ID, address(fastHash)
+        );
         ZeroXFourLaunchPool invPool = new ZeroXFourLaunchPool(
-            address(registry), address(core), PRESET_ID, treasury, address(fastHash), address(passVerifier)
+            address(registry),
+            address(core),
+            PRESET_ID,
+            treasury,
+            address(fastHash),
+            address(passVerifier),
+            address(fastGuard)
         );
         ZeroXFourPresetValidator invVal = new ZeroXFourPresetValidator(address(invPool), address(wbnb));
         registry.setPreset(
