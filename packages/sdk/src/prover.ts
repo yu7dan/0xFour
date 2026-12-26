@@ -22,6 +22,7 @@ export interface ProverWorkerRequest {
     wasmUri: string;
     wasmSha256: Hex;
     zkeyUri: string;
+    zkeyFallbackUri?: string;
     zkeySha256: Hex;
     vkUri: string;
     vkSha256: Hex;

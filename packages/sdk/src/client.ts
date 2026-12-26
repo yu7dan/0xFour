@@ -8,6 +8,7 @@ import {
   type Hash,
   type Hex,
   type PublicClient,
+  type TransactionReceipt,
 } from "viem";
 import { addressToField, DENOMINATIONS_WEI } from "@0xfour/circuits/constants";
 import { TicketMerkleTree } from "@0xfour/circuits/merkle";
@@ -1829,8 +1830,10 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
         manifest.assets?.wasmUri ?? resolveSiblingUri(config.manifest.uri, "claim.wasm");
       const zkeyUri =
         manifest.assets?.zkeyUri ??
-        manifest.setup?.phase2?.zkeyDownloadUrl ??
         resolveSiblingUri(config.manifest.uri, "claim_final.zkey");
+      const zkeyFallbackUri = manifest.assets?.zkeyUri
+        ? undefined
+        : manifest.setup?.phase2?.zkeyDownloadUrl;
       const vkUri =
         manifest.assets?.vkUri ??
         resolveSiblingUri(config.manifest.uri, "claim_verification_key.json");
@@ -1858,6 +1861,7 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
             wasmUri,
             wasmSha256: manifest.hashes.wasm,
             zkeyUri,
+            ...(zkeyFallbackUri ? { zkeyFallbackUri } : {}),
             zkeySha256: manifest.hashes.zkey,
             vkUri,
             vkSha256: manifest.hashes.verificationKey,
@@ -1970,9 +1974,17 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
         op?.onProgress?.("broadcast", txHash);
         op?.onProgress?.("confirming", txHash);
         try {
-          const { confirmedBlock } = await rpc.waitForThreeConfirmations(txHash, {
+          const { receipt, confirmedBlock } = await rpc.waitForThreeConfirmations(txHash, {
             signal: op?.signal,
           });
+          if (!receiptHasMatchingClaimedLog(receipt, poolAddress, token, nullifier, recipient)) {
+            const reconciled = await reconcileExistingClaim(token, nullifier, recipient, op?.signal);
+            if (reconciled) {
+              op?.onProgress?.("done", reconciled.hash);
+              return reconciled;
+            }
+            throw new SdkClientError("relayUnavailable", { retryable: true, txHash });
+          }
           op?.onProgress?.("done", txHash);
           return { hash: txHash, block: confirmedBlock };
         } catch (err) {
@@ -2018,9 +2030,17 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
 
       op?.onProgress?.("broadcast", hash);
       op?.onProgress?.("confirming", hash);
-      const { confirmedBlock } = await rpc.waitForThreeConfirmations(hash, {
+      const { receipt, confirmedBlock } = await rpc.waitForThreeConfirmations(hash, {
         signal: op?.signal,
       });
+      if (!receiptHasMatchingClaimedLog(receipt, poolAddress, token, nullifier, recipient)) {
+        const reconciled = await reconcileExistingClaim(token, nullifier, recipient, op?.signal);
+        if (reconciled) {
+          op?.onProgress?.("done", reconciled.hash);
+          return reconciled;
+        }
+        throw new SdkClientError("reverted", { retryable: false, txHash: hash });
+      }
       op?.onProgress?.("done", hash);
       return { hash, block: confirmedBlock };
     },
@@ -2265,6 +2285,43 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
   }
 
   return sdk;
+}
+
+function receiptHasMatchingClaimedLog(
+  receipt: TransactionReceipt,
+  poolAddress: Address,
+  token: Address,
+  nullifier: bigint,
+  recipient: Address
+): boolean {
+  for (const log of receipt.logs ?? []) {
+    if (!log.address || log.address.toLowerCase() !== poolAddress.toLowerCase()) continue;
+    try {
+      const decoded = decodeEventLog({
+        abi: POOL_ABI,
+        data: log.data,
+        topics: log.topics,
+      });
+      if (decoded.eventName !== "Claimed") continue;
+      const args = decoded.args as unknown as {
+        token: Address;
+        nullifier: bigint;
+        recipient: Address;
+        amount: bigint;
+      };
+      if (
+        getAddress(args.token).toLowerCase() === token.toLowerCase() &&
+        BigInt(args.nullifier) === nullifier &&
+        getAddress(args.recipient).toLowerCase() === recipient.toLowerCase() &&
+        BigInt(args.amount) > 0n
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore unrelated logs from the pool contract.
+    }
+  }
+  return false;
 }
 
 function verifyAndExtractCreateFee(

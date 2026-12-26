@@ -96,22 +96,49 @@ export function buildWebSdk(cfg: WebRuntimeConfig, wallet?: WalletClient): SDK {
         const err = await res.json().catch(() => ({ error: `Relay error ${res.status}` }));
         throw new Error((err as { error?: string }).error || `Relay error ${res.status}`);
       }
-      const data = (await res.json()) as { jobId?: string; txHash?: `0x${string}`; state?: string };
-      if (data.txHash && data.txHash !== ZERO_HASH) {
+      const data = (await res.json()) as {
+        jobId?: string;
+        txHash?: `0x${string}`;
+        state?: string;
+        error?: string;
+      };
+      // ALWAYS inspect job state BEFORE trusting txHash!
+      if (data.state === "failed") {
+        throw new Error(data.error || "relay_failed");
+      }
+      const isBroadcastState =
+        data.state === "broadcast" ||
+        data.state === "confirmed" ||
+        (res.status === 200 && !data.state);
+      if (isBroadcastState && data.txHash && data.txHash !== ZERO_HASH) {
         return data.txHash;
       }
-      if (res.status === 202 && data.jobId) {
+      if (
+        (res.status === 202 ||
+          data.state === "queued" ||
+          data.state === "reserved" ||
+          data.state === "retryable" ||
+          data.state === "pendingUnknown") &&
+        data.jobId
+      ) {
         op?.onProgress?.("queued");
         const statusBase = url.replace(/\/+$/, "");
         const deadline = Date.now() + 90_000;
         while (Date.now() < deadline) {
           if (op?.signal?.aborted) throw new Error("relay_aborted");
           await new Promise((r) => setTimeout(r, 1500));
+          if (op?.signal?.aborted) throw new Error("relay_aborted");
           const poll = await fetch(`${statusBase}/${data.jobId}`, { signal: op?.signal });
           if (!poll.ok) throw new Error(`Relay poll error ${poll.status}`);
           const st = (await poll.json()) as { state: string; txHash?: `0x${string}`; error?: string };
-          if (st.txHash && st.txHash !== ZERO_HASH) return st.txHash;
           if (st.state === "failed") throw new Error(st.error || "relay_failed");
+          if (
+            (st.state === "broadcast" || st.state === "confirmed") &&
+            st.txHash &&
+            st.txHash !== ZERO_HASH
+          ) {
+            return st.txHash;
+          }
         }
         throw new Error("relay_poll_timeout");
       }

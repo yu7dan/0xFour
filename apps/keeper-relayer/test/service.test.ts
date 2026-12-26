@@ -196,7 +196,8 @@ describe("RES-06 & RES-07: Durable Keeper/Relayer Concurrency, Nonce Reconciliat
   it("RES-06: crash before/after broadcast reconciles on restart with SAME nonce (gas-bump replacement, zero new nonce)", async () => {
     const dbPath = makeTempDbPath();
     const encKey = deriveAesKey("0x" + "cd".repeat(32));
-    const store1 = new DurableJobStore({ dbPath, encryptionKey: encKey });
+    let clockMs = 1_000_000;
+    const store1 = new DurableJobStore({ dbPath, encryptionKey: encKey, nowMs: () => clockMs });
     const chain = new MockRelayerChain();
     chain.autoConfirm = false;
     chain.failNextBroadcast = true; // Simulate crash/disconnect during first broadcast!
@@ -208,6 +209,8 @@ describe("RES-06 & RES-07: Durable Keeper/Relayer Concurrency, Nonce Reconciliat
       limiter: new SlidingWindowLimiter(),
       chain,
       instanceId: "before-crash",
+      leaseMs: 30_000,
+      nowMs: () => clockMs,
     });
 
     await svc1.handleSubmission(makeValidPayload(500n, 1), "192.168.1.5");
@@ -216,7 +219,7 @@ describe("RES-06 & RES-07: Durable Keeper/Relayer Concurrency, Nonce Reconciliat
     store1.close();
 
     // Restart new instance pointing at same SQLite DB
-    const store2 = new DurableJobStore({ dbPath, encryptionKey: encKey });
+    const store2 = new DurableJobStore({ dbPath, encryptionKey: encKey, nowMs: () => clockMs });
     const svc2 = new RelayerService({
       chainId: CHAIN_ID,
       pool: POOL,
@@ -224,9 +227,16 @@ describe("RES-06 & RES-07: Durable Keeper/Relayer Concurrency, Nonce Reconciliat
       limiter: new SlidingWindowLimiter(),
       chain,
       instanceId: "after-restart",
+      leaseMs: 30_000,
+      nowMs: () => clockMs,
     });
 
-    // Reconcile with gas bump -> MUST reuse nonce 0 with gasBumpLevel 1 (NOT allocate nonce 1!)
+    // While previous instance's 30s lease is still active, svc2 MUST NOT duplicate-broadcast
+    await svc2.reconcileInFlight({ replaceStuckWithGasBump: true });
+    expect(chain.broadcasts.length).toBe(0);
+
+    // Once the crashed instance's lease expires -> svc2 atomically acquires recovery lease & reuses nonce 0 with gasBumpLevel 1!
+    clockMs += 31_000;
     await svc2.reconcileInFlight({ replaceStuckWithGasBump: true });
     expect(chain.broadcasts.length).toBe(1);
     expect(chain.broadcasts[0]?.nonce).toBe(0);

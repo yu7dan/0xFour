@@ -6,7 +6,7 @@
 import { encodeFunctionData, getAddress, type Address, type Hash, type Hex } from "viem";
 import { POOL_ABI } from "@0xfour/sdk";
 import { sha256HexString } from "./crypto.js";
-import { DurableJobStore, type JobRecord } from "./store.js";
+import { DurableJobStore, sanitizeErrorMessage, type JobRecord } from "./store.js";
 
 export type KeeperAction =
   | { kind: "finalize"; token: Address }
@@ -34,6 +34,8 @@ export class KeeperService {
   private readonly chain: KeeperChainAdapter;
   private readonly instanceId: string;
   private readonly leaseMs: number;
+  private readonly stuckReplaceMs: number;
+  private readonly nowMs: () => number;
 
   constructor(opts: {
     chainId: number;
@@ -42,6 +44,8 @@ export class KeeperService {
     chain: KeeperChainAdapter;
     instanceId: string;
     leaseMs?: number;
+    stuckReplaceMs?: number;
+    nowMs?: () => number;
   }) {
     this.chainId = opts.chainId;
     this.pool = getAddress(opts.pool);
@@ -49,6 +53,8 @@ export class KeeperService {
     this.chain = opts.chain;
     this.instanceId = opts.instanceId;
     this.leaseMs = opts.leaseMs ?? 30_000;
+    this.stuckReplaceMs = opts.stuckReplaceMs ?? 60_000;
+    this.nowMs = opts.nowMs ?? (() => Date.now());
   }
 
   enqueueAction(action: KeeperAction): "enqueued" | "duplicate" | "queue_full" {
@@ -120,8 +126,14 @@ export class KeeperService {
   }
 
   private async executeJob(job: JobRecord, gasBumpLevel: number): Promise<void> {
+    let version = job.version;
     if (job.nonce === null) {
-      this.store.markState(job.id, "failed", { lastError: "missing_nonce", clearLease: true });
+      this.store.markState(job.id, "failed", {
+        lastError: "missing_nonce",
+        clearLease: true,
+        expectedVersion: version,
+        expectedLeaseOwner: this.instanceId,
+      });
       return;
     }
     try {
@@ -132,34 +144,68 @@ export class KeeperService {
         nonce: job.nonce,
         gasBumpLevel,
       });
-      this.store.recordSignedTx(job.id, txHash, { ...job.payload, signedTx });
+      const rec = this.store.recordSignedTx(
+        job.id,
+        txHash,
+        { ...job.payload, signedTx },
+        { expectedVersion: version, expectedLeaseOwner: this.instanceId }
+      );
+      if (!rec.ok) return;
+      version = rec.version;
+
       await this.chain.broadcastRawTransaction(signedTx);
-      this.store.markState(job.id, "broadcast", { txHash });
+      this.store.markState(job.id, "broadcast", {
+        txHash,
+        expectedVersion: version,
+        expectedLeaseOwner: this.instanceId,
+      });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "keeper_broadcast_error";
-      this.store.markState(job.id, "pendingUnknown", { lastError: msg });
+      const msg = sanitizeErrorMessage(err) || "keeper_broadcast_error";
+      this.store.markState(job.id, "pendingUnknown", {
+        lastError: msg,
+        expectedVersion: version,
+        expectedLeaseOwner: this.instanceId,
+      });
     }
   }
 
   async reconcileInFlight(opts?: { replaceStuckWithGasBump?: boolean }): Promise<void> {
-    const jobs = this.store.listByQueueAndStates("keeper", [
-      "reserved",
-      "broadcast",
-      "pendingUnknown",
-    ]);
+    const jobs = this.store.claimRecoveryJobs({
+      queue: "keeper",
+      leaseOwner: this.instanceId,
+      leaseMs: this.leaseMs,
+      states: ["reserved", "broadcast", "pendingUnknown"],
+    });
     for (const job of jobs) {
+      const fence = { expectedVersion: job.version, expectedLeaseOwner: this.instanceId };
       if (job.txHash) {
         const st = await this.chain.getReceiptStatus(job.txHash);
         if (st === "confirmed") {
-          this.store.markState(job.id, "confirmed", { clearLease: true });
+          this.store.markState(job.id, "confirmed", { clearLease: true, ...fence });
           continue;
         }
         if (st === "reverted") {
-          this.store.markState(job.id, "failed", { lastError: "reverted", clearLease: true });
+          this.store.markState(job.id, "failed", { lastError: "reverted", clearLease: true, ...fence });
           continue;
         }
       }
-      if (!job.txHash || opts?.replaceStuckWithGasBump) {
+      const ageMs = this.nowMs() - job.createdAtMs;
+      const shouldReplaceWithGasBump = Boolean(opts?.replaceStuckWithGasBump) || ageMs >= this.stuckReplaceMs;
+
+      if (job.state === "pendingUnknown" && job.payload.signedTx && job.txHash && !shouldReplaceWithGasBump) {
+        try {
+          await this.chain.broadcastRawTransaction(job.payload.signedTx);
+          this.store.markState(job.id, "broadcast", { txHash: job.txHash, ...fence });
+        } catch (err) {
+          this.store.markState(job.id, "pendingUnknown", {
+            lastError: sanitizeErrorMessage(err) || "keeper_rebroadcast_error",
+            ...fence,
+          });
+        }
+        continue;
+      }
+
+      if (!job.txHash || !job.payload.signedTx || shouldReplaceWithGasBump) {
         await this.executeJob(job, job.txHash ? 1 : 0);
       }
     }
@@ -180,12 +226,16 @@ export interface KeeperScannerAdapter {
   getLaunchState(token: Address): Promise<KeeperScanLaunchState | null>;
   getJoinedParticipants(token: Address): Promise<readonly Address[]>;
   hasRefunded(token: Address, participant: Address): Promise<boolean>;
+  /** Optional eth_call pre-simulation before enqueueing to prevent spamming guaranteed-reverting txs. */
+  simulateAction?(action: KeeperAction): Promise<{ ok: boolean; reason?: string }>;
 }
 
 /**
  * Autonomous production Keeper scanner:
- * Discovers all launches (including 0-ticket launches), enqueues `finalize` / `cancelExpired`
- * on window close or expiry, and computes per-address `Joined \ Refunded` diffs for `refundFor`.
+ * Discovers all launches (including 0-ticket launches), matches exact contract timing:
+ * - `endTime <= t < deadline` -> `finalize(token)` for ALL N (including 0..2 tickets which cancels cleanly)
+ * - `t >= deadline` -> `cancelExpired(token)`
+ * - Settled/Cancelled with `dueRefunds > 0` -> per-address `Joined \ Refunded` diffs for `refundFor`
  */
 export class KeeperScanner {
   private readonly keeper: KeeperService;
@@ -195,6 +245,18 @@ export class KeeperScanner {
   constructor(opts: { keeper: KeeperService; adapter: KeeperScannerAdapter }) {
     this.keeper = opts.keeper;
     this.adapter = opts.adapter;
+  }
+
+  private async tryEnqueue(action: KeeperAction): Promise<boolean> {
+    if (this.adapter.simulateAction) {
+      try {
+        const sim = await this.adapter.simulateAction(action);
+        if (!sim.ok) return false;
+      } catch {
+        return false;
+      }
+    }
+    return this.keeper.enqueueAction(action) === "enqueued";
   }
 
   async scanAndProcess(): Promise<{
@@ -221,15 +283,15 @@ export class KeeperScanner {
         }
         if (!st) continue;
 
-        // Unbound (0 tickets) or Active launch past endTime
+        // Exact contract rules (`ZeroXFourLaunchPool.sol:351-367, 496-502`):
+        // - endTime <= t < deadline -> ALWAYS call finalize() (cancels cleanly when N < 3, settles when N >= 3)
+        // - t >= deadline -> call cancelExpired()
         if ((st.status === 0 || st.status === 1) && st.endTime > 0 && nowSec >= st.endTime) {
-          if (st.participantCount >= 3 && nowSec <= st.deadline) {
-            const res = this.keeper.enqueueAction({ kind: "finalize", token });
-            if (res === "enqueued") enqueued++;
-          } else if (st.participantCount < 3 || nowSec > st.deadline) {
-            const res = this.keeper.enqueueAction({ kind: "cancelExpired", token });
-            if (res === "enqueued") enqueued++;
-          }
+          const action: KeeperAction =
+            st.deadline > 0 && nowSec >= st.deadline
+              ? { kind: "cancelExpired", token }
+              : { kind: "finalize", token };
+          if (await this.tryEnqueue(action)) enqueued++;
           continue;
         }
 
@@ -250,8 +312,9 @@ export class KeeperScanner {
             try {
               const already = await this.adapter.hasRefunded(token, p);
               if (!already) {
-                const res = this.keeper.enqueueAction({ kind: "refundFor", token, participant: p });
-                if (res === "enqueued") enqueued++;
+                if (await this.tryEnqueue({ kind: "refundFor", token, participant: p })) {
+                  enqueued++;
+                }
               }
             } catch {
               // skip on transient RPC error; next scan tick will retry

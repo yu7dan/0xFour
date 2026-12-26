@@ -2,8 +2,15 @@ import React, { useEffect, useRef, useState } from "react";
 import { isAddress, type Address, type Hash } from "viem";
 import type { Hygiene, LocalHandle, RecoveryCode, RelayRequest, SDK } from "@0xfour/sdk";
 import { explorerTx, shortAddr } from "../lib/marketApi.js";
-import { decryptVoucherFile } from "../lib/voucherCrypto.js";
+import { decryptVoucherFile, MAX_VOUCHER_FILE_BYTES } from "../lib/voucherCrypto.js";
 import { Icon } from "./UI.js";
+
+function getErrorCode(err: unknown): string | undefined {
+  if (err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string") {
+    return (err as { code: string }).code;
+  }
+  return undefined;
+}
 
 export function ClaimPanel({
   sdk,
@@ -41,6 +48,8 @@ export function ClaimPanel({
   const handleRef = useRef<LocalHandle | null>(null);
   const proofRef = useRef<RelayRequest | null>(null);
   const provedRecipientRef = useRef<string>("");
+  const opEpochRef = useRef(0);
+  const opAbortRef = useRef<AbortController | null>(null);
 
   function releaseHandle() {
     if (handleRef.current) {
@@ -51,20 +60,50 @@ export function ClaimPanel({
     provedRecipientRef.current = "";
   }
 
+  function cancelActiveOp() {
+    opEpochRef.current += 1;
+    if (opAbortRef.current) {
+      opAbortRef.current.abort();
+      opAbortRef.current = null;
+    }
+  }
+
+  // Strictly cancel in-flight async proving/submission, release handles, and clear sensitive voucher plaintext
+  // whenever target token/sdk changes or the component unmounts.
   useEffect(() => {
+    cancelActiveOp();
     releaseHandle();
+    setVoucherInput("");
+    setFilePass("");
+    setShowFileImport(false);
+    setRecipient("");
     setHygiene(null);
     setCheckedRecipient("");
     setAmberAck(false);
     setRelayFailed(false);
     setDirectAck(false);
     setClaimedTx(null);
-    return () => releaseHandle();
+    setBusy(false);
+    setChecking(false);
+    setStage("");
+    return () => {
+      cancelActiveOp();
+      releaseHandle();
+    };
   }, [token, sdk]);
 
   async function handleImportEncryptedFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (busy) {
+      e.target.value = "";
+      return;
+    }
+    if (file.size > MAX_VOUCHER_FILE_BYTES) {
+      notify(l("Encrypted voucher file is too large (max 16 KB).", "加密领币券文件过大（最大 16 KB）。"), "err");
+      e.target.value = "";
+      return;
+    }
     if (filePass.length < 6) {
       notify(
         l(
@@ -79,6 +118,9 @@ export function ClaimPanel({
     try {
       const text = await file.text();
       const code = await decryptVoucherFile(text, filePass);
+      releaseHandle();
+      setRelayFailed(false);
+      setDirectAck(false);
       setVoucherInput(code);
       setFilePass("");
       setShowFileImport(false);
@@ -91,6 +133,7 @@ export function ClaimPanel({
   }
 
   async function runHygieneCheck(addrRaw: string) {
+    if (busy) return;
     const trimmed = addrRaw.trim();
     if (!isAddress(trimmed)) {
       setHygiene(null);
@@ -98,20 +141,28 @@ export function ClaimPanel({
       notify(l("Enter a valid 0x recipient address.", "请输入有效的 0x 新收币地址。"), "err");
       return;
     }
+    cancelActiveOp();
+    const epoch = opEpochRef.current;
+    const ac = new AbortController();
+    opAbortRef.current = ac;
+
     setChecking(true);
     setAmberAck(false);
     try {
-      const res = await sdk.hygiene(token, trimmed);
+      const res = await sdk.hygiene(token, trimmed, { signal: ac.signal });
+      if (epoch !== opEpochRef.current || ac.signal.aborted) return;
       setHygiene(res);
       setCheckedRecipient(trimmed.toLowerCase());
     } catch (err) {
+      if (epoch !== opEpochRef.current || ac.signal.aborted) return;
       notify(err instanceof Error ? err.message : l("Recipient check failed", "收币地址体检失败"), "err");
     } finally {
-      setChecking(false);
+      if (epoch === opEpochRef.current) setChecking(false);
     }
   }
 
   async function submitClaim(mode: "relay" | "direct") {
+    if (busy) return;
     const code = voucherInput.trim();
     const rec = recipient.trim();
     if (!code.startsWith("0x4-v1-")) {
@@ -123,13 +174,19 @@ export function ClaimPanel({
       return;
     }
 
+    cancelActiveOp();
+    const epoch = opEpochRef.current;
+    const ac = new AbortController();
+    opAbortRef.current = ac;
+
     setBusy(true);
     try {
       setStage(l("Checking recipient privacy hygiene...", "正在体检收币地址隐私状态..."));
       const h =
         hygiene && checkedRecipient === rec.toLowerCase()
           ? hygiene
-          : await sdk.hygiene(token, rec);
+          : await sdk.hygiene(token, rec, { signal: ac.signal });
+      if (epoch !== opEpochRef.current || ac.signal.aborted) return;
       setHygiene(h);
       setCheckedRecipient(rec.toLowerCase());
 
@@ -163,10 +220,18 @@ export function ClaimPanel({
       if (!req || provedRecipientRef.current !== rec.toLowerCase()) {
         releaseHandle();
         setStage(l("Verifying voucher against on-chain launch tree...", "正在本地核对领币券资格..."));
-        const handle = await sdk.recover(token, code as RecoveryCode);
+        const handle = await sdk.recover(token, code as RecoveryCode, { signal: ac.signal });
+        if (epoch !== opEpochRef.current || ac.signal.aborted) {
+          sdk.release(handle);
+          return;
+        }
         handleRef.current = handle;
 
-        const alreadySpent = await sdk.isSpent(handle);
+        const alreadySpent = await sdk.isSpent(handle, { signal: ac.signal });
+        if (epoch !== opEpochRef.current || ac.signal.aborted) {
+          releaseHandle();
+          return;
+        }
         if (alreadySpent) {
           releaseHandle();
           throw new Error(l("This claim voucher has already been redeemed.", "该领币券已被领取过，无法重复领币。"));
@@ -174,11 +239,17 @@ export function ClaimPanel({
 
         setStage(l("Generating zero-knowledge proof in browser Worker...", "正在浏览器本机生成零知识证明（不上传私钥）..."));
         req = await sdk.prove(handle, rec, {
+          signal: ac.signal,
           onProgress: (st) => {
+            if (epoch !== opEpochRef.current || ac.signal.aborted) return;
             if (st === "loading") setStage(l("Verifying circuit artifact hashes...", "正在校验电路文件完整性..."));
             if (st === "proving") setStage(l("Computing Groth16 proof locally...", "正在本机计算隐私领币证明..."));
           },
         });
+        if (epoch !== opEpochRef.current || ac.signal.aborted) {
+          releaseHandle();
+          return;
+        }
         proofRef.current = req;
         provedRecipientRef.current = rec.toLowerCase();
       }
@@ -188,13 +259,22 @@ export function ClaimPanel({
           ? l("Submitting 0-gas sponsored claim via relayer...", "正在通过 0 Gas 免手续费中继提交领币...")
           : l("Signing self-paid fallback claim in wallet...", "请在钱包中确认自付 Gas 领币交易...")
       );
-      const res = await sdk.submit(req, mode, mode === "direct" ? directAck : false, {
+
+      // Pass exact amberAck when submitting relay mode for an Amber recipient (required by SDK client.ts!)
+      const ackRisk = mode === "direct" ? directAck : h.light === "amber" && amberAck;
+      const res = await sdk.submit(req, mode, ackRisk, {
+        signal: ac.signal,
         onProgress: (st) => {
+          if (epoch !== opEpochRef.current || ac.signal.aborted) return;
           if (st === "queued") setStage(l("Queued in relayer — waiting for slot...", "已进入免 Gas 中继队列，等待广播..."));
           if (st === "broadcast") setStage(l("Broadcast on-chain — waiting for confirmation...", "交易已广播，等待链上确认..."));
           if (st === "confirming") setStage(l("Waiting for 3-block confirmation...", "交易已上链，等待 3 区块确认..."));
         },
       });
+      if (epoch !== opEpochRef.current || ac.signal.aborted) {
+        releaseHandle();
+        return;
+      }
 
       releaseHandle();
       setVoucherInput("");
@@ -203,13 +283,22 @@ export function ClaimPanel({
       notify(l("Tokens claimed privately to your fresh address!", "🎉 隐私领币已到账全新地址！"), "ok");
       onClaimed?.();
     } catch (err) {
-      if (mode === "relay") {
+      if (epoch !== opEpochRef.current || ac.signal.aborted) {
+        releaseHandle();
+        return;
+      }
+      // ONLY surface the self-paid direct fallback when the relayer actually failed (relayUnavailable / rateLimited),
+      // NEVER on hygiene rejection, invalid voucher, spent nullifier, or cancellation!
+      const errCode = getErrorCode(err);
+      if (mode === "relay" && (errCode === "relayUnavailable" || errCode === "rateLimited")) {
         setRelayFailed(true);
       }
       notify(err instanceof Error ? err.message : l("Claim failed", "领币失败"), "err");
     } finally {
-      setBusy(false);
-      setStage("");
+      if (epoch === opEpochRef.current) {
+        setBusy(false);
+        setStage("");
+      }
     }
   }
 
@@ -263,6 +352,7 @@ export function ClaimPanel({
           <button
             type="button"
             className="gray mini"
+            disabled={busy}
             onClick={() => setShowFileImport((v) => !v)}
           >
             {showFileImport ? l("Cancel file import", "收起文件导入") : l("Import encrypted file", "导入加密文件")}
@@ -273,12 +363,14 @@ export function ClaimPanel({
           <div style={{ padding: 10, borderRadius: 10, background: "var(--soft)", marginBottom: 8 }} className="stack">
             <input
               type="password"
+              disabled={busy}
               value={filePass}
               onChange={(e) => setFilePass(e.target.value)}
               placeholder={l("Passphrase used when exporting file", "输入导出时设置的加密口令")}
             />
             <input
               type="file"
+              disabled={busy}
               accept=".json,.0xfour,application/json"
               onChange={(e) => void handleImportEncryptedFile(e)}
             />
@@ -286,10 +378,13 @@ export function ClaimPanel({
         )}
 
         <input
+          disabled={busy}
           value={voucherInput}
           onChange={(e) => {
             setVoucherInput(e.target.value);
             releaseHandle();
+            setRelayFailed(false);
+            setDirectAck(false);
           }}
           placeholder="0x4-v1-..."
           autoComplete="off"
@@ -303,7 +398,7 @@ export function ClaimPanel({
           <button
             type="button"
             className="gray mini"
-            disabled={checking || !recipient.trim()}
+            disabled={busy || checking || !recipient.trim()}
             onClick={() => void runHygieneCheck(recipient)}
           >
             <Icon name="shield-check" size={13} />
@@ -311,12 +406,17 @@ export function ClaimPanel({
           </button>
         </div>
         <input
+          disabled={busy}
           value={recipient}
           onChange={(e) => {
             setRecipient(e.target.value);
             setHygiene(null);
             setCheckedRecipient("");
             setAmberAck(false);
+            setRelayFailed(false);
+            setDirectAck(false);
+            proofRef.current = null;
+            provedRecipientRef.current = "";
           }}
           placeholder="0x..."
           spellCheck={false}
@@ -374,6 +474,7 @@ export function ClaimPanel({
             <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8, color: "inherit", cursor: "pointer" }}>
               <input
                 type="checkbox"
+                disabled={busy}
                 style={{ width: "auto" }}
                 checked={amberAck}
                 onChange={(e) => setAmberAck(e.target.checked)}
@@ -419,6 +520,7 @@ export function ClaimPanel({
           <label style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, cursor: "pointer" }}>
             <input
               type="checkbox"
+              disabled={busy}
               style={{ width: "auto" }}
               checked={directAck}
               onChange={(e) => setDirectAck(e.target.checked)}

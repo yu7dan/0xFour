@@ -375,11 +375,39 @@ async function main() {
     adapter: {
       listTokens: async () => indexer.listIndexedTokenAddresses().map((t) => t.address),
       nowSec: async () => {
+        const b = await publicClient.getBlock({ blockTag: "latest" });
+        return Number(b.timestamp);
+      },
+      simulateAction: async (action) => {
         try {
-          const b = await publicClient.getBlock({ blockTag: "latest" });
-          return Number(b.timestamp);
-        } catch {
-          return Math.floor(Date.now() / 1000);
+          if (action.kind === "finalize") {
+            await publicClient.simulateContract({
+              address: pool,
+              abi: POOL_ABI,
+              functionName: "finalize",
+              args: [action.token],
+              account: keeperAccount,
+            });
+          } else if (action.kind === "cancelExpired") {
+            await publicClient.simulateContract({
+              address: pool,
+              abi: POOL_ABI,
+              functionName: "cancelExpired",
+              args: [action.token],
+              account: keeperAccount,
+            });
+          } else {
+            await publicClient.simulateContract({
+              address: pool,
+              abi: POOL_ABI,
+              functionName: "refundFor",
+              args: [action.token, action.participant],
+              account: keeperAccount,
+            });
+          }
+          return { ok: true };
+        } catch (err) {
+          return { ok: false, reason: sanitizeLogMessage(err) };
         }
       },
       getLaunchState: async (token) => {
@@ -510,26 +538,45 @@ async function main() {
     }
     const res = await indexer.syncOnce();
     console.log(`[0xFour indexer] synced to block ${res.indexedBlock}/${res.headBlock} (${res.tokenCount} tokens)`);
-    await relayer.processNextBatch();
-    await keeperScanner.scanAndProcess();
+    void relayer.processNextBatch().catch((err) => {
+      console.warn("[0xFour relayer] initial drain warning:", sanitizeLogMessage(err));
+    });
+    void keeperScanner.scanAndProcess().catch((err) => {
+      console.warn("[0xFour keeper] initial scan warning:", sanitizeLogMessage(err));
+    });
   })().catch((err) => {
     console.warn("[0xFour indexer] initial sync warning:", sanitizeLogMessage(err));
   });
 
-  let workerTickBusy = false;
+  // Strictly isolate Indexer, Relayer, and Keeper loops so a failure/stall in one NEVER blocks another!
+  let relayerTickBusy = false;
   setInterval(() => {
-    void indexer.syncOnce().catch(() => {});
-    if (workerTickBusy) return;
-    workerTickBusy = true;
+    if (relayerTickBusy) return;
+    relayerTickBusy = true;
     void (async () => {
       try {
         await relayer.reconcileInFlight();
         await relayer.processNextBatch();
+      } catch (err) {
+        console.warn("[0xFour relayer] tick warning:", sanitizeLogMessage(err));
+      } finally {
+        relayerTickBusy = false;
+      }
+    })();
+  }, 4000);
+
+  let keeperTickBusy = false;
+  setInterval(() => {
+    void indexer.syncOnce().catch(() => {});
+    if (keeperTickBusy) return;
+    keeperTickBusy = true;
+    void (async () => {
+      try {
         await keeperScanner.scanAndProcess();
       } catch (err) {
-        console.warn("[0xFour worker] tick warning:", sanitizeLogMessage(err));
+        console.warn("[0xFour keeper] tick warning:", sanitizeLogMessage(err));
       } finally {
-        workerTickBusy = false;
+        keeperTickBusy = false;
       }
     })();
   }, 6000);

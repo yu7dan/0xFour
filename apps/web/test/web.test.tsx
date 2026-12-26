@@ -266,6 +266,62 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
     expect(awaitingHtml).toContain("自动清算中");
     expect(awaitingHtml).toContain("手动兜底：立即触发结算");
 
+    // AwaitingSettlement with N=0 and endTime <= chainNow < deadline uses finalize() cancellation copy
+    const underQuorumDetail: TokenDetailResponse = {
+      ...detail,
+      headTimestamp: 1798251000,
+      token: {
+        ...SAMPLE_TOKEN,
+        launch: { ...SAMPLE_TOKEN.launch, status: "AwaitingSettlement", rawStatus: 0, participantCount: 0, endTime: 1798250000, deadline: 1798259999 },
+      },
+    };
+    const underQuorumHtml = renderToStaticMarkup(
+      <TokenRoom
+        detail={underQuorumDetail}
+        loading={false}
+        sdk={MOCK_SDK}
+        walletAddr={null}
+        onConnect={() => {}}
+        notify={() => {}}
+        zh={true}
+        theme="light"
+        ts={1798251000}
+        chainId={97}
+        onBack={() => {}}
+        onRefresh={() => {}}
+        favorite={null}
+      />
+    );
+    expect(underQuorumHtml).toContain("手动兜底：立即结束并解锁退款");
+
+    // Past deadline (chainNow >= deadline) uses cancelExpired() copy
+    const expiredDetail: TokenDetailResponse = {
+      ...detail,
+      headTimestamp: 1798260000,
+      token: {
+        ...SAMPLE_TOKEN,
+        launch: { ...SAMPLE_TOKEN.launch, status: "AwaitingSettlement", rawStatus: 1, participantCount: 3, endTime: 1798250000, deadline: 1798259999 },
+      },
+    };
+    const expiredHtml = renderToStaticMarkup(
+      <TokenRoom
+        detail={expiredDetail}
+        loading={false}
+        sdk={MOCK_SDK}
+        walletAddr={null}
+        onConnect={() => {}}
+        notify={() => {}}
+        zh={true}
+        theme="light"
+        ts={1798251000}
+        chainId={97}
+        onBack={() => {}}
+        onRefresh={() => {}}
+        favorite={null}
+      />
+    );
+    expect(expiredHtml).toContain("手动兜底：过期取消并解锁退款");
+
     // Cancelled stage shows pure 100% refund card
     const cancelledDetail: TokenDetailResponse = {
       ...detail,
@@ -295,7 +351,7 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
     expect(cancelledHtml).not.toContain("一键 0 Gas 免手续费隐私领币");
   });
 
-  it("encrypts and decrypts .0xfour.json voucher files via PBKDF2-SHA256 + AES-256-GCM and rejects wrong passphrases", async () => {
+  it("encrypts and decrypts .0xfour.json voucher files via PBKDF2-SHA256 + AES-256-GCM and enforces size/KDF bounds", async () => {
     const voucher = "0x4-v1-testnet-sample-voucher-payload-0123456789abcdef";
     const encrypted = await encryptVoucherFile(voucher, "StrongPass!2026", "ZFP1");
     expect(encrypted).not.toContain(voucher);
@@ -306,6 +362,16 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
 
     await expect(decryptVoucherFile(encrypted, "WrongPass!2026")).rejects.toThrow();
     await expect(encryptVoucherFile(voucher, "123")).rejects.toThrow("passphrase_too_short");
+
+    // Reject oversized file (> 16 KB) & out-of-range KDF iterations (DoS / downgrade protection)
+    await expect(decryptVoucherFile(" ".repeat(20_000), "StrongPass!2026")).rejects.toThrow("voucher_file_too_large");
+    const parsed = JSON.parse(encrypted) as Record<string, unknown>;
+    await expect(
+      decryptVoucherFile(JSON.stringify({ ...parsed, iterations: 1000 }), "StrongPass!2026")
+    ).rejects.toThrow("invalid_kdf_iterations");
+    await expect(
+      decryptVoucherFile(JSON.stringify({ ...parsed, iterations: 5_000_000 }), "StrongPass!2026")
+    ).rejects.toThrow("invalid_kdf_iterations");
   });
 
   it("renders walletless ClaimPanel and PortfolioView with in-place 0-gas claim", () => {

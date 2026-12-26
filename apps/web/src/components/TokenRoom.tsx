@@ -9,7 +9,7 @@ import {
   shortAddr,
   type TokenDetailResponse,
 } from "../lib/marketApi.js";
-import { decryptVoucherFile, encryptVoucherFile } from "../lib/voucherCrypto.js";
+import { decryptVoucherFile, encryptVoucherFile, MAX_VOUCHER_FILE_BYTES } from "../lib/voucherCrypto.js";
 import { PriceChart } from "./PriceChart.js";
 import { ClaimPanel } from "./ClaimPanel.js";
 import {
@@ -66,8 +66,11 @@ export function TokenRoom({
   // Connected wallet ticket status for this token
   const [myTicket, setMyTicket] = useState<TicketStatus | null>(null);
 
-  // Interactive Join + Voucher Backup modal state
+  // Interactive Join + Voucher Backup modal state + async cancellation epoch
   const pendingTicketRef = useRef<LocalHandle | null>(null);
+  const opEpochRef = useRef(0);
+  const opAbortRef = useRef<AbortController | null>(null);
+
   const [joinDialogOpen, setJoinDialogOpen] = useState(false);
   const [backupCode, setBackupCode] = useState("");
   const [backupMode, setBackupMode] = useState<"copy" | "file">("copy");
@@ -86,7 +89,16 @@ export function TokenRoom({
 
   const tokenAddr = detail?.token.address;
 
+  function cancelActiveJoinOp() {
+    opEpochRef.current += 1;
+    if (opAbortRef.current) {
+      opAbortRef.current.abort();
+      opAbortRef.current = null;
+    }
+  }
+
   function closeAndReleaseJoin() {
+    cancelActiveJoinOp();
     if (pendingTicketRef.current) {
       sdk.release(pendingTicketRef.current);
       pendingTicketRef.current = null;
@@ -98,13 +110,15 @@ export function TokenRoom({
     setEncPass("");
     setFileExported(false);
     setFileVerifiedCode("");
+    setJoinBusy(false);
     setJoinStage("");
   }
 
-  // Strictly release opaque LocalHandle whenever wallet, chain, token, or sdk changes (or unmount)
+  // Strictly cancel in-flight ops & release opaque LocalHandle whenever wallet, chain, token, or sdk changes (or unmount)
   useEffect(() => {
     closeAndReleaseJoin();
     return () => {
+      cancelActiveJoinOp();
       if (pendingTicketRef.current) {
         sdk.release(pendingTicketRef.current);
         pendingTicketRef.current = null;
@@ -165,20 +179,44 @@ export function TokenRoom({
   const prog = progress(token);
   const links = token.metadata?.links;
 
+  // Prefer chain-anchored block timestamp from indexer over potentially skewed browser clock
+  const chainNow = detail.headTimestamp && detail.headTimestamp > 0 ? detail.headTimestamp : ts;
+
   const isWindowClosed =
     g === 0 &&
     (token.launch.status === "AwaitingSettlement" ||
       token.launch.status === "Settling" ||
-      (token.launch.endTime > 0 && ts >= token.launch.endTime));
+      (token.launch.endTime > 0 && chainNow >= token.launch.endTime));
+
+  // Exact contract timing (`ZeroXFourLaunchPool.sol:351-367, 496-502`):
+  // - endTime <= t < deadline -> ALWAYS call finalize() (cancels cleanly when N < 3, settles when N >= 3)
+  // - t >= deadline -> call cancelExpired()
+  const isPastDeadline = token.launch.deadline > 0 && chainNow >= token.launch.deadline;
+  const settlementFallbackAction: "finalize" | "cancelExpired" = isPastDeadline
+    ? "cancelExpired"
+    : "finalize";
 
   async function startPrepareJoin() {
+    if (joinBusy) return;
     if (!walletAddr) {
       onConnect();
       return;
     }
+    cancelActiveJoinOp();
+    const epoch = opEpochRef.current;
+    const ac = new AbortController();
+    opAbortRef.current = ac;
+
     setJoinBusy(true);
     try {
-      const prepared = await sdk.prepare(token.address);
+      const prepared = await sdk.prepare(token.address, { signal: ac.signal });
+      if (epoch !== opEpochRef.current || ac.signal.aborted) {
+        sdk.release(prepared.ticket);
+        return;
+      }
+      if (pendingTicketRef.current) {
+        sdk.release(pendingTicketRef.current);
+      }
       pendingTicketRef.current = prepared.ticket;
       setBackupCode(prepared.backup);
       setBackupMode("copy");
@@ -189,14 +227,15 @@ export function TokenRoom({
       setFileVerifiedCode("");
       setJoinDialogOpen(true);
     } catch (err) {
+      if (epoch !== opEpochRef.current || ac.signal.aborted) return;
       notify(err instanceof Error ? err.message : l("Could not prepare join ticket", "生成隐私认购券失败"), "err");
     } finally {
-      setJoinBusy(false);
+      if (epoch === opEpochRef.current) setJoinBusy(false);
     }
   }
 
   async function handleExportEncryptedVoucher() {
-    if (!backupCode) return;
+    if (joinBusy || !backupCode) return;
     if (encPass.length < 6) {
       notify(l("Passphrase must be at least 6 characters.", "请设置至少 6 位加密口令。"), "err");
       return;
@@ -222,6 +261,15 @@ export function TokenRoom({
   async function handleVerifyEncryptedFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (joinBusy) {
+      e.target.value = "";
+      return;
+    }
+    if (file.size > MAX_VOUCHER_FILE_BYTES) {
+      notify(l("Encrypted voucher file is too large (max 16 KB).", "加密领币券文件过大（最大 16 KB）。"), "err");
+      e.target.value = "";
+      return;
+    }
     try {
       const text = await file.text();
       const decrypted = await decryptVoucherFile(text, encPass);
@@ -239,6 +287,7 @@ export function TokenRoom({
   }
 
   async function handleConfirmAndJoin() {
+    if (joinBusy) return;
     const handle = pendingTicketRef.current;
     if (!handle) return;
     const saved = backupMode === "copy" ? pasteConfirm.trim() : fileVerifiedCode.trim();
@@ -246,17 +295,31 @@ export function TokenRoom({
       notify(l("Please complete backup verification before paying.", "请先完整核验已备份的领币券，再发起链上支付。"), "err");
       return;
     }
+    cancelActiveJoinOp();
+    const epoch = opEpochRef.current;
+    const ac = new AbortController();
+    opAbortRef.current = ac;
+
     setJoinBusy(true);
     try {
       setJoinStage(l("Verifying backup checksum...", "正在核对领币券备份..."));
       sdk.confirmBackup(handle, saved as RecoveryCode);
       setJoinStage(l("Please confirm the deposit transaction in your wallet...", "请在钱包中确认认购交易..."));
       const tx = await sdk.join(token.address, handle, {
+        signal: ac.signal,
         onProgress: (st) => {
+          if (epoch !== opEpochRef.current || ac.signal.aborted) return;
           if (st === "broadcast") setJoinStage(l("Deposit broadcast — waiting for confirmation...", "认购交易已广播，等待链上确认..."));
           if (st === "confirming") setJoinStage(l("Confirming on BSC Testnet...", "正在等待区块确认..."));
         },
       });
+      if (epoch !== opEpochRef.current || ac.signal.aborted) {
+        if (pendingTicketRef.current) {
+          sdk.release(pendingTicketRef.current);
+          pendingTicketRef.current = null;
+        }
+        return;
+      }
       closeAndReleaseJoin();
       notify(
         l(
@@ -267,27 +330,34 @@ export function TokenRoom({
       );
       onRefresh();
     } catch (err) {
+      if (epoch !== opEpochRef.current || ac.signal.aborted) return;
       notify(err instanceof Error ? err.message : l("Join transaction failed", "认购交易失败"), "err");
     } finally {
-      setJoinBusy(false);
-      setJoinStage("");
+      if (epoch === opEpochRef.current) {
+        setJoinBusy(false);
+        setJoinStage("");
+      }
     }
   }
 
   async function handleKeeperFallback(action: "finalize" | "cancelExpired" | { refundFor: Address }) {
+    if (actionBusy) return;
     if (!walletAddr) {
       onConnect();
       return;
     }
+    const epoch = opEpochRef.current;
     setActionBusy(true);
     try {
       const tx = await sdk.act(token.address, action);
+      if (epoch !== opEpochRef.current) return;
       notify(l(`Transaction confirmed: ${shortAddr(tx.hash)}`, `链上操作已确认：${shortAddr(tx.hash)}`), "ok");
       onRefresh();
     } catch (err) {
+      if (epoch !== opEpochRef.current) return;
       notify(err instanceof Error ? err.message : l("Action failed", "操作失败"), "err");
     } finally {
-      setActionBusy(false);
+      if (epoch === opEpochRef.current) setActionBusy(false);
     }
   }
 
@@ -392,7 +462,7 @@ export function TokenRoom({
               </Stat>
               <Stat label={g === 0 ? l("Window close", "关窗倒计时") : l("Per-ticket tokens", "每票应得代币")}>
                 {g === 0 ? (
-                  <Countdown token={token} ts={ts} zh={zh} />
+                  <Countdown token={token} ts={chainNow} zh={zh} />
                 ) : BigInt(token.launch.tokenPerTicketWei) > 0n ? (
                   fmtCompactNum(Number(formatUnits(BigInt(token.launch.tokenPerTicketWei), 18)), 2)
                 ) : (
@@ -493,9 +563,11 @@ export function TokenRoom({
                 <>
                   <div style={{ padding: 12, borderRadius: 10, background: "var(--tint)", color: "var(--accent)", fontSize: 13, lineHeight: 1.55 }}>
                     <b>
-                      {token.launch.participantCount >= 3 && ts <= token.launch.deadline
-                        ? l("Settlement ready — Auto-Keeper is executing finalize()", "已达标成团 · 后台 Keeper 正在自动触发单笔统一结算")
-                        : l("Launch did not reach 3-ticket quorum — Auto-Keeper unlocking refunds", "未达到 3 票成团门槛或已过宽限期 · 后台正在自动取消并解锁全额退款")}
+                      {isPastDeadline
+                        ? l("Grace deadline passed — Auto-Keeper running cancelExpired()", "已过结算宽限期 · 后台正在自动调用过期取消并解锁全额退款")
+                        : token.launch.participantCount >= 3
+                          ? l("Settlement ready — Auto-Keeper is executing finalize()", "已达标成团 · 后台 Keeper 正在自动触发单笔统一结算")
+                          : l("Under 3-ticket quorum — Auto-Keeper calling finalize() to cancel & unlock refunds", "未达 3 票成团门槛 · 后台正在自动调用 finalize 结束并解锁全额退款")}
                     </b>
                     <div style={{ marginTop: 4, fontSize: 12 }}>
                       {l(
@@ -512,19 +584,15 @@ export function TokenRoom({
                     className="primary wide"
                     style={{ marginTop: 2 }}
                     disabled={actionBusy}
-                    onClick={() =>
-                      void handleKeeperFallback(
-                        token.launch.participantCount >= 3 && ts <= token.launch.deadline
-                          ? "finalize"
-                          : "cancelExpired"
-                      )
-                    }
+                    onClick={() => void handleKeeperFallback(settlementFallbackAction)}
                   >
                     {actionBusy
                       ? l("Submitting...", "链上提交中...")
-                      : token.launch.participantCount >= 3 && ts <= token.launch.deadline
-                        ? l("Manual Fallback: Trigger Settlement Now", "手动兜底：立即触发结算")
-                        : l("Manual Fallback: Cancel & Unlock Refunds", "手动兜底：触发取消并解锁退款")}
+                      : isPastDeadline
+                        ? l("Manual Fallback: Cancel Expired & Unlock Refunds", "手动兜底：过期取消并解锁退款")
+                        : token.launch.participantCount >= 3
+                          ? l("Manual Fallback: Trigger Settlement Now", "手动兜底：立即触发结算")
+                          : l("Manual Fallback: Finalize Cancellation & Refunds", "手动兜底：立即结束并解锁退款")}
                   </button>
                 </>
               ) : (
@@ -536,7 +604,7 @@ export function TokenRoom({
                     <Bnb>{token.launch.capBnb}</Bnb>
                   </KV>
                   <KV label={l("Window closes in", "距关窗统一清算")}>
-                    <Countdown token={token} ts={ts} zh={zh} />
+                    <Countdown token={token} ts={chainNow} zh={zh} />
                   </KV>
 
                   {myTicket ? (
@@ -612,6 +680,7 @@ export function TokenRoom({
               ) : (
                 <div className="stack" style={{ gap: 8 }}>
                   <input
+                    disabled={actionBusy}
                     value={refundAddrInput}
                     onChange={(e) => setRefundAddrInput(e.target.value)}
                     placeholder={walletAddr ?? l("Participant 0x address to refund", "输入待退款的出资 0x 地址")}
@@ -699,6 +768,7 @@ export function TokenRoom({
                         )}
                       </small>
                       <input
+                        disabled={actionBusy}
                         value={refundAddrInput}
                         onChange={(e) => setRefundAddrInput(e.target.value)}
                         placeholder={walletAddr ?? "0x..."}
@@ -771,6 +841,7 @@ export function TokenRoom({
             <div className="tabs">
               <button
                 type="button"
+                disabled={joinBusy}
                 className={backupMode === "copy" ? "selected" : ""}
                 onClick={() => setBackupMode("copy")}
               >
@@ -778,6 +849,7 @@ export function TokenRoom({
               </button>
               <button
                 type="button"
+                disabled={joinBusy}
                 className={backupMode === "file" ? "selected" : ""}
                 onClick={() => setBackupMode("file")}
               >
@@ -793,6 +865,7 @@ export function TokenRoom({
                 <button
                   type="button"
                   className="gray"
+                  disabled={joinBusy}
                   onClick={async () => {
                     await navigator.clipboard?.writeText(backupCode).catch(() => {});
                     setCopiedVoucher(true);
@@ -807,6 +880,7 @@ export function TokenRoom({
                     {l("Paste your saved voucher here to confirm:", "粘贴刚保存的领币券以完成核验：")}
                   </label>
                   <input
+                    disabled={joinBusy}
                     value={pasteConfirm}
                     onChange={(e) => setPasteConfirm(e.target.value)}
                     placeholder="0x4-v1-..."
@@ -823,6 +897,7 @@ export function TokenRoom({
                   </label>
                   <input
                     type="password"
+                    disabled={joinBusy}
                     value={encPass}
                     onChange={(e) => {
                       setEncPass(e.target.value);
@@ -834,7 +909,7 @@ export function TokenRoom({
                 <button
                   type="button"
                   className="gray"
-                  disabled={encPass.length < 6}
+                  disabled={joinBusy || encPass.length < 6}
                   onClick={() => void handleExportEncryptedVoucher()}
                 >
                   {fileExported
@@ -848,6 +923,7 @@ export function TokenRoom({
                     </label>
                     <input
                       type="file"
+                      disabled={joinBusy}
                       accept=".json,.0xfour,application/json"
                       onChange={(e) => void handleVerifyEncryptedFile(e)}
                     />

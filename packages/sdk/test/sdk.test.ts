@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { encodeAbiParameters, zeroAddress, type Address, type Hash, type Hex, type PublicClient, type WalletClient } from "viem";
+import { encodeAbiParameters, encodeEventTopics, zeroAddress, type Address, type Hash, type Hex, type PublicClient, type WalletClient } from "viem";
+import { POOL_ABI } from "../src/abis.js";
 import {
   addressToField,
   deriveClaimSecret,
@@ -104,6 +105,37 @@ interface MockChainState {
   walletAccount: Address;
   walletChainId: number;
   writeCalls: { functionName: string; args: unknown[]; value?: bigint }[];
+  receiptLogs: unknown[];
+}
+
+function encodeClaimedReceiptLog(params: {
+  pool: Address;
+  token: Address;
+  launchId: bigint;
+  nullifier: bigint;
+  recipient: Address;
+  amount: bigint;
+  submitter: Address;
+}) {
+  const claimedEvent = POOL_ABI.find((e) => e.type === "event" && e.name === "Claimed")!;
+  const topics = encodeEventTopics({
+    abi: [claimedEvent],
+    eventName: "Claimed",
+    args: {
+      token: params.token,
+      launchId: params.launchId,
+      nullifier: params.nullifier,
+    },
+  });
+  const data = encodeAbiParameters(
+    [
+      { name: "recipient", type: "address" },
+      { name: "amount", type: "uint256" },
+      { name: "submitter", type: "address" },
+    ],
+    [params.recipient, params.amount, params.submitter]
+  );
+  return { address: params.pool, topics, data };
 }
 
 function makeMockRpc(state: MockChainState, which: "A" | "B"): PublicClient {
@@ -142,7 +174,7 @@ function makeMockRpc(state: MockChainState, which: "A" | "B"): PublicClient {
       blockNumber: 100n,
       blockHash: state.blockHashA,
       status: "success",
-      logs: [],
+      logs: state.receiptLogs,
     }),
     getLogs: async ({ address, event }: { address?: Address; event?: { name?: string } }) => {
       const evName = event?.name;
@@ -385,6 +417,7 @@ async function buildFixtureState() {
     walletAccount: A1,
     walletChainId: CHAIN_ID,
     writeCalls: [],
+    receiptLogs: [],
   };
 
   const manifestHash = await sha256Hex(new TextEncoder().encode(MANIFEST_JSON));
@@ -624,8 +657,24 @@ describe("@0xfour/sdk v1 frozen contract", () => {
     await expect(sdk.submit(req, "relay", true)).rejects.toMatchObject({ code: "unsafeRecipient" });
     expect(seenProofs.length).toBe(0); // Never broadcast to any relay!
 
-    // Restore clean recipient -> relay 1 fails -> relay 2 succeeds with IDENTICAL proof bytes (zero re-prove!)
+    // Restore clean recipient -> relay returning unrelated succeeded txHash (missing Claimed log) MUST be rejected!
     state.directNativeEdge = false;
+    state.receiptLogs = [];
+    await expect(sdk.submit(req, "relay", false)).rejects.toMatchObject({ code: "relayUnavailable" });
+
+    // Now emit matching Claimed(token, nullifier, recipient, amount) from POOL -> relay 1 fails -> relay 2 succeeds with IDENTICAL proof bytes!
+    seenProofs.length = 0;
+    state.receiptLogs = [
+      encodeClaimedReceiptLog({
+        pool: POOL,
+        token: TOKEN,
+        launchId: LAUNCH_ID,
+        nullifier: req.signals[2]!,
+        recipient: FRESH_B,
+        amount: state.tokenPerTicket,
+        submitter: A3,
+      }),
+    ];
     const tx = await sdk.submit(req, "relay", false);
     expect(tx.hash).toBe(TX_HASH_1);
     expect(seenProofs.length).toBe(2);
@@ -690,6 +739,17 @@ describe("@0xfour/sdk v1 frozen contract", () => {
       code: "unsafeRecipient",
     });
 
+    state.receiptLogs = [
+      encodeClaimedReceiptLog({
+        pool: POOL,
+        token: TOKEN,
+        launchId: LAUNCH_ID,
+        nullifier: req.signals[2]!,
+        recipient: FRESH_B,
+        amount: state.tokenPerTicket,
+        submitter: A1,
+      }),
+    ];
     const tx = await sdk.submit(req, "direct", true);
     expect(tx.hash).toBe(TX_HASH_1);
     expect(state.writeCalls.at(-1)?.functionName).toBe("zkClaim");

@@ -26,6 +26,15 @@ export interface StoredJobPayload {
   summary: Record<string, string | number | boolean>;
 }
 
+export function sanitizeErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  return raw
+    .replace(/https?:\/\/[^\s"'`]+/gi, "[redacted-url]")
+    .replace(/[\r\n\t]+/g, " ")
+    .trim()
+    .slice(0, 120);
+}
+
 export interface JobRecord {
   id: number;
   publicJobId: string;
@@ -39,6 +48,7 @@ export interface JobRecord {
   payload: StoredJobPayload;
   leaseOwner: string | null;
   leaseUntilMs: number | null;
+  version: number;
   attempts: number;
   lastError: string | null;
   createdAtMs: number;
@@ -84,6 +94,7 @@ export class DurableJobStore {
         encrypted_payload TEXT NOT NULL,
         lease_owner TEXT,
         lease_until_ms INTEGER,
+        version INTEGER NOT NULL DEFAULT 1,
         attempts INTEGER NOT NULL DEFAULT 0,
         last_error TEXT,
         created_at_ms INTEGER NOT NULL,
@@ -99,7 +110,7 @@ export class DurableJobStore {
       );
     `);
 
-    // Backward-compatible migration for SQLite DBs created before public_job_id existed
+    // Backward-compatible migrations for existing SQLite DBs
     const cols = this.db.prepare("PRAGMA table_info(jobs)").all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === "public_job_id")) {
       this.db.exec("ALTER TABLE jobs ADD COLUMN public_job_id TEXT;");
@@ -108,6 +119,9 @@ export class DurableJobStore {
       for (const r of rows) {
         upd.run(randomBytes(16).toString("hex"), r.id);
       }
+    }
+    if (!cols.some((c) => c.name === "version")) {
+      this.db.exec("ALTER TABLE jobs ADD COLUMN version INTEGER NOT NULL DEFAULT 1;");
     }
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_public_id ON jobs(public_job_id);");
   }
@@ -149,6 +163,7 @@ export class DurableJobStore {
         row.lease_until_ms === null || row.lease_until_ms === undefined
           ? null
           : Number(row.lease_until_ms),
+      version: Number(row.version ?? 1),
       attempts: Number(row.attempts),
       lastError: row.last_error ? String(row.last_error) : null,
       createdAtMs: Number(row.created_at_ms),
@@ -198,6 +213,7 @@ export class DurableJobStore {
                    encrypted_payload = ?,
                    lease_owner = NULL,
                    lease_until_ms = NULL,
+                   version = version + 1,
                    last_error = NULL,
                    updated_at_ms = ?
                WHERE id = ?`
@@ -322,6 +338,7 @@ export class DurableJobStore {
                nonce = ?,
                lease_owner = ?,
                lease_until_ms = ?,
+               version = version + 1,
                attempts = attempts + 1,
                updated_at_ms = ?
            WHERE id = ?`
@@ -337,33 +354,113 @@ export class DurableJobStore {
   }
 
   /**
-   * Persists the signed transaction & precomputed txHash BEFORE broadcasting over RPC,
-   * so crash/restart reconciliation always knows the exact nonce & txHash.
+   * Atomically acquires recovery leases for in-flight jobs whose lease is expired OR already held by `leaseOwner`.
+   * Prevents another worker from concurrently signing/broadcasting while a valid lease is active,
+   * and bumps `version` so any stale worker holding an older version fails its conditional write.
    */
-  recordSignedTx(id: number, txHash: Hash, payload: StoredJobPayload): void {
-    this.withImmediateTx(() => {
+  claimRecoveryJobs(params: {
+    queue: QueueName;
+    leaseOwner: string;
+    leaseMs: number;
+    states: readonly JobState[];
+  }): JobRecord[] {
+    if (params.states.length === 0) return [];
+    return this.withImmediateTx(() => {
       const now = this.nowMs();
-      this.db
+      const placeholders = params.states.map(() => "?").join(",");
+      const rows = this.db
+        .prepare(
+          `SELECT id FROM jobs
+           WHERE queue = ?
+             AND state IN (${placeholders})
+             AND (lease_until_ms IS NULL OR lease_until_ms <= ? OR lease_owner = ?)
+           ORDER BY id ASC`
+        )
+        .all(params.queue, ...params.states, now, params.leaseOwner) as Array<{ id: number }>;
+
+      const claimed: JobRecord[] = [];
+      const upd = this.db.prepare(
+        `UPDATE jobs
+         SET lease_owner = ?, lease_until_ms = ?, version = version + 1, updated_at_ms = ?
+         WHERE id = ?`
+      );
+      const sel = this.db.prepare("SELECT * FROM jobs WHERE id = ?");
+
+      for (const r of rows) {
+        upd.run(params.leaseOwner, now + params.leaseMs, now, r.id);
+        const refreshed = sel.get(r.id) as Record<string, unknown> | undefined;
+        if (refreshed) claimed.push(this.hydrate(refreshed));
+      }
+      return claimed;
+    });
+  }
+
+  /**
+   * Persists the signed transaction & precomputed txHash BEFORE broadcasting over RPC,
+   * with optional atomic version + leaseOwner fencing.
+   */
+  recordSignedTx(
+    id: number,
+    txHash: Hash,
+    payload: StoredJobPayload,
+    fence?: { expectedVersion: number; expectedLeaseOwner: string }
+  ): { ok: boolean; version: number } {
+    return this.withImmediateTx(() => {
+      const now = this.nowMs();
+      const enc = encryptJson(this.encKey, payload);
+      if (fence) {
+        const res = this.db
+          .prepare(
+            `UPDATE jobs
+             SET tx_hash = ?, encrypted_payload = ?, version = version + 1, updated_at_ms = ?
+             WHERE id = ? AND version = ? AND lease_owner = ?`
+          )
+          .run(txHash, enc, now, id, fence.expectedVersion, fence.expectedLeaseOwner);
+        if (Number(res.changes) === 0) {
+          return { ok: false, version: fence.expectedVersion };
+        }
+        return { ok: true, version: fence.expectedVersion + 1 };
+      }
+      const res = this.db
         .prepare(
           `UPDATE jobs
-           SET tx_hash = ?, encrypted_payload = ?, updated_at_ms = ?
+           SET tx_hash = ?, encrypted_payload = ?, version = version + 1, updated_at_ms = ?
            WHERE id = ?`
         )
-        .run(txHash, encryptJson(this.encKey, payload), now, id);
+        .run(txHash, enc, now, id);
+      const row = this.db.prepare("SELECT version FROM jobs WHERE id = ?").get(id) as { version: number } | undefined;
+      return { ok: Number(res.changes) > 0, version: Number(row?.version ?? 1) };
     });
   }
 
   markState(
     id: number,
     state: JobState,
-    opts?: { txHash?: Hash; lastError?: string | null; clearLease?: boolean }
-  ): void {
-    this.withImmediateTx(() => {
+    opts?: {
+      txHash?: Hash;
+      lastError?: string | null;
+      clearLease?: boolean;
+      expectedVersion?: number;
+      expectedLeaseOwner?: string;
+    }
+  ): { ok: boolean; version: number } {
+    return this.withImmediateTx(() => {
       const now = this.nowMs();
       const row = this.db
-        .prepare("SELECT tx_hash, lease_owner, lease_until_ms FROM jobs WHERE id = ?")
+        .prepare("SELECT tx_hash, lease_owner, lease_until_ms, version FROM jobs WHERE id = ?")
         .get(id) as Record<string, unknown> | undefined;
-      if (!row) return;
+      if (!row) return { ok: false, version: opts?.expectedVersion ?? 0 };
+
+      const currentVersion = Number(row.version ?? 1);
+      if (opts?.expectedVersion !== undefined && currentVersion !== opts.expectedVersion) {
+        return { ok: false, version: currentVersion };
+      }
+      if (
+        opts?.expectedLeaseOwner !== undefined &&
+        String(row.lease_owner ?? "") !== opts.expectedLeaseOwner
+      ) {
+        return { ok: false, version: currentVersion };
+      }
 
       const nextTxHash = opts?.txHash ?? (row.tx_hash ? String(row.tx_hash) : null);
       const nextLeaseOwner = opts?.clearLease ? null : (row.lease_owner ? String(row.lease_owner) : null);
@@ -373,22 +470,29 @@ export class DurableJobStore {
           : row.lease_until_ms === null || row.lease_until_ms === undefined
             ? null
             : Number(row.lease_until_ms);
+      const safeErr =
+        opts?.lastError === null || opts?.lastError === undefined
+          ? null
+          : sanitizeErrorMessage(opts.lastError);
 
-      this.db
+      const res = this.db
         .prepare(
           `UPDATE jobs
-           SET state = ?, tx_hash = ?, lease_owner = ?, lease_until_ms = ?, last_error = ?, updated_at_ms = ?
-           WHERE id = ?`
+           SET state = ?, tx_hash = ?, lease_owner = ?, lease_until_ms = ?,
+               version = version + 1, last_error = ?, updated_at_ms = ?
+           WHERE id = ? AND version = ?`
         )
         .run(
           state,
           nextTxHash,
           nextLeaseOwner,
           nextLeaseUntil,
-          opts?.lastError ?? null,
+          safeErr,
           now,
-          id
+          id,
+          currentVersion
         );
+      return { ok: Number(res.changes) > 0, version: currentVersion + 1 };
     });
   }
 
