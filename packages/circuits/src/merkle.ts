@@ -3,7 +3,10 @@
  * Empty leaf = 0; level i parent = H(1003, i, left, right).
  */
 import { assertCanonicalField, MAX_PARTICIPANTS, MERKLE_DEPTH } from "./constants.js";
-import type { DomainHasher } from "./poseidon.js";
+
+export interface TicketNodeHasher {
+  ticketNode(level: number, left: bigint, right: bigint): bigint;
+}
 
 export interface MerkleProof {
   root: bigint;
@@ -19,7 +22,7 @@ export class TicketMerkleTree {
   private readonly levels: Map<number, bigint>[];
   private readonly leavesList: bigint[] = [];
 
-  constructor(private readonly hasher: DomainHasher) {
+  constructor(private readonly hasher: TicketNodeHasher) {
     this.zeros = new Array<bigint>(this.depth + 1);
     this.zeros[0] = 0n;
     for (let i = 0; i < this.depth; i++) {
@@ -69,7 +72,7 @@ export class TicketMerkleTree {
     return { index, root: curHash };
   }
 
-  static fromLeaves(hasher: DomainHasher, leaves: readonly bigint[]): TicketMerkleTree {
+  static fromLeaves(hasher: TicketNodeHasher, leaves: readonly bigint[]): TicketMerkleTree {
     const tree = new TicketMerkleTree(hasher);
     for (const leaf of leaves) {
       tree.insert(leaf);
