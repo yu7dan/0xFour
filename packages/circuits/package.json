@@ -8,6 +8,18 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./constants": {
+      "types": "./src/constants.ts",
+      "default": "./src/constants.ts"
+    },
+    "./recovery": {
+      "types": "./src/recovery.ts",
+      "default": "./src/recovery.ts"
+    },
+    "./merkle": {
+      "types": "./src/merkle.ts",
+      "default": "./src/merkle.ts"
     }
   },
   "scripts": {

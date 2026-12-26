@@ -17,6 +17,11 @@
     "contracts:build": "pnpm --filter @0xfour/contracts build",
     "contracts:test": "pnpm --filter @0xfour/contracts test",
     "contracts:spike:fork": "pnpm --filter @0xfour/contracts test:spike:fork",
-    "contracts:test:fork": "pnpm --filter @0xfour/contracts test:fork"
+    "contracts:test:fork": "pnpm --filter @0xfour/contracts test:fork",
+    "sdk:build": "pnpm --filter @0xfour/sdk build",
+    "sdk:test": "pnpm --filter @0xfour/sdk test",
+    "widget:build": "pnpm --filter @0xfour/openfour-widget build",
+    "widget:test": "pnpm --filter @0xfour/openfour-widget test",
+    "verify:gate0": "pnpm --filter @0xfour/circuits exec tsx ../../scripts/verify-gate0.ts"
   }
 }

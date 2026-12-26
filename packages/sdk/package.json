@@ -1,0 +1,38 @@
+{
+  "name": "@0xfour/sdk",
+  "version": "0.1.0",
+  "description": "Framework-agnostic TypeScript SDK for 0xFour V3 Private Fair Launch on OpenFour & BNB Chain",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./worker": {
+      "types": "./dist/worker.d.ts",
+      "default": "./dist/worker.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "snarkjs": "^0.7.5",
+    "viem": "^2.28.0"
+  },
+  "devDependencies": {
+    "@0xfour/circuits": "workspace:*",
+    "@types/node": "^22.15.0",
+    "tsup": "^8.4.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}
