@@ -2,7 +2,7 @@ import React from "react";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Market } from "../src/components/Market.js";
-import { LaunchStudio } from "../src/components/LaunchStudio.js";
+import { LaunchStudio, validatePublishedMetadataUri } from "../src/components/LaunchStudio.js";
 import { TokenRoom } from "../src/components/TokenRoom.js";
 import type { TokenDetailResponse, TokenItem } from "../src/lib/marketApi.js";
 
@@ -195,5 +195,58 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
     expect(html).toContain("$ZFP1");
     expect(html).toContain("k = 3");
     expect(html).toContain("OpenFour");
+  });
+
+  it("validates canonical metadata URI across local Vite proxy, public same-origin HTTPS, explicit API_BASE, and rejects foreign/non-canonical URIs", () => {
+    const validPath = "/api/metadata/0123456789abcdef01234567.json";
+
+    // Local Vite dev proxy: localhost:3000 -> 127.0.0.1:8787 (reported via /health publicBase)
+    expect(
+      validatePublishedMetadataUri(`http://127.0.0.1:8787${validPath}`, {
+        apiBase: "",
+        pageOrigin: "http://localhost:3000",
+        healthPublicBase: "http://127.0.0.1:8787",
+      })
+    ).toBe(validPath);
+
+    // Public HTTPS same-origin: strictly matches pageOrigin even if healthPublicBase differed
+    expect(
+      validatePublishedMetadataUri(`https://app.0xfour.xyz${validPath}`, {
+        apiBase: "",
+        pageOrigin: "https://app.0xfour.xyz",
+        healthPublicBase: "https://app.0xfour.xyz",
+      })
+    ).toBe(validPath);
+
+    expect(() =>
+      validatePublishedMetadataUri(`https://evil.example${validPath}`, {
+        apiBase: "",
+        pageOrigin: "https://app.0xfour.xyz",
+        healthPublicBase: "https://evil.example",
+      })
+    ).toThrow();
+
+    // Explicit VITE_API_BASE
+    expect(
+      validatePublishedMetadataUri(`https://api.0xfour.xyz${validPath}`, {
+        apiBase: "https://api.0xfour.xyz",
+        pageOrigin: "https://app.0xfour.xyz",
+      })
+    ).toBe(validPath);
+
+    // Reject extra path segment, query string, or foreign origin
+    expect(() =>
+      validatePublishedMetadataUri(`http://127.0.0.1:8787/api/metadata/extra/0123456789abcdef01234567.json`, {
+        apiBase: "",
+        pageOrigin: "http://localhost:3000",
+        healthPublicBase: "http://127.0.0.1:8787",
+      })
+    ).toThrow();
+    expect(() =>
+      validatePublishedMetadataUri(`https://app.0xfour.xyz${validPath}?x=1`, {
+        apiBase: "",
+        pageOrigin: "https://app.0xfour.xyz",
+      })
+    ).toThrow();
   });
 });

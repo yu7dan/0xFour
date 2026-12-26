@@ -73,6 +73,7 @@ export function createServiceHttpServer(deps: {
       sendJson(res, 200, {
         ok: true,
         ...(deps.healthContext ?? {}),
+        ...(deps.media ? { publicBase: deps.media.publicBase } : {}),
         ...(deps.indexer ? { indexedBlock: Number(deps.indexer.getIndexedBlock()) } : {}),
         queues: {
           relayer: deps.store.getQueueCounts("relayer"),

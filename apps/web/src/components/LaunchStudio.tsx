@@ -68,6 +68,50 @@ function normalizeHttps(raw: string): string {
   return `https://${s}`;
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === "127.0.0.1" || hostname === "localhost";
+}
+
+/**
+ * Strictly validates that `tokenUri` returned by `/api/metadata` matches the single canonical
+ * expected origin and exact `/api/metadata/<24hex>.json` path (no extra segments, query, or hash).
+ * Supports both public same-origin HTTPS and local Vite dev proxy (`localhost:3000` -> `127.0.0.1:8787`).
+ */
+export function validatePublishedMetadataUri(
+  tokenUri: string,
+  opts: { apiBase: string; pageOrigin: string; healthPublicBase?: string }
+): string {
+  let parsedUri: URL;
+  let expectedOrigin: string;
+  try {
+    parsedUri = new URL(tokenUri);
+    if (opts.apiBase) {
+      expectedOrigin = new URL(opts.apiBase, opts.pageOrigin).origin;
+    } else if (opts.healthPublicBase) {
+      const pageUrl = new URL(opts.pageOrigin);
+      const healthUrl = new URL(opts.healthPublicBase);
+      expectedOrigin =
+        isLoopbackHost(pageUrl.hostname) && isLoopbackHost(healthUrl.hostname)
+          ? healthUrl.origin
+          : pageUrl.origin;
+    } else {
+      expectedOrigin = new URL(opts.pageOrigin).origin;
+    }
+  } catch {
+    throw new Error("invalid_metadata_uri");
+  }
+
+  if (
+    parsedUri.origin !== expectedOrigin ||
+    !/^\/api\/metadata\/[a-f0-9]{24}\.json$/.test(parsedUri.pathname) ||
+    parsedUri.search !== "" ||
+    parsedUri.hash !== ""
+  ) {
+    throw new Error("metadata_uri_origin_or_path_mismatch");
+  }
+  return parsedUri.pathname;
+}
+
 export function LaunchStudio({
   sdk,
   health,
@@ -173,25 +217,18 @@ export function LaunchStudio({
       };
       const pub = await apiPost<{ tokenUri: string; metadata: TokenMetadata }>("/api/metadata", metaReq);
 
-      // Strict canonical same-origin metadata URI + mandatory read-back verification before wallet signature
-      let parsedUri: URL;
-      let expectedOrigin: string;
+      // Strict canonical origin + path validation & mandatory read-back verification before wallet signature
+      let metaPath: string;
       try {
-        const baseForOrigin = API_BASE ? new URL(API_BASE, window.location.origin) : new URL(window.location.origin);
-        expectedOrigin = baseForOrigin.origin;
-        parsedUri = new URL(pub.tokenUri);
+        metaPath = validatePublishedMetadataUri(pub.tokenUri, {
+          apiBase: API_BASE,
+          pageOrigin: window.location.origin,
+          healthPublicBase: health?.publicBase,
+        });
       } catch {
-        throw new Error(l("Unexpected metadata URI returned by server.", "服务端返回的元数据 URI 格式无效，已中止签名。"));
-      }
-      if (
-        parsedUri.origin !== expectedOrigin ||
-        !/^\/api\/metadata\/[a-f0-9]{24}\.json$/.test(parsedUri.pathname) ||
-        parsedUri.search !== "" ||
-        parsedUri.hash !== ""
-      ) {
         throw new Error(l("Unexpected metadata URI returned by server.", "服务端返回的元数据 URI 路径或域名不符合规范，已中止签名。"));
       }
-      const verified = await apiGet<TokenMetadata>(parsedUri.pathname);
+      const verified = await apiGet<TokenMetadata>(metaPath);
       if (
         verified.image !== logoUrl ||
         verified.name !== cleanName ||

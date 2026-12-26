@@ -724,4 +724,105 @@ describe("PR #22: MediaStore (EXIF stripping), CreationSigner 6-slot verificatio
       indexer.close();
     }
   });
+
+  it("holds cursor and retries when factory.getPair fails on graduation block 100 until Pair and Swap are both recovered", async () => {
+    const dir = makeTmpDir();
+    const core = "0x08f22A54069e3ec7B5AC97490295c8CEf4BA2f31" as Address;
+    const pool = "0xd20ae26A39193cCBD3dB18965Af596D1a72C66b1" as Address;
+    const wbnb = "0xae13d989daC2f0dEbFf460aC112a837C89BAa7cd" as Address;
+    const token = "0x4a74a60d7A3aC5fA80646C704C89D0982B41FD50" as Address;
+    const pair = "0x6666666666666666666666666666666666666666" as Address;
+    const vault = "0x2222222222222222222222222222222222222222" as Address;
+    const customData = "0x3333333333333333333333333333333333333333" as Address;
+    const creator = "0x4444444444444444444444444444444444444444" as Address;
+
+    let failGetPair = true;
+    const mockClient = {
+      getBlockNumber: async () => 103n,
+      getBlock: async ({ blockNumber }: { blockNumber: bigint }) => ({
+        number: blockNumber,
+        timestamp: 1700000000n + blockNumber * 3n,
+      }),
+      getLogs: async ({ address, event, fromBlock, toBlock }: { address: Address; event: { name: string }; fromBlock: bigint; toBlock: bigint }) => {
+        if (address.toLowerCase() === core.toLowerCase()) {
+          if (fromBlock <= 100n && toBlock >= 100n) {
+            if (event.name === "TokenCreated") {
+              return [{
+                blockNumber: 100n,
+                args: {
+                  requestId: 1n, presetId: 9004001n, creator, token,
+                  name: "GetPair Retry Token", symbol: "GPRT",
+                  maxSupply: 1_000_000_000n * 10n ** 18n, saleAmount: 800_000_000n * 10n ** 18n,
+                  raiseAmount: 15_000_000_000_000_000n, initialPrice: 62_500_000n,
+                  quoteAsset: wbnb, vault, customData, tokenMetaUri: "",
+                },
+              }];
+            }
+            if (event.name === "MigrateExecuted") {
+              return [{ blockNumber: 100n, args: { presetId: 9004001n, token } }];
+            }
+          }
+          return [];
+        }
+        if (address.toLowerCase() === pair.toLowerCase() && fromBlock <= 100n && toBlock >= 100n) {
+          return [{
+            transactionHash: ("0x" + "dd".repeat(32)) as Hex,
+            logIndex: 2,
+            blockNumber: 100n,
+            args: {
+              sender: creator,
+              amount0In: 0n,
+              amount1In: 10_000_000_000_000_000n,
+              amount0Out: 100_000_000n * 10n ** 18n,
+              amount1Out: 0n,
+              to: creator,
+            },
+          }];
+        }
+        return [];
+      },
+      readContract: async ({ functionName }: { functionName: string }) => {
+        if (functionName === "getPair") {
+          if (failGetPair) throw new Error("factory_rpc_error");
+          return pair;
+        }
+        if (functionName === "token0") return token;
+        if (functionName === "getReserves") return [500_000_000n * 10n ** 18n, 15_000_000_000_000_000n, 1700000300];
+        if (functionName === "phase") return 4;
+        if (functionName === "getLaunch") return { status: 2, denomination: 10_000_000_000_000_000n, capWei: 30_000_000_000_000_000n, maxParticipants: 256, participantCount: 3, startTime: 1n, endTime: 2n, deadline: 3n };
+        if (functionName === "isSettling") return false;
+        return 0n;
+      },
+    } as unknown as PublicClient;
+
+    const indexer = new MarketIndexer({
+      dbPath: resolve(dir, "getpair-gap.sqlite"),
+      client: mockClient,
+      core,
+      pool,
+      wbnb,
+      presetId: 9004001n,
+      deployBlock: 100n,
+      confirmations: 3n,
+    });
+
+    try {
+      // Tick 1: factory.getPair throws at graduation block 100 -> cursor MUST stay at 99 & gap recorded!
+      const r1 = await indexer.syncOnce();
+      expect(r1.indexedBlock).toBe(99);
+      expect(indexer.getGaps().length).toBeGreaterThan(0);
+
+      // Tick 2: factory.getPair recovers -> graduation pair saved, block 100 Swap indexed, gap cleared, cursor = 100!
+      failGetPair = false;
+      const r2 = await indexer.syncOnce();
+      expect(r2.indexedBlock).toBe(100);
+      expect(indexer.getGaps().length).toBe(0);
+      const detail = await indexer.getTokenDetail(token);
+      expect(detail?.token.pairAddress).toBe(pair);
+      expect(detail?.trades.length).toBe(1);
+      expect(detail?.trades[0]?.venue).toBe("pcs");
+    } finally {
+      indexer.close();
+    }
+  });
 });

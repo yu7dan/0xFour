@@ -531,19 +531,29 @@ export class MarketIndexer {
       if (BigInt((a.presetId as bigint) ?? 0n) !== this.presetId) continue;
       const tokenAddr = getAddress(a.token as Address);
       let pairAddr: Address | null = null;
-      try {
-        const p = (await this.client.readContract({
-          address: this.pcsFactory,
-          abi: PCS_V2_FACTORY_ABI,
-          functionName: "getPair",
-          args: [tokenAddr, this.wbnb],
-        })) as Address;
-        if (p && p.toLowerCase() !== zeroAddress) pairAddr = getAddress(p);
-      } catch {
-        // ignore
+      const clients = this.archiveClient ? [this.client, this.archiveClient] : [this.client];
+      for (const c of clients) {
+        try {
+          const p = (await c.readContract({
+            address: this.pcsFactory,
+            abi: PCS_V2_FACTORY_ABI,
+            functionName: "getPair",
+            args: [tokenAddr, this.wbnb],
+          })) as Address;
+          if (p && p.toLowerCase() !== zeroAddress) {
+            pairAddr = getAddress(p);
+            break;
+          }
+        } catch {
+          // try fallback client
+        }
+      }
+      if (!pairAddr) {
+        // Propagate to ingestOk/gap retry so cursor never skips graduation block Swaps!
+        throw new Error(`migrate_pair_unavailable:${tokenAddr}`);
       }
       this.db
-        .prepare("UPDATE indexed_tokens SET migrated = 1, pair_address = COALESCE(?, pair_address) WHERE address = ?")
+        .prepare("UPDATE indexed_tokens SET migrated = 1, pair_address = ? WHERE address = ?")
         .run(pairAddr, tokenAddr);
     }
   }
