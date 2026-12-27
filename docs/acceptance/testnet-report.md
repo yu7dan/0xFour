@@ -4,7 +4,7 @@
 
 ## Environment & Artifact Provenance
 
-- **Commit**: `37c3fe0`
+- **Commit**: `d2326e5`
 - **Network**: BSC Testnet (`chainId = 97`)
 - **Circuit**: `ZeroXFourClaimV1` (`9854` constraints, Depth 12, 7 ordered public inputs)
 - **WASM SHA-256**: `0x42ff1a1be3b7b673dcebbb576fa72604e0b621128536f83ac65906a0779fc6d9`
@@ -31,10 +31,10 @@
 
 | Area / ID | Live BSC Testnet | Pinned Archive Fork (`#150650540`) | Unit / Local Simulation | Browser QA (`ego-browser`) | Status |
 | --- | --- | --- | --- | --- | --- |
-| **Gate 0 (`ENG-01..05`)** | Isolated deployment verified (Preset `9004001`) | N/A | Workspace DAG, widget bundle isolation, host-demo and forbidden-term checks PASS (`pnpm run verify:gate0`) | 40/40 PASS (0 overflow, 0 broken images, 0 forbidden terms; measured on `37c3fe0`) | **PASS** |
+| **Gate 0 (`ENG-01..05`)** | Isolated deployment verified (Preset `9004001`) | N/A | Workspace DAG, widget bundle isolation, host-demo and forbidden-term checks PASS (`pnpm run verify:gate0`) | 40/40 PASS (0 overflow, 0 broken images, 0 forbidden terms; measured on `d2326e5`) | **PASS** |
 | **Gate 0.5 (`OF-1..OF-4`)** | Live Launch 1 (ZFP1) verified; Launch 2 graduation pending +0.005 tBNB | NOT RUN | 17/17 `gate05-assertions` unit tests PASS | N/A | **PASS (Fork)** |
 | **Gate 1 (`PRO-01..08`, `ZK-01..04`)** | Production contracts & ZFP1 live; live zkClaim pending Launch 2 (+0.005 tBNB) | NOT RUN | 11/11 Solidity unit/invariant (1,000 seeds x 20 actions, 4,096 leaves), 15/15 circuit proofs + 7/7 mutations + 12/12 invalid witnesses PASS | N/A | **PASS (Unit + Fork)** |
-| **Gate 2 (`UX-01..06`)** | N/A (UI uses verified SDK) | N/A | Widget + Web SSR/unit suites PASS (`pnpm -r test`); the forbidden-term scan runs inside the browser matrix | 40/40 PASS (0 overflow, 0 broken images, 0 forbidden terms; measured on `37c3fe0`) | **PASS** |
+| **Gate 2 (`UX-01..06`)** | N/A (UI uses verified SDK) | N/A | Widget + Web SSR/unit suites PASS (`pnpm -r test`); the forbidden-term scan runs inside the browser matrix | 40/40 PASS (0 overflow, 0 broken images, 0 forbidden terms; measured on `d2326e5`) | **PASS** |
 | **Gate 3 (`NET-01` Partial Fill + Post-Market)** | Token [`0x4a74a60d7A3aC5fA80646C704C89D0982B41FD50`](https://testnet.bscscan.com/address/0x4a74a60d7A3aC5fA80646C704C89D0982B41FD50), Finalize [`0x3fccc558...`](https://testnet.bscscan.com/tx/0x3fccc55881f6957e98cab5f07452b238048fbbcba49e2413460a6a5cbb470438), Post-buy [`0x266f3edd...`](https://testnet.bscscan.com/tx/0x266f3edd74267d6352e517d41807e3fa06d319ee8f494202c37bda9479ea94ac), Post-sell [`0x6a192f6a...`](https://testnet.bscscan.com/tx/0x6a192f6a85b2cb3e5ec88344a5ca10b49e8614e5ccdbf45ae0889d9830b68148) | Verified in Fork | Verified in Unit | N/A | **PASS** |
 | **Gate 3 (`NET-02` Full Sellout Auto-Graduation)** | NOT RUN (deployer needs +0.005 tBNB; verified on pinned BSC Testnet Fork #150650540) | Verified in Fork | Verified in Unit | N/A | **NOT RUN (Live) / PASS (Fork)** |
 | **Gate 3 (`NET-03` Live Sniper Rejections)** | 4/4 live on-chain reverts: buy(during_window) [`0xfccdb7bf...`](https://testnet.bscscan.com/tx/0xfccdb7bf31d177ca8cea83414d614ff503510d36668f3db66b0c62eeb158bb92), buyByBudget(during_window) [`0xd651e847...`](https://testnet.bscscan.com/tx/0xd651e84740053a0b60f1a6e2d37c6078b4f8db71e7714b8ebb9e24216f179873), buy(post_window_pre_finalize) [`0xcce8e586...`](https://testnet.bscscan.com/tx/0xcce8e586a7b2331e0ba4aa58a80aa8e8d6bb2482cf16fe86019f9dd5b44968e6), buyByBudget(post_window_pre_finalize) [`0x5929120b...`](https://testnet.bscscan.com/tx/0x5929120b4e4e724d9b459b36e9980b62cf9cf92f631ac8611294bb09e98400bc) | Verified in Fork | Verified in Unit | N/A | **PASS** |
@@ -59,7 +59,7 @@
 
 ## Report Freshness & Honesty Rules
 
-- This report is generated from `evidence/` at commit `37c3fe0`. It never asserts a result that was not measured on this commit.
+- This report is generated from `evidence/` at commit `d2326e5`. It never asserts a result that was not measured on this commit.
 - The report file itself may be committed on a later commit; the commit above is the one the evidence was measured on.
 - The browser matrix records the commit it was measured on. If that commit differs from this report's commit, the row is reported as **STALE** instead of PASS.
 - Live Testnet cells are only filled from `evidence/gate3/live-testnet-summary.json`; anything not run there is reported as NOT RUN.
