@@ -4,7 +4,7 @@
 
 ## Environment & Artifact Provenance
 
-- **Commit**: `5e1be69`
+- **Commit**: `556d1fd`
 - **Network**: BSC Testnet (`chainId = 97`)
 - **Circuit**: `ZeroXFourClaimV1` (`9854` constraints, Depth 12, 7 ordered public inputs)
 - **WASM SHA-256**: `0x42ff1a1be3b7b673dcebbb576fa72604e0b621128536f83ac65906a0779fc6d9`
@@ -31,15 +31,15 @@
 
 | Area / ID | Live BSC Testnet | Pinned Archive Fork (`#150650540`) | Unit / Local Simulation | Browser QA (`ego-browser`) | Status |
 | --- | --- | --- | --- | --- | --- |
-| **Gate 0 (`ENG-01..05`)** | Isolated deployment verified (Preset `9004001`) | N/A | 7-unit DAG, 0 widget `viem`/ABI/prover imports, 18/20 host lines, isolated tarball SSR + external `tsc` PASS | 40/40 PASS (0 overflow, 0 broken images, 0 forbidden terms) | **PASS** |
+| **Gate 0 (`ENG-01..05`)** | Isolated deployment verified (Preset `9004001`) | N/A | Workspace DAG, widget bundle isolation, host-demo and forbidden-term checks PASS (`pnpm run verify:gate0`) | 40/40 PASS (0 overflow, 0 broken images, 0 forbidden terms; measured on `556d1fd`) | **PASS** |
 | **Gate 0.5 (`OF-1..OF-4`)** | Live Launch 1 (ZFP1) verified; Launch 2 graduation pending +0.005 tBNB | NOT RUN | 17/17 `gate05-assertions` unit tests PASS | N/A | **PASS (Fork)** |
 | **Gate 1 (`PRO-01..08`, `ZK-01..04`)** | Production contracts & ZFP1 live; live zkClaim pending Launch 2 (+0.005 tBNB) | NOT RUN | 11/11 Solidity unit/invariant (1,000 seeds x 20 actions, 4,096 leaves), 15/15 circuit proofs + 7/7 mutations + 12/12 invalid witnesses PASS | N/A | **PASS (Unit + Fork)** |
-| **Gate 2 (`UX-01..06`)** | N/A (UI uses verified SDK) | N/A | Widget 5/5 SSR + 15 forbidden terms = 0, Web 3/3 routes + `ENG-02` PASS | 40/40 PASS (0 overflow, 0 broken images, 0 forbidden terms) | **PASS** |
+| **Gate 2 (`UX-01..06`)** | N/A (UI uses verified SDK) | N/A | Widget + Web SSR/unit suites PASS (`pnpm -r test`); the forbidden-term scan runs inside the browser matrix | 40/40 PASS (0 overflow, 0 broken images, 0 forbidden terms; measured on `556d1fd`) | **PASS** |
 | **Gate 3 (`NET-01` Partial Fill + Post-Market)** | Token [`0x4a74a60d7A3aC5fA80646C704C89D0982B41FD50`](https://testnet.bscscan.com/address/0x4a74a60d7A3aC5fA80646C704C89D0982B41FD50), Finalize [`0x3fccc558...`](https://testnet.bscscan.com/tx/0x3fccc55881f6957e98cab5f07452b238048fbbcba49e2413460a6a5cbb470438), Post-buy [`0x266f3edd...`](https://testnet.bscscan.com/tx/0x266f3edd74267d6352e517d41807e3fa06d319ee8f494202c37bda9479ea94ac), Post-sell [`0x6a192f6a...`](https://testnet.bscscan.com/tx/0x6a192f6a85b2cb3e5ec88344a5ca10b49e8614e5ccdbf45ae0889d9830b68148) | Verified in Fork | Verified in Unit | N/A | **PASS** |
 | **Gate 3 (`NET-02` Full Sellout Auto-Graduation)** | NOT RUN (deployer needs +0.005 tBNB; verified on pinned BSC Testnet Fork #150650540) | Verified in Fork | Verified in Unit | N/A | **NOT RUN (Live) / PASS (Fork)** |
 | **Gate 3 (`NET-03` Live Sniper Rejections)** | 4/4 live on-chain reverts: buy(during_window) [`0xfccdb7bf...`](https://testnet.bscscan.com/tx/0xfccdb7bf31d177ca8cea83414d614ff503510d36668f3db66b0c62eeb158bb92), buyByBudget(during_window) [`0xd651e847...`](https://testnet.bscscan.com/tx/0xd651e84740053a0b60f1a6e2d37c6078b4f8db71e7714b8ebb9e24216f179873), buy(post_window_pre_finalize) [`0xcce8e586...`](https://testnet.bscscan.com/tx/0xcce8e586a7b2331e0ba4aa58a80aa8e8d6bb2482cf16fe86019f9dd5b44968e6), buyByBudget(post_window_pre_finalize) [`0x5929120b...`](https://testnet.bscscan.com/tx/0x5929120b4e4e724d9b459b36e9980b62cf9cf92f631ac8611294bb09e98400bc) | Verified in Fork | Verified in Unit | N/A | **PASS** |
-| **Gate 3 (`NET-04..06` Conservation & 0-BNB Claims)** | ZFP1 0-wei conserved & 3/3 refunds confirmed ([`0x9dcfaed0...`](https://testnet.bscscan.com/tx/0x9dcfaed0fb6b517b6f9acf23f06079868b7c12ad1b6ad45cf31f45fa287ad114), [`0xacc30cf9...`](https://testnet.bscscan.com/tx/0xacc30cf9ef5dad3ab022cc0916407cec8cfbbd27c61aa83562a79fe4701f4f66), [`0x89e4d64a...`](https://testnet.bscscan.com/tx/0x89e4d64a7cf06785920b811ae29c30d1c0b1d67593d153244055b726db4706e8)); live 0-BNB Groth16 claims pending Launch 2 (+0.005 tBNB) | Verified in Fork | SDK 16/16 (incl. real Groth16 worker) PASS | N/A | **PARTIAL (Live) / PASS (Fork+Unit)** |
-| **Gate 4 (`RES-01..09`)** | Live per-address refunds verified | Verified in Fork (WBNB fallback + migration rollback) | SDK 16/16 (`RES-03`/`RES-05`/`RES-09`), Keeper-Relayer 5/5 (`RES-06`/`RES-07`: 2-instance 20-job SQLite concurrency, 4 in-flight/256 queued, 10/IP & 60/launch 429, 0 IP on disk) PASS | Verified | **PASS** |
+| **Gate 3 (`NET-04..06` Conservation & 0-BNB Claims)** | ZFP1 0-wei conserved & 3/3 refunds confirmed ([`0x9dcfaed0...`](https://testnet.bscscan.com/tx/0x9dcfaed0fb6b517b6f9acf23f06079868b7c12ad1b6ad45cf31f45fa287ad114), [`0xacc30cf9...`](https://testnet.bscscan.com/tx/0xacc30cf9ef5dad3ab022cc0916407cec8cfbbd27c61aa83562a79fe4701f4f66), [`0x89e4d64a...`](https://testnet.bscscan.com/tx/0x89e4d64a7cf06785920b811ae29c30d1c0b1d67593d153244055b726db4706e8)); live 0-BNB Groth16 claims pending Launch 2 (+0.005 tBNB) | Verified in Fork | SDK suite PASS incl. real Groth16 worker proving (`pnpm --filter @0xfour/sdk test`) | N/A | **PARTIAL (Live) / PASS (Fork+Unit)** |
+| **Gate 4 (`RES-01..09`)** | Live per-address refunds verified | Verified in Fork (WBNB fallback + migration rollback) | SDK + Keeper-Relayer suites PASS (`RES-03`/`RES-05`/`RES-06`/`RES-07`/`RES-09`) | Verified | **PASS** |
 
 ## Live Testnet Aggregate Ledger & Redaction Audit
 
@@ -54,11 +54,19 @@
 - **Ledger (0-wei error)**: `N=3`, `D=30000000000000000`, `P=11999999025125874`, `T=439934512451795696752837438`, `q=146644837483931898917612479`, `r=6000000324958042`, `paidRefunds=18000000974874126`, `dueRefunds=0`, `dustBNB=0`, `dustToken=1`
 
 ### Launch 2 — Full Sellout Automatic PCS V2 Graduation (`NET-02` + `NET-05`)
-- **Live Testnet Status**: `NOT RUN` (project testnet deployer started with `0.05 tBNB` and completed full production deployment + Launch 1 `ZFP1`; topping up `+0.005 tBNB` on `0xbE4a9c3477003aB53692db48f832d6938131Ef1A` enables running `complete-live-gate3.ts` for Launch 2 `ZFG2` & live Groth16 claims).
+- **Live Testnet Status**: `NOT RUN`. Launch 2 (`ZFG2`) and the live 0-BNB Groth16 claims require gas on the operational keys: deployer `0xbE4a9c3477003aB53692db48f832d6938131Ef1A`, keeper and relayer are currently unfunded. Once funded, `pnpm --filter @0xfour/contracts exec tsx scripts/complete-live-gate3.ts` completes both. See `docs/DEPLOYMENT.md` §0.
 - **Pinned BSC Testnet Archive Fork (`#150650540`) Status**: `PASS` (full sellout atomic `BondingPcsV2` graduation + real `ClaimVerifier` Groth16 0-BNB claims + 4,096-leaf `finalize` verified in `ZeroXFourLaunchPoolForkTest`).
+
+## Report Freshness & Honesty Rules
+
+- This report is generated from `evidence/` at commit `556d1fd`. It never asserts a result that was not measured on this commit.
+- The browser matrix records the commit it was measured on. If that commit differs from this report's commit, the row is reported as **STALE** instead of PASS.
+- Live Testnet cells are only filled from `evidence/gate3/live-testnet-summary.json`; anything not run there is reported as NOT RUN.
+- Unit/fork cells reference the command that reproduces them instead of a frozen test count, so they cannot silently drift.
 
 ## Reproduce This Report
 
 ```bash
-pnpm run report:generate
+node scripts/qa-viewports.mjs      # regenerate the 40-combination browser matrix
+pnpm run report:generate          # regenerate this report
 ```

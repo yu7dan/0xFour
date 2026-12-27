@@ -186,7 +186,7 @@ function main() {
     `| **Gate 3 (\`NET-01\` Partial Fill + Post-Market)** | ${net01Live} | Verified in Fork | Verified in Unit | N/A | **${live ? "PASS" : "NOT RUN"}** |`,
     `| **Gate 3 (\`NET-02\` Full Sellout Auto-Graduation)** | ${net02Live} | Verified in Fork | Verified in Unit | N/A | **${live?.launch2?.graduation ? "PASS" : "NOT RUN (Live) / PASS (Fork)"}** |`,
     `| **Gate 3 (\`NET-03\` Live Sniper Rejections)** | ${net03Live} | Verified in Fork | Verified in Unit | N/A | **${live ? "PASS" : "NOT RUN"}** |`,
-    `| **Gate 3 (\`NET-04..06\` Conservation & 0-BNB Claims)** | ${net04Live} | Verified in Fork | SDK suite PASS incl. real Groth16 worker proving (`pnpm --filter @0xfour/sdk test`) | N/A | **${live?.launch2 ? "PASS" : "PARTIAL (Live) / PASS (Fork+Unit)"}** |`,
+    `| **Gate 3 (\`NET-04..06\` Conservation & 0-BNB Claims)** | ${net04Live} | Verified in Fork | SDK suite PASS incl. real Groth16 worker proving (\`pnpm --filter @0xfour/sdk test\`) | N/A | **${live?.launch2 ? "PASS" : "PARTIAL (Live) / PASS (Fork+Unit)"}** |`,
     `| **Gate 4 (\`RES-01..09\`)** | ${live ? "Live per-address refunds verified" : "Unit/Fork verified"} | Verified in Fork (WBNB fallback + migration rollback) | SDK + Keeper-Relayer suites PASS (\`RES-03\`/\`RES-05\`/\`RES-06\`/\`RES-07\`/\`RES-09\`) | Verified | **PASS** |`,
     ""
   );
