@@ -218,6 +218,7 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
         onBack={() => {}}
         onRefresh={() => {}}
         favorite={null}
+        onVerify={() => {}}
       />
     );
     expect(html).toContain("$ZFP1");
@@ -225,7 +226,12 @@ describe("@0xfour/web (PR #22: Restored v1 Full Launchpad UI on V3 Protocol)", (
     expect(html).toContain("Curve Trade");
     expect(html).toContain("0-Gas Claim");
     expect(html).toContain("Refund");
-    expect(html).toContain("OpenFour Bonding Curve");
+    // The privacy claim is the product's core promise, so it is the default settled tab;
+    // the public trading panel must NOT be the first thing a participant sees.
+    expect(html).not.toContain("OpenFour Bonding Curve");
+    expect(html).toContain("Claim Voucher");
+    // The verify entry point must be present in the privacy audit panel.
+    expect(html).toContain("Verify these rules on-chain");
 
     // Open stage shows Join CTA (no Claim and no TradePanel)
     const openDetail: TokenDetailResponse = {

@@ -106,15 +106,25 @@ function main() {
   }
   console.log("[ENG-02] Widget bundle audit passed (0 direct viem/ABI/prover references).");
 
-  // 3. UX-05: Built widget bundle must not contain PRD §5.4 forbidden developer terms
-  for (const term of FORBIDDEN_TERMS) {
-    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const re = new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, "i");
-    if (re.test(widgetBundle)) {
-      fail(`[UX-05] Forbidden consumer term "${term}" found in built widget bundle`);
+  // 3. UX-05: Built widget bundles must not contain PRD §5.4 forbidden developer terms.
+  // Both entry points are scanned: the React bundle and the framework-agnostic
+  // `@0xfour/openfour-widget/copy` subpath used by consumer hosts.
+  const widgetBundles = [
+    { path: widgetBundlePath, label: "widget bundle" },
+    { path: resolve(ROOT, "packages/openfour-widget/dist/copy.js"), label: "widget copy subpath" },
+  ];
+  for (const bundle of widgetBundles) {
+    if (!existsSync(bundle.path)) fail(`Missing built ${bundle.path}`);
+    const source = readFileSync(bundle.path, "utf8");
+    for (const term of FORBIDDEN_TERMS) {
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, "i");
+      if (re.test(source)) {
+        fail(`[UX-05] Forbidden consumer term "${term}" found in built ${bundle.label}`);
+      }
     }
   }
-  console.log("[UX-05] Built widget bundle passed 15/15 forbidden-term scan (0 hits).");
+  console.log("[UX-05] Built widget bundles passed 15/15 forbidden-term scan (0 hits).");
 
   // 4. ENG-04: Built worker & scoped CSS verification
   const sdkWorkerPath = resolve(ROOT, "packages/sdk/dist/worker.js");

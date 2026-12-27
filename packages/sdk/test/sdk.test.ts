@@ -577,6 +577,52 @@ describe("@0xfour/sdk v1 frozen contract", () => {
     await expect(sdk.act(TOKEN, "finalize")).rejects.toMatchObject({ code: "stale" });
   });
 
+  it("reaches Green for a provably fresh recipient without any native-transfer scanner (nonce=0 & balance=0)", async () => {
+    const { state, manifestHash, fetchFn } = await buildFixtureState();
+    // Push the confirmed block far beyond createBlock (90) so the <=64-block direct
+    // RPC scan path is NOT available: h = 200 -> span = 110 blocks.
+    state.tipA = 202n;
+    state.tipB = 202n;
+
+    const sdk = createClient({
+      chainId: CHAIN_ID,
+      registry: REGISTRY,
+      pool: POOL,
+      presetId: PRESET_ID,
+      rpc: [makeMockRpc(state, "A"), makeMockRpc(state, "B")],
+      manifest: { uri: "https://assets.example/claim-manifest.json", sha256: manifestHash },
+      worker: () => ({}) as Worker,
+      issue: async () => ({ createArg: "0x", signature: "0x" }),
+      relays: [],
+      fetchFn,
+      // Deliberately NO scanNativeTransfers: this is the production web configuration.
+    });
+
+    const green = await sdk.hygiene(TOKEN, FRESH_B);
+    expect(green.unknown).toEqual([]);
+    expect(green.light).toBe("green");
+    expect(green.coverage).toContain(
+      "native_value_transfers_provably_none(nonce=0,balance=0,full_history)"
+    );
+
+    // A recipient that ever received native value (dust) can no longer use the
+    // provable argument, so it must degrade honestly to Amber.
+    state.recipientBalance = 1n;
+    const amber = await sdk.hygiene(TOKEN, FRESH_B);
+    expect(amber.light).toBe("amber");
+    expect(amber.reasons).toContain("recipient_nonzero_native_balance");
+    expect(amber.reasons).toContain("incomplete_or_degraded_data");
+    expect(amber.unknown).toContain("native_transfer_scan_unavailable_for_range");
+
+    // Same for a recipient that ever sent a transaction (nonce > 0).
+    state.recipientBalance = 0n;
+    state.recipientNonce = 1n;
+    const used = await sdk.hygiene(TOKEN, FRESH_B);
+    expect(used.light).toBe("amber");
+    expect(used.reasons).toContain("recipient_nonzero_nonce");
+    expect(used.unknown).toContain("native_transfer_scan_unavailable_for_range");
+  });
+
   it("walletless recover -> prove -> relay failover with identical proof & pre-broadcast Red re-check (RES-01/RES-05/RES-09)", async () => {
     const { state, codes, manifestHash, fetchFn } = await buildFixtureState();
     const seenProofs: Hex[] = [];

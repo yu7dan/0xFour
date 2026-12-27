@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: 0xfour-service
+    runtime: docker
+    dockerfilePath: ./deploy/Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "8787"
+      - key: DATA_DIR
+        value: /data
+      - key: CHAIN_ID
+        value: "97"
+      - key: PRESET_ID
+        value: "9004001"
+      - key: DEPLOY_BLOCK
+        value: "150682007"
+    disk:
+      name: 0xfour-data
+      mountPath: /data
+      sizeGB: 1

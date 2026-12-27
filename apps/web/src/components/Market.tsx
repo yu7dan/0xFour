@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { fmtCompactNum, fmtPrice, shortAddr, type TokenItem } from "../lib/marketApi.js";
 import {
   Badge,
@@ -36,6 +36,7 @@ interface Props {
   retry: () => void;
   reset: () => void;
   create?: () => void;
+  my?: () => void;
 }
 
 export function Market({
@@ -57,8 +58,49 @@ export function Market({
   retry,
   reset,
   create,
+  my,
 }: Props) {
   const l = (en: string, cn: string) => (zh ? cn : en);
+  const [jump, setJump] = useState("");
+  const [jumpErr, setJumpErr] = useState("");
+
+  const promises = [
+    {
+      icon: "lock-keyhole" as const,
+      title: l("Unlinked private claim", "隐身断链领币"),
+      body: l(
+        "Ticket count and ticket size stay public, but which ticket a claim consumed stays hidden. Tokens land in a brand-new 0-BNB address with no gas.",
+        "认购总人数与固定面额链上公开，但「哪张票被哪次领币消耗」在密码学上隐藏。代币直接进入全新 0-BNB 地址，无需 Gas。"
+      ),
+    },
+    {
+      icon: "shield-check" as const,
+      title: l("Anti-snipe lock & one uniform price", "防抢跑与绝对均价"),
+      body: l(
+        "Direct buys are rejected on-chain for the whole window. At close, one atomic batch buy gives every ticket the exact same price. Fewer than 3 tickets cancels with a 100% refund.",
+        "认购窗口内链上拒绝一切外部直买抢跑。关窗后以单笔原子交易买入内盘，所有合格票成交价完全一致；不足 3 票自动取消并原路全退。"
+      ),
+    },
+    {
+      icon: "eye-off" as const,
+      title: l("Honest boundaries", "诚实边界声明"),
+      body: l(
+        "We protect the launch window and the claim only: no hidden demand, no network-layer anonymity, no post-launch trading privacy. Never fund gas to the new address from the deposit wallet.",
+        "只保护发射期与领币环节：不隐藏总需求、不承诺网络层匿名、不提供发射后交易隐私。切勿用原认购钱包给新收币地址转 Gas。"
+      ),
+    },
+  ];
+
+  function submitJump(e: React.FormEvent) {
+    e.preventDefault();
+    const v = jump.trim();
+    if (!/^0x[0-9a-fA-F]{40}$/.test(v)) {
+      setJumpErr(l("Enter a valid 0x token contract address.", "请输入有效的 0x 代币合约地址。"));
+      return;
+    }
+    setJumpErr("");
+    open(v);
+  }
 
   const sorters: Record<string, (t: TokenItem) => number> = {
     new: (a) => a.blockNumber,
@@ -86,6 +128,61 @@ export function Market({
 
   return (
     <>
+      {!query && (
+        <section className="hero">
+          <div className="hero-main">
+            <span className="pill sealed">{l("Private fair launch layer", "发射期隐私公平发射层")}</span>
+            <h1>{l("Launch without snipers. Claim without a trace.", "不被抢跑的发射，不留痕迹的领币。")}</h1>
+            <p>
+              {l(
+                "0xFour locks direct buying during a token's fair-launch window on OpenFour / Four.meme, settles everyone at one identical price in a single atomic batch buy, and lets you claim into a brand-new 0-BNB address with a browser-generated zero-knowledge proof and a 0-fee relayer.",
+                "0xFour 在 OpenFour / Four.meme 代币的公平发射窗口内锁定外部直买，以单笔原子批买让所有人拿到完全相同的成交价，并支持用浏览器本地生成的零知识证明，经 0 费率中继把代币领进全新 0-BNB 地址。"
+              )}
+            </p>
+            <div className="row hero-cta">
+              {create && (
+                <button type="button" className="primary" onClick={create}>
+                  <Icon name="rocket" />
+                  {l("Start a private launch", "发起隐私发射")}
+                </button>
+              )}
+              {my && (
+                <button type="button" className="gray" onClick={my}>
+                  <Icon name="shield-check" />
+                  {l("Claim with my voucher", "用领币券领币")}
+                </button>
+              )}
+            </div>
+            <form className="hero-jump" onSubmit={submitJump}>
+              <input
+                value={jump}
+                onChange={(e) => {
+                  setJump(e.target.value);
+                  if (jumpErr) setJumpErr("");
+                }}
+                placeholder={l("Or jump to a launch room by token address 0x…", "或按代币地址直达发射房间 0x…")}
+                spellCheck={false}
+              />
+              <button type="submit" className="gray">
+                {l("Open room", "进入房间")}
+              </button>
+            </form>
+            {jumpErr && <small className="hero-err">{jumpErr}</small>}
+          </div>
+          <div className="hero-promises">
+            {promises.map((p) => (
+              <div key={p.title} className="promise">
+                <Icon name={p.icon} size={18} />
+                <div>
+                  <b>{p.title}</b>
+                  <p>{p.body}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {hot.length > 0 && !query && (
         <>
           <div className="between">

@@ -1,0 +1,32 @@
+# fly.io deployment for the 0xFour keeper / relayer / issuer / indexer service.
+# Usage:  fly launch --copy-config --no-deploy   (then)   fly deploy
+app = "0xfour-service"
+primary_region = "fra"
+
+[build]
+  dockerfile = "deploy/Dockerfile"
+
+[env]
+  PORT = "8787"
+  DATA_DIR = "/data"
+  CHAIN_ID = "97"
+  PRESET_ID = "9004001"
+  DEPLOY_BLOCK = "150682007"
+
+[[mounts]]
+  source = "0xfour_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "40s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/health"

@@ -48,6 +48,7 @@ export function TokenRoom({
   onBack,
   onRefresh,
   favorite,
+  onVerify,
 }: {
   detail: TokenDetailResponse | null;
   loading: boolean;
@@ -64,6 +65,7 @@ export function TokenRoom({
   onBack: () => void;
   onRefresh: () => void;
   favorite: React.ReactNode;
+  onVerify?: () => void;
 }) {
   const l = (en: string, cn: string) => (zh ? cn : en);
 
@@ -87,7 +89,8 @@ export function TokenRoom({
   const [joinStage, setJoinStage] = useState("");
 
   // Post-settlement / cancelled panel state (trade tab default once settled/graduated!)
-  const [settledTab, setSettledTab] = useState<"trade" | "claim" | "refund">("trade");
+  // Privacy claim is the product's core promise, so it is the default tab once settled.
+  const [settledTab, setSettledTab] = useState<"trade" | "claim" | "refund">("claim");
   const [actionBusy, setActionBusy] = useState(false);
   const [refundAddrInput, setRefundAddrInput] = useState("");
 
@@ -405,7 +408,7 @@ export function TokenRoom({
       </div>
 
       {/* Main 2-column Launchpad Terminal Grid */}
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.45fr) minmax(340px, 0.88fr)", gap: 18, alignItems: "start" }}>
+      <div className="room-grid">
         <div className="stack" style={{ gap: 16 }}>
           {/* Token Header + Metrics */}
           <div className="panel">
@@ -460,7 +463,7 @@ export function TokenRoom({
               <p style={{ marginTop: 12 }}>{token.metadata.description}</p>
             )}
 
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 10, marginTop: 14 }}>
+            <div className="room-stats">
               <Stat label={l("Participants", "参与票数")}>
                 {token.launch.participantCount} / {token.launch.maxParticipants}
               </Stat>
@@ -746,20 +749,28 @@ export function TokenRoom({
               </div>
 
               {settledTab === "trade" ? (
-                <TradePanel
-                  trading={trading}
-                  token={token.address}
-                  symbol={token.symbol}
-                  vaultPhase={token.vaultPhase}
-                  graduated={token.graduated}
-                  chainId={chainId}
-                  walletAddr={walletAddr}
-                  walletChainId={walletChainId}
-                  onConnect={onConnect}
-                  onTraded={onRefresh}
-                  notify={notify}
-                  zh={zh}
-                />
+                <>
+                  <small className="muted" style={{ display: "block", lineHeight: 1.55 }}>
+                    {l(
+                      "Trading after settlement happens on the public OpenFour curve / PancakeSwap V2 and carries no extra privacy protection. 0xFour only protects the launch window and the unlinked claim.",
+                      "结算后的交易发生在公开的 OpenFour 内盘 / PancakeSwap V2 上，不提供额外隐私保护。0xFour 只保护发射期与隐身领币环节。"
+                    )}
+                  </small>
+                  <TradePanel
+                    trading={trading}
+                    token={token.address}
+                    symbol={token.symbol}
+                    vaultPhase={token.vaultPhase}
+                    graduated={token.graduated}
+                    chainId={chainId}
+                    walletAddr={walletAddr}
+                    walletChainId={walletChainId}
+                    onConnect={onConnect}
+                    onTraded={onRefresh}
+                    notify={notify}
+                    zh={zh}
+                  />
+                </>
               ) : settledTab === "claim" ? (
                 <ClaimPanel
                   sdk={sdk}
@@ -853,6 +864,12 @@ export function TokenRoom({
                 "仅输出聚合守恒与公开统计，绝不生成出资地址与领币地址的配对对照表。"
               )}
             </small>
+            {onVerify && (
+              <button type="button" className="gray wide" style={{ marginTop: 10 }} onClick={onVerify}>
+                <Icon name="shield-check" size={15} />
+                {l("Verify these rules on-chain →", "查看链上隐私证明 →")}
+              </button>
+            )}
           </div>
         </aside>
       </div>

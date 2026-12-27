@@ -52,6 +52,36 @@ Every claim recipient `B` is evaluated at a fixed 3-confirmation block `#h` (and
 - **Amber (warning; requires explicit confirmation)**: Non-zero nonce, non-zero BNB balance (including stranger dust), contract code, ERC-20 balance/history, shared funding source, `k < 3` (`k = 1` explicitly warns "unique 1-to-1 match; no anonymity"), `< 600s` since settlement, session exposure, connected non-depositor fresh wallet (recommends disconnecting rather than false-positive Red), or degraded/incomplete RPC data.
 - **Green**: Only shown when all required checks complete with zero Red/Amber flags and dual-RPC 3-confirmation consistency, with explicit disclosure of checked scope and post-claim gas funding hygiene.
 
+### Provable sufficiency for a fresh recipient (no indexer required)
+
+Scanning every native transfer in `[createBlock, h]` needs an archive trace
+indexer, which the browser does not have. For the case that actually matters —
+a genuinely fresh recipient — no scan is needed:
+
+> If `B` is an EOA with `nonce == 0` **and** native balance `== 0` at the fixed
+> confirmed block `h`, then `B` has never sent a transaction (nonce only
+> increments on outgoing transactions) and holds no native value. Any native
+> value that ever entered `B` — top-level or through an internal contract call
+> — would still be visible in its balance unless it was later spent, which would
+> have raised its nonce. Therefore **no native value transfer has ever entered or
+> left `B`**, over the whole chain history, and no direct funding edge with any
+> depositor can exist.
+
+The SDK applies exactly this rule (`coverage` records
+`native_value_transfers_provably_none(nonce=0,balance=0,full_history)`) and then
+reports Green. Explicitly outside the argument, and disclosed in `coverage`:
+
+- **zero-value transactions** — they move no funds, but they are still a
+  transaction between two addresses;
+- **ERC-20 transfers** — covered separately by the token/WBNB log scan;
+- **internal call transfers from contracts into `B`** — covered, because they
+  change `B`'s balance.
+
+If `B` is *not* provably fresh (any prior nonce, any balance, contract code),
+the engine falls back to the honest degraded path and reports Amber with the
+uncovered sources listed. A host that has a real native-transfer scanner can
+pass `scanNativeTransfers` to `createClient`, which is always preferred.
+
 ## 6. Known Limitations, Misuse Risks & Next Milestone
 
 - **Known Limitations**:

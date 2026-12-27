@@ -21,13 +21,50 @@ import { Market } from "./components/Market.js";
 import { LaunchStudio } from "./components/LaunchStudio.js";
 import { TokenRoom } from "./components/TokenRoom.js";
 import { PortfolioView } from "./components/PortfolioView.js";
+import { VerifyView } from "./components/VerifyView.js";
 import { Change, Icon } from "./components/UI.js";
 
-type RouteView = "markets" | "launch" | "portfolio" | "token";
+type RouteView = "markets" | "launch" | "portfolio" | "token" | "verify";
+
+const THEME_KEY = "0xfour.theme";
+const LANG_KEY = "0xfour.lang";
+
+function readPref(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writePref(key: string, value: string) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    /* storage unavailable (private mode): preferences simply do not persist */
+  }
+}
+
+function readUrlPref(name: string): string | null {
+  try {
+    return new URLSearchParams(window.location.search).get(name);
+  } catch {
+    return null;
+  }
+}
 
 export function App() {
-  const [zh, setZh] = useState(true);
-  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [zh, setZh] = useState(() => {
+    const fromUrl = readUrlPref("lang");
+    if (fromUrl === "en") return false;
+    if (fromUrl === "zh-CN" || fromUrl === "zh") return true;
+    return readPref(LANG_KEY) !== "en";
+  });
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    const fromUrl = readUrlPref("theme");
+    if (fromUrl === "light" || fromUrl === "dark") return fromUrl;
+    return readPref(THEME_KEY) === "light" ? "light" : "dark";
+  });
   const [view, setView] = useState<RouteView>("markets");
   const [selectedToken, setSelectedToken] = useState<string>("");
 
@@ -62,7 +99,13 @@ export function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    writePref(THEME_KEY, theme);
   }, [theme]);
+
+  useEffect(() => {
+    writePref(LANG_KEY, zh ? "zh-CN" : "en");
+    document.documentElement.lang = zh ? "zh-CN" : "en";
+  }, [zh]);
 
   useEffect(() => {
     const id = window.setInterval(() => setTs(Math.floor(Date.now() / 1000)), 1000);
@@ -220,17 +263,21 @@ export function App() {
     return undefined;
   }, [view, selectedToken, loadDetail]);
 
-  // Sync URL hash cleanly (`#/token/0x...`, `#/launch`, `#/`)
+  // Sync URL hash cleanly (`#/token/0x...`, `#/verify/0x...`, `#/launch`, `#/`)
   useEffect(() => {
     const applyHash = () => {
       const h = window.location.hash || "";
-      if (h.startsWith("#/token/")) {
-        const addr = h.slice("#/token/".length).trim();
-        if (/^0x[0-9a-fA-F]{40}$/.test(addr)) {
-          setSelectedToken(addr);
-          setView("token");
-          return;
-        }
+      const tokenMatch = h.match(/^#\/token\/(0x[0-9a-fA-F]{40})$/);
+      if (tokenMatch) {
+        setSelectedToken(tokenMatch[1]!);
+        setView("token");
+        return;
+      }
+      const verifyMatch = h.match(/^#\/verify\/(0x[0-9a-fA-F]{40})$/);
+      if (verifyMatch) {
+        setSelectedToken(verifyMatch[1]!);
+        setView("verify");
+        return;
       }
       if (h === "#/launch" || h === "#/create") {
         setView("launch");
@@ -251,6 +298,12 @@ export function App() {
     setSelectedToken(addr);
     setView("token");
     window.location.hash = `#/token/${addr}`;
+  }
+
+  function openVerify(addr: string) {
+    setSelectedToken(addr);
+    setView("verify");
+    window.location.hash = `#/verify/${addr}`;
   }
 
   function openView(next: "markets" | "launch" | "portfolio") {
@@ -298,7 +351,7 @@ export function App() {
           <button type="button" className="id" onClick={() => openView("markets")} style={{ padding: "4px 6px" }}>
             <img src="/orbit-cat.svg" alt="0xFour" width={28} height={28} />
             <b style={{ fontSize: 16, letterSpacing: "-0.03em" }}>0xFour</b>
-            <span className="pill sealed">Testnet</span>
+            <span className="pill sealed desk">Testnet</span>
           </button>
 
           <div className="search">
@@ -312,19 +365,19 @@ export function App() {
               }}
               placeholder={l("Search tokens, symbols, or 0x address...", "搜索代币名称、代码或 0x 地址...")}
             />
-            <kbd>/</kbd>
+            <kbd className="desk">/</kbd>
           </div>
 
           <button
             type="button"
-            className={view === "markets" ? "selected" : ""}
+            className={view === "markets" ? "desk selected" : "desk"}
             onClick={() => openView("markets")}
           >
             {l("Markets", "发射广场")}
           </button>
           <button
             type="button"
-            className={view === "launch" ? "selected" : ""}
+            className={view === "launch" ? "desk selected" : "desk"}
             onClick={() => openView("launch")}
           >
             <Icon name="rocket" size={15} />
@@ -332,7 +385,7 @@ export function App() {
           </button>
           <button
             type="button"
-            className={view === "portfolio" ? "selected" : ""}
+            className={view === "portfolio" ? "desk selected" : "desk"}
             onClick={() => openView("portfolio")}
           >
             <Icon name="shield-check" size={15} />
@@ -357,10 +410,42 @@ export function App() {
             onClick={() => void handleConnect()}
           >
             <Icon name="wallet" size={15} />
-            {walletAddr ? shortAddr(walletAddr) : l("Connect", "连接钱包")}
+            <span className="desk">{walletAddr ? shortAddr(walletAddr) : l("Connect", "连接钱包")}</span>
           </button>
         </nav>
       </header>
+
+      {/* Mobile bottom navigation (the desktop nav items are hidden under 850px) */}
+      <div id="mobile">
+        <button
+          type="button"
+          className={view === "markets" ? "selected" : ""}
+          onClick={() => openView("markets")}
+        >
+          <Icon name="chart-candlestick" size={18} />
+          {l("Markets", "广场")}
+        </button>
+        <button
+          type="button"
+          className={view === "launch" ? "selected" : ""}
+          onClick={() => openView("launch")}
+        >
+          <Icon name="rocket" size={18} />
+          {l("Create", "发币")}
+        </button>
+        <button
+          type="button"
+          className={view === "portfolio" ? "selected" : ""}
+          onClick={() => openView("portfolio")}
+        >
+          <Icon name="shield-check" size={18} />
+          {l("Claim", "领币")}
+        </button>
+        <button type="button" onClick={() => void handleConnect()}>
+          <Icon name="wallet" size={18} />
+          {walletAddr ? shortAddr(walletAddr) : l("Connect", "连接")}
+        </button>
+      </div>
 
       {/* Live ticker rail */}
       {tokens.length > 0 && (
@@ -411,6 +496,7 @@ export function App() {
               setWatch(false);
             }}
             create={() => openView("launch")}
+            my={() => openView("portfolio")}
           />
         )}
 
@@ -461,6 +547,17 @@ export function App() {
             onBack={() => openView("markets")}
             onRefresh={() => void loadDetail(selectedToken)}
             favorite={detail ? favoriteButton(detail.token) : null}
+            onVerify={() => openVerify(selectedToken)}
+          />
+        )}
+
+        {view === "verify" && selectedToken && (
+          <VerifyView
+            sdk={sdk}
+            token={selectedToken as Address}
+            chainId={cfg.chainId}
+            zh={zh}
+            onBack={() => openToken(selectedToken)}
           />
         )}
       </main>

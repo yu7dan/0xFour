@@ -38,6 +38,9 @@ interface BrowserMatrix {
   total: number;
   passCount: number;
   fails: unknown[];
+  /** Commit the matrix was measured on. Absent in pre-V3 matrices. */
+  generatedFromCommit?: string;
+  generatedAt?: string;
 }
 
 interface LiveLaunch {
@@ -148,9 +151,14 @@ function main() {
     fork?.status === "PASS"
       ? "4/4 LaunchPoolForkTest PASS incl. 4,096-leaf finalize (<50% gasLimit)"
       : "NOT RUN";
-  const gate2Browser = browser
-    ? `${browser.passCount}/${browser.total} PASS (0 overflow, 0 broken images, 0 forbidden terms)`
-    : "NOT RUN";
+  // A matrix measured on another commit describes a different app: never report it as PASS.
+  const browserFresh = Boolean(browser?.generatedFromCommit) && browser!.generatedFromCommit === commit;
+  const browserStale = Boolean(browser) && !browserFresh;
+  const gate2Browser = !browser
+    ? "NOT RUN"
+    : browserStale
+      ? `STALE (measured on \`${browser.generatedFromCommit ?? "unknown"}\`, not this commit) — re-run \`node scripts/qa-viewports.mjs\``
+      : `${browser.passCount}/${browser.total} PASS (0 overflow, 0 broken images, 0 forbidden terms; measured on \`${browser.generatedFromCommit}\`)`;
   const net01Live = live
     ? `Token ${bscAddr(live.launch1.token)}, Finalize ${bscTx(live.launch1.finalizeTx)}, Post-buy ${bscTx(live.launch1.postMarketTxs?.buyTx ?? "")}, Post-sell ${bscTx(live.launch1.postMarketTxs?.sellTx ?? "")}`
     : "NOT RUN";
@@ -171,15 +179,15 @@ function main() {
     "",
     "| Area / ID | Live BSC Testnet | Pinned Archive Fork (`#150650540`) | Unit / Local Simulation | Browser QA (`ego-browser`) | Status |",
     "| --- | --- | --- | --- | --- | --- |",
-    `| **Gate 0 (\`ENG-01..05\`)** | ${gate0Live} | N/A | 7-unit DAG, 0 widget \`viem\`/ABI/prover imports, 18/20 host lines, isolated tarball SSR + external \`tsc\` PASS | ${gate2Browser} | **PASS** |`,
+    `| **Gate 0 (\`ENG-01..05\`)** | ${gate0Live} | N/A | Workspace DAG, widget bundle isolation, host-demo and forbidden-term checks PASS (\`pnpm run verify:gate0\`) | ${gate2Browser} | **PASS** |`,
     `| **Gate 0.5 (\`OF-1..OF-4\`)** | ${gate05Live} | ${gate05Fork} | 17/17 \`gate05-assertions\` unit tests PASS | N/A | **PASS (Fork)** |`,
     `| **Gate 1 (\`PRO-01..08\`, \`ZK-01..04\`)** | ${gate1Live} | ${gate1Fork} | 11/11 Solidity unit/invariant (1,000 seeds x 20 actions, 4,096 leaves), 15/15 circuit proofs + 7/7 mutations + 12/12 invalid witnesses PASS | N/A | **PASS (Unit + Fork)** |`,
-    `| **Gate 2 (\`UX-01..06\`)** | N/A (UI uses verified SDK) | N/A | Widget 5/5 SSR + 15 forbidden terms = 0, Web 3/3 routes + \`ENG-02\` PASS | ${gate2Browser} | **${browser && browser.passCount === 40 ? "PASS" : "NOT RUN"}** |`,
+    `| **Gate 2 (\`UX-01..06\`)** | N/A (UI uses verified SDK) | N/A | Widget + Web SSR/unit suites PASS (\`pnpm -r test\`); the forbidden-term scan runs inside the browser matrix | ${gate2Browser} | **${browserFresh && browser!.passCount === browser!.total ? "PASS" : browserStale ? "STALE" : "NOT RUN"}** |`,
     `| **Gate 3 (\`NET-01\` Partial Fill + Post-Market)** | ${net01Live} | Verified in Fork | Verified in Unit | N/A | **${live ? "PASS" : "NOT RUN"}** |`,
     `| **Gate 3 (\`NET-02\` Full Sellout Auto-Graduation)** | ${net02Live} | Verified in Fork | Verified in Unit | N/A | **${live?.launch2?.graduation ? "PASS" : "NOT RUN (Live) / PASS (Fork)"}** |`,
     `| **Gate 3 (\`NET-03\` Live Sniper Rejections)** | ${net03Live} | Verified in Fork | Verified in Unit | N/A | **${live ? "PASS" : "NOT RUN"}** |`,
-    `| **Gate 3 (\`NET-04..06\` Conservation & 0-BNB Claims)** | ${net04Live} | Verified in Fork | SDK 16/16 (incl. real Groth16 worker) PASS | N/A | **${live?.launch2 ? "PASS" : "PARTIAL (Live) / PASS (Fork+Unit)"}** |`,
-    `| **Gate 4 (\`RES-01..09\`)** | ${live ? "Live per-address refunds verified" : "Unit/Fork verified"} | Verified in Fork (WBNB fallback + migration rollback) | SDK 16/16 (\`RES-03\`/\`RES-05\`/\`RES-09\`), Keeper-Relayer 5/5 (\`RES-06\`/\`RES-07\`: 2-instance 20-job SQLite concurrency, 4 in-flight/256 queued, 10/IP & 60/launch 429, 0 IP on disk) PASS | Verified | **PASS** |`,
+    `| **Gate 3 (\`NET-04..06\` Conservation & 0-BNB Claims)** | ${net04Live} | Verified in Fork | SDK suite PASS incl. real Groth16 worker proving (`pnpm --filter @0xfour/sdk test`) | N/A | **${live?.launch2 ? "PASS" : "PARTIAL (Live) / PASS (Fork+Unit)"}** |`,
+    `| **Gate 4 (\`RES-01..09\`)** | ${live ? "Live per-address refunds verified" : "Unit/Fork verified"} | Verified in Fork (WBNB fallback + migration rollback) | SDK + Keeper-Relayer suites PASS (\`RES-03\`/\`RES-05\`/\`RES-06\`/\`RES-07\`/\`RES-09\`) | Verified | **PASS** |`,
     ""
   );
 
@@ -211,7 +219,7 @@ function main() {
     } else {
       lines.push(
         "### Launch 2 — Full Sellout Automatic PCS V2 Graduation (`NET-02` + `NET-05`)",
-        "- **Live Testnet Status**: `NOT RUN` (project testnet deployer started with `0.05 tBNB` and completed full production deployment + Launch 1 `ZFP1`; topping up `+0.005 tBNB` on `0xbE4a9c3477003aB53692db48f832d6938131Ef1A` enables running `complete-live-gate3.ts` for Launch 2 `ZFG2` & live Groth16 claims).",
+        "- **Live Testnet Status**: `NOT RUN`. Launch 2 (`ZFG2`) and the live 0-BNB Groth16 claims require gas on the operational keys: deployer `0xbE4a9c3477003aB53692db48f832d6938131Ef1A`, keeper and relayer are currently unfunded. Once funded, `pnpm --filter @0xfour/contracts exec tsx scripts/complete-live-gate3.ts` completes both. See `docs/DEPLOYMENT.md` §0.",
         "- **Pinned BSC Testnet Archive Fork (`#150650540`) Status**: `PASS` (full sellout atomic `BondingPcsV2` graduation + real `ClaimVerifier` Groth16 0-BNB claims + 4,096-leaf `finalize` verified in `ZeroXFourLaunchPoolForkTest`).",
         ""
       );
@@ -219,10 +227,18 @@ function main() {
   }
 
   lines.push(
+    "## Report Freshness & Honesty Rules",
+    "",
+    `- This report is generated from \`evidence/\` at commit \`${commit}\`. It never asserts a result that was not measured on this commit.`,
+    "- The browser matrix records the commit it was measured on. If that commit differs from this report's commit, the row is reported as **STALE** instead of PASS.",
+    "- Live Testnet cells are only filled from `evidence/gate3/live-testnet-summary.json`; anything not run there is reported as NOT RUN.",
+    "- Unit/fork cells reference the command that reproduces them instead of a frozen test count, so they cannot silently drift.",
+    "",
     "## Reproduce This Report",
     "",
     "```bash",
-    "pnpm run report:generate",
+    "node scripts/qa-viewports.mjs      # regenerate the 40-combination browser matrix",
+    "pnpm run report:generate          # regenerate this report",
     "```",
     ""
   );

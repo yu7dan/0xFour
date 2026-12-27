@@ -3,6 +3,7 @@ import { isAddress, type Address, type Hash } from "viem";
 import type { Hygiene, LocalHandle, RecoveryCode, RelayRequest, SDK } from "@0xfour/sdk";
 import { explorerTx, shortAddr } from "../lib/marketApi.js";
 import { decryptVoucherFile, MAX_VOUCHER_FILE_BYTES } from "../lib/voucherCrypto.js";
+import { HygieneReport } from "./HygieneReport.js";
 import { Icon } from "./UI.js";
 
 export function nextRelayFallbackState(
@@ -169,6 +170,21 @@ export function ClaimPanel({
       e.target.value = "";
     }
   }
+
+  // Automatic privacy check: once a syntactically valid recipient is entered, run the
+  // hygiene evaluation without waiting for a button press, so the light is always
+  // current before the user can submit. Still re-checked right before broadcast.
+  useEffect(() => {
+    const trimmed = recipient.trim();
+    if (busy) return;
+    if (!isAddress(trimmed)) return;
+    if (checkedRecipient === trimmed.toLowerCase()) return;
+    const timer = window.setTimeout(() => {
+      void runHygieneCheck(trimmed);
+    }, 700);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recipient, busy, token, sdk]);
 
   async function runHygieneCheck(addrRaw: string) {
     if (busy) return;
@@ -494,54 +510,13 @@ export function ClaimPanel({
       </div>
 
       {hygiene && (
-        <div
-          style={{
-            padding: 12,
-            borderRadius: 10,
-            fontSize: 12.5,
-            lineHeight: 1.5,
-            background:
-              hygiene.light === "green"
-                ? "var(--gBg)"
-                : hygiene.light === "amber"
-                  ? "var(--warm)"
-                  : "var(--red)",
-            color:
-              hygiene.light === "green"
-                ? "var(--good)"
-                : hygiene.light === "amber"
-                  ? "var(--gold)"
-                  : "var(--bad)",
-          }}
-        >
-          <b>
-            {hygiene.light === "green"
-              ? l("Green · Fresh address passed privacy checks", "🟢 绿灯 · 全新空白地址体检通过")
-              : hygiene.light === "amber"
-                ? l("Amber · Privacy caution detected", "🟡 黄灯 · 检测到潜在隐私关联提示")
-                : l("Red · Unsafe recipient blocked", "🔴 红灯拦截 · 该地址会破坏隐私断链")}
-          </b>
-          {hygiene.reasons.length > 0 && (
-            <div style={{ marginTop: 4 }}>{hygiene.reasons.join(" · ")}</div>
-          )}
-          {hygiene.unknown.length > 0 && (
-            <div style={{ marginTop: 4, opacity: 0.9 }}>
-              {l("Unchecked sources", "未覆盖检查项")}: {hygiene.unknown.join(", ")}
-            </div>
-          )}
-          {hygiene.light === "amber" && (
-            <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8, color: "inherit", cursor: "pointer" }}>
-              <input
-                type="checkbox"
-                disabled={busy}
-                style={{ width: "auto" }}
-                checked={amberAck}
-                onChange={(e) => setAmberAck(e.target.checked)}
-              />
-              <span>{l("I understand the privacy caution and want to proceed.", "我已知晓上述隐私提示，仍要领到此地址。")}</span>
-            </label>
-          )}
-        </div>
+        <HygieneReport
+          hygiene={hygiene}
+          zh={zh}
+          busy={busy}
+          amberAck={amberAck}
+          onAmberAck={setAmberAck}
+        />
       )}
 
       {stage && (

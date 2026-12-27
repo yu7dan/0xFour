@@ -1633,7 +1633,24 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
           }
         }
 
-        // Top-level native transfer scan in [createBlock, h]
+        // Provable sufficiency for fresh recipients (no indexer required):
+        // An EOA with nonce == 0 AND native balance == 0 at confirmed block `h` has
+        // never sent a transaction (nonce only increments on outgoing txs) and holds no
+        // native value. Any native value that ever entered it — top-level or via an
+        // internal contract call — would still be reflected in its balance unless it was
+        // later spent, which would have raised its nonce. Therefore no native value
+        // transfer has ever entered or left `B`, and no direct funding edge with any
+        // depositor can exist. This is a complete argument over the whole chain history,
+        // not just [createBlock, h].
+        // Explicitly outside the argument: zero-value transactions (they move no funds)
+        // and ERC-20 transfers (covered separately above).
+        const provablyNoNativeValueTransfers =
+          recipientNonce === 0n &&
+          recipientNativeBalance === 0n &&
+          recipientHasCode === false;
+
+        // Top-level native transfer scan in [createBlock, h].
+        // An explicitly provided scanner is always preferred (strictly more informative).
         if (config.scanNativeTransfers) {
           try {
             const nativeScan = await config.scanNativeTransfers(
@@ -1665,6 +1682,11 @@ export function createClient(rawConfig: Config | ExtendedConfig): SDK {
           } catch {
             unknown.push("native_transfer_scan_failed");
           }
+        } else if (provablyNoNativeValueTransfers) {
+          coverage.push(
+            "native_value_transfers_provably_none(nonce=0,balance=0,full_history)",
+            "uncovered:zero_value_transactions"
+          );
         } else {
           // Without an external native tx scanner, only short ranges (<= 64 blocks) can be scanned directly via RPC.
           const span = snap.block >= coreToken.createBlock ? snap.block - coreToken.createBlock : 0n;

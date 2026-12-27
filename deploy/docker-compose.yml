@@ -1,0 +1,20 @@
+services:
+  0xfour-service:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    env_file:
+      - ../.env
+    environment:
+      PORT: "8787"
+      DATA_DIR: /data
+      # ISSUER must be the on-chain OpenFourCore.signer() key.
+      ISSUER_PRIVATE_KEY: ${SIGNER_PRIVATE_KEY}
+    volumes:
+      - 0xfour-data:/data
+
+volumes:
+  0xfour-data:

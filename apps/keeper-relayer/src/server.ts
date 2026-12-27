@@ -182,7 +182,14 @@ export function createServiceHttpServer(deps: {
     if (req.method === "GET" && url.startsWith("/api/tokens/") && deps.indexer) {
       const addr = url.slice("/api/tokens/".length);
       try {
-        const detail = await deps.indexer.getTokenDetail(addr);
+        let detail = await deps.indexer.getTokenDetail(addr);
+        if (!detail) {
+          // On-demand indexing: a token that the background scan has not reached yet
+          // (cold start, pruned history, or a direct "jump by address" from the UI)
+          // is indexed once here so the launch room is always reachable by address.
+          const indexed = await deps.indexer.ensureTokenIndexed(addr).catch(() => false);
+          if (indexed) detail = await deps.indexer.getTokenDetail(addr);
+        }
         if (!detail) {
           sendJson(res, 404, { error: "token_not_found" });
           return;

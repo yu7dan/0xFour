@@ -70,3 +70,29 @@ export function HostPage() {
   - `--of-text: #ffffff`
   - `--of-radius: 8px`
 - **SSR-Safe**: Safe to import and render via `react-dom/server` `renderToStaticMarkup` in Node.js without `window` or `document`.
+
+## Consumer-safe copy for SDK machine codes
+
+`hygiene()` returns stable machine codes (`reasons`, `unknown`, `coverage`).
+Hosts must never print them verbatim in a consumer flow. The widget ships a
+framework-agnostic subpath with no React and no CSS:
+
+```ts
+import {
+  hygieneReasonText,
+  hygieneUnknownText,
+  hygieneCoverageText,
+  isHygieneCodeTranslated,
+} from "@0xfour/openfour-widget/copy";
+
+hygieneReasonText("recipient_nonzero_native_balance", "zh-CN");
+// "该地址已有 BNB 余额（含陌生尘埃转账），建议换用新地址或知情继续"
+
+hygieneUnknownText("erc20_logs_incomplete:0x4a74…FD50", "en");
+// "Transfer logs for token 0x4a74…FD50 do not fully cover the checked range"
+```
+
+Unrecognized codes never leak raw text: they map to a generic sentence, and
+`isHygieneCodeTranslated()` lets a host decide whether to expose the raw code in
+a collapsed "technical detail" disclosure. `apps/web` uses this for its
+`HygieneReport` component.

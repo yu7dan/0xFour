@@ -427,22 +427,6 @@ kbd {
 #rail button:hover {
   color: var(--accent);
 }
-.tray {
-  position: absolute;
-  top: 59px;
-  right: 3%;
-  width: 253px;
-  padding: 10px;
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  box-shadow: 0 16px 40px #0c133119;
-  z-index: 10;
-}
-.tray button {
-  justify-content: flex-start;
-  width: 100%;
-}
 main {
   min-height: 76vh;
   padding-top: 24px;
@@ -987,7 +971,6 @@ dialog::backdrop {
   box-shadow: 0 6px 22px #14203920;
 }
 #toast:empty,
-.mob,
 #mobile,
 [hidden] {
   display: none !important;
@@ -1069,9 +1052,6 @@ dialog::backdrop {
   header nav > .desk {
     display: none !important;
   }
-  .mob {
-    display: inline-flex !important;
-  }
   #mobile:not(:empty) {
     position: fixed;
     bottom: 0;
@@ -1090,19 +1070,6 @@ dialog::backdrop {
     gap: 3px;
     flex: 1;
     padding: 5px;
-  }
-  #mobile .cta {
-    position: absolute;
-    bottom: 100%;
-    left: 0;
-    right: 0;
-    background: var(--card);
-    padding: 9px 12px;
-    box-shadow: 0 -6px 20px #11131f09;
-  }
-  #mobile .cta button {
-    font-size: 14px;
-    padding: 11px;
   }
   footer {
     margin-bottom: 130px;
@@ -1435,14 +1402,6 @@ dialog::backdrop {
   .side #action {
     scroll-margin-top: 70px;
   }
-  #mobile .cta .mobileBuy {
-    background: var(--gBg);
-    color: var(--good);
-  }
-  #mobile .cta .mobileSell {
-    background: var(--red);
-    color: var(--bad);
-  }
   .stats {
     grid-template-columns: 1.14fr 1fr 1fr;
   }
@@ -1642,9 +1601,6 @@ dialog::backdrop {
 #action,
 #records {
   scroll-margin-top: 80px;
-}
-#mobile .cta {
-  padding: 10px;
 }
 .slide {
   width: 100%;
@@ -1932,4 +1888,253 @@ fieldset.trade-input {
   padding: 0;
   min-width: 0;
   margin: 0;
+}
+
+/* ==========================================================================
+   0xFour V3 — launch room layout, landing hero, verification & hygiene UI
+   Kept in one block so responsive rules live next to the components that use
+   them. Component layout must use these classes, never inline grid styles:
+   inline styles cannot be overridden by media queries.
+   ========================================================================== */
+
+.room-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(340px, 0.88fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.room-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+/* ---------- Landing hero ---------- */
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 22px;
+  align-items: start;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 26px;
+  margin-bottom: 22px;
+}
+.hero-main h1 {
+  font-size: 30px;
+  line-height: 1.2;
+  margin: 12px 0 10px;
+  letter-spacing: -0.035em;
+}
+.hero-main p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.65;
+  max-width: 62ch;
+}
+.hero-cta {
+  margin-top: 18px;
+  flex-wrap: wrap;
+}
+.hero-jump {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+  max-width: 520px;
+}
+.hero-jump input {
+  flex: 1;
+  min-width: 0;
+}
+.hero-err {
+  display: block;
+  margin-top: 6px;
+  color: var(--bad);
+}
+.hero-promises {
+  display: grid;
+  gap: 10px;
+}
+.promise {
+  display: flex;
+  gap: 11px;
+  align-items: flex-start;
+  background: var(--soft);
+  border-radius: 12px;
+  padding: 13px 14px;
+}
+.promise b {
+  display: block;
+  font-size: 13.5px;
+  letter-spacing: -0.02em;
+}
+.promise p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.promise .icon {
+  color: var(--accent);
+  margin-top: 1px;
+}
+
+/* ---------- Privacy hygiene report ---------- */
+.hygiene-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+.hygiene-list li {
+  margin: 2px 0;
+}
+.hygiene-detail {
+  margin-top: 8px;
+  font-size: 12px;
+}
+.hygiene-detail summary {
+  cursor: pointer;
+  opacity: 0.85;
+}
+.hygiene-raw {
+  margin-top: 6px;
+  word-break: break-all;
+  opacity: 0.85;
+}
+.hygiene-raw code {
+  font-size: 11px;
+}
+.hygiene-ack {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  color: inherit;
+  cursor: pointer;
+}
+
+/* ---------- Verification view ---------- */
+.verify-check {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--soft);
+}
+.verify-check[data-ok="true"] .icon {
+  color: var(--good);
+}
+.verify-check[data-ok="false"] {
+  border-color: var(--bad);
+}
+.verify-check[data-ok="false"] .icon {
+  color: var(--bad);
+}
+.verify-evidence {
+  display: block;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 11.5px;
+  margin-top: 4px;
+  color: var(--muted);
+}
+.verify-ledger {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.verify-ledger > div {
+  background: var(--soft);
+  border-radius: 10px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+.verify-ledger .value {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Table scroll affordance ---------- */
+.tablebox {
+  position: relative;
+}
+.scroll {
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+}
+
+/* ---------- Responsive ---------- */
+@media (max-width: 1100px) {
+  .room-grid {
+    grid-template-columns: minmax(0, 1fr) 340px;
+  }
+  .hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 850px) {
+  .room-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .room-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .verify-ledger {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  header nav {
+    height: auto;
+    flex-wrap: wrap;
+    row-gap: 8px;
+    padding-block: 8px;
+  }
+  header nav .search {
+    order: 10;
+    flex: 1 0 100%;
+    max-width: none;
+    margin: 0;
+  }
+  header nav .desk {
+    display: none !important;
+  }
+  .hero {
+    padding: 18px;
+  }
+  .hero-main h1 {
+    font-size: 24px;
+  }
+}
+
+@media (max-width: 540px) {
+  .hero {
+    padding: 16px;
+    border-radius: 14px;
+  }
+  .hero-main h1 {
+    font-size: 21px;
+  }
+  .hero-jump {
+    flex-direction: column;
+  }
+  .verify-ledger {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .room-stats {
+    gap: 8px;
+  }
+}
+
+.verify-notice {
+  align-self: flex-start;
+  border-radius: 8px;
+  background: var(--warm);
+  color: var(--gold);
+  padding: 7px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 600;
+  max-width: 100%;
 }
