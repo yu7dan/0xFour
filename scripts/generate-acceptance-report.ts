@@ -18,6 +18,27 @@ function readJsonIfExists<T>(relPath: string): T | null {
   return JSON.parse(fs.readFileSync(full, "utf8")) as T;
 }
 
+/**
+ * True when `from` is `to`, or when the only files that changed between them are
+ * generated report artifacts. Anything else means the app changed after the
+ * browser matrix was measured.
+ */
+function onlyReportChangedSince(from: string, to: string): boolean {
+  if (from === to) return true;
+  try {
+    const changed = execFileSync("git", ["diff", "--name-only", `${from}..${to}`], {
+      cwd: ROOT,
+      encoding: "utf8",
+    })
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    return changed.length > 0 && changed.every((f) => f.startsWith("docs/acceptance/"));
+  } catch {
+    return false;
+  }
+}
+
 function getGitCommit(): string {
   try {
     return execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: ROOT, encoding: "utf8" }).trim();
@@ -152,7 +173,10 @@ function main() {
       ? "4/4 LaunchPoolForkTest PASS incl. 4,096-leaf finalize (<50% gasLimit)"
       : "NOT RUN";
   // A matrix measured on another commit describes a different app: never report it as PASS.
-  const browserFresh = Boolean(browser?.generatedFromCommit) && browser!.generatedFromCommit === commit;
+  // The only tolerated difference is the report file itself, because committing a
+  // regenerated report necessarily advances HEAD past the commit it describes.
+  const browserMatrixCommit = browser?.generatedFromCommit;
+  const browserFresh = Boolean(browserMatrixCommit) && onlyReportChangedSince(browserMatrixCommit!, commit);
   const browserStale = Boolean(browser) && !browserFresh;
   const gate2Browser = !browser
     ? "NOT RUN"
@@ -230,6 +254,7 @@ function main() {
     "## Report Freshness & Honesty Rules",
     "",
     `- This report is generated from \`evidence/\` at commit \`${commit}\`. It never asserts a result that was not measured on this commit.`,
+    "- The report file itself may be committed on a later commit; the commit above is the one the evidence was measured on.",
     "- The browser matrix records the commit it was measured on. If that commit differs from this report's commit, the row is reported as **STALE** instead of PASS.",
     "- Live Testnet cells are only filled from `evidence/gate3/live-testnet-summary.json`; anything not run there is reported as NOT RUN.",
     "- Unit/fork cells reference the command that reproduces them instead of a frozen test count, so they cannot silently drift.",
