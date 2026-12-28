@@ -1,3 +1,4 @@
+import { reviewMode } from "./lib/review.js";
 import React, { lazy, Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
@@ -27,7 +28,7 @@ if (import.meta.env.DEV && typeof PerformanceObserver !== "undefined") {
   }).observe({ type: "resource" });
 }
 
-const Legacy = lazy(() => import("./App.js").then((m) => ({ default: m.App })));
+const Legacy = reviewMode ? null : lazy(() => import("./App.js").then((m) => ({ default: m.App })));
 
 function Root() {
   const [hash, setHash] = useState(window.location.hash);
@@ -39,11 +40,11 @@ function Root() {
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, []);
-  const legacy = /^#\/(legacy|portfolio|claim|token|verify|launch|create)(?:\/|$)/.test(hash);
+  const legacy = !reviewMode && /^#\/(legacy|portfolio|claim|token|verify|launch|create)(?:\/|$)/.test(hash);
   useEffect(() => {
     document.title = legacy ? "0xFour · 旧版测试网" : "0xcat · Four.meme 行情与报价";
   }, [legacy]);
-  if (legacy)
+  if (legacy && Legacy)
     return (
       <Suspense fallback={<p>加载旧版测试网…</p>}>
         <Legacy />

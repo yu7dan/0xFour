@@ -2,9 +2,20 @@
 
 0xcat opens on a live BSC mainnet market. Search by address, follow a token, inspect trades and request a quote without connecting a wallet. The trading panel supports BNB pairs on Four.meme Classic V2, OpenFour and graduated PancakeSwap V2 pools.
 
-**Mainnet warning.** Confirming in a connected wallet can spend real funds. The end-to-end order tests use a local Anvil fork. The Classic issuance path uses the Four.meme login and issuance APIs. The chain step has been replayed on a fork. Live authenticated issuance remains unverified. Hinkal BNB transfers are experimental. Live payouts have not been verified. All swaps and approvals on these venues are public.
+**Mainnet warning.** Clicking Buy or Sell in the full app can spend real funds immediately. Both login methods trade from the selected embedded wallet. A sell can submit an exact approval followed by a swap. The end-to-end order tests use a local Anvil fork. The Classic issuance path uses the Four.meme login and issuance APIs. The chain step has been replayed on a fork. Live authenticated issuance remains unverified. Hinkal BNB transfers are experimental. Live payouts have not been verified. All swaps and approvals on these venues are public.
 
-## Run locally
+## Read-only local preview
+
+After installing dependencies and setting the public Privy app ID for login, run the following commands with Node 24.
+
+```sh
+pnpm --filter @0xfour/web build:review
+pnpm --filter @0xfour/web preview:review
+```
+
+Open [the preview](http://127.0.0.1:3101/). This build reads live BSC data and supports quotes, issuance drafts and wallet management. Login and wallet creation are real. Do not deposit funds. Order submission, transfers, issuance, key export and legacy routes are disabled. The preview API rejects writes. Use the paired preview server so requests never fall through to the full issuance API.
+
+## Run the full app locally
 
 Use Node 24 and the pnpm version pinned in this workspace.
 
@@ -21,7 +32,7 @@ pnpm --filter @0xfour/web exec vite --host 127.0.0.1 --port 3100
 - [Issue a token](http://127.0.0.1:3100/#/issue) with a local logo, name, symbol, description and optional links or first buy. The [official creation guide](https://github.com/four-meme-community/fourmeme-docs/blob/main/docs/create-guide.md) defines the login, upload and signing flow. The service sees the login signature and temporarily handles the Four.meme session token. The public BNB plan is checked again before submission. Classic BNB launches support no project tax or [TaxToken9](https://github.com/four-meme-community/fourmeme-docs/blob/main/docs/tax-guide.md) with separate buy/sell rates, royalty allocation, holder threshold and an independent anti-sniper setting. Platform fees still apply in either mode. Only reviewed BNB layouts with zero deployment fee are accepted. The issuer checks the complete template against the selected settings. Other template versions fail closed. The live form exposes 1–10% tax inputs, while the public create guide lists a narrower set of rates for older templates. The upstream service can reject unsupported combinations. Social links are off-chain metadata. Gas and any first buy cost real BNB. The app tracks the transaction in the wallet tab, then links to the token after a matching manager event. Drafts only survive navigation within the app.
 - Reproduce issuance on an isolated Anvil fork with Foundry on PATH using `pnpm --filter @0xfour/web test:spot:fork --standard` (no tax, anti-sniper on) and `pnpm --filter @0xfour/web test:spot:fork --issue` (2% tax, anti-sniper off). These replay two public historical transactions. Add `--roundtrip` to either command to have a separate fork-only wallet buy the new token, approve an exact sale, sell it and transfer native BNB. No upstream signing or mainnet broadcast is involved.
 - Optionally set `BSC_MARKET_RPC` in the server process environment. Public BSC endpoints are fallbacks. The server and upstream RPCs can observe market and quote requests. Watchlists stay in browser storage.
-- To enable embedded wallets alongside the injected browser wallet, set the **public** `VITE_PRIVY_APP_ID` in `apps/web/.env.local` before startup or build. Enable email and external EVM wallet sign-in, wallet signup and automatic EVM wallet creation for all users. Configure the intended app origin in Privy. The single header login offers email or wallet authentication. Both use the selected embedded account for trades. An external address can authenticate or fund the account, but it never becomes the 0xcat trading wallet. An existing session may resume on this browser. A disconnected or hidden account needs a new selection. Only the public app ID belongs in the browser. [Privy HD wallets](https://docs.privy.io/recipes/hd-wallets) share a login. Display names, wallet selection and hiding are browser preferences. Hiding does not destroy a key. Export each address separately. Neither distinct addresses nor local preferences make public transfers private.
+- To enable embedded wallets with email or external wallet login, set the **public** `VITE_PRIVY_APP_ID` in `apps/web/.env.local` before startup or build. Enable email and external EVM wallet sign-in, wallet signup and automatic EVM wallet creation for all users. Configure the intended app origin in Privy. The single header login offers email or wallet authentication. Both use the selected embedded account for trades. An external address can authenticate or fund the account, but it never becomes the 0xcat trading wallet. An existing session may resume on this browser. A disconnected or hidden account needs a new selection. Only the public app ID belongs in the browser. [Privy HD wallets](https://docs.privy.io/recipes/hd-wallets) share a login. Display names, wallet selection and hiding are browser preferences. Hiding does not destroy a key. Export each address separately. Neither distinct addresses nor local preferences make public transfers private.
 - Existing 0xFour testnet links still work under [the legacy interface](http://127.0.0.1:3100/#/legacy) with the original service and circuits configured. The documentation and test reports below refer to that earlier testnet product.
 
 ---

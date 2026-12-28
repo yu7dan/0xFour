@@ -1,3 +1,4 @@
+import { reviewMode } from "../lib/review.js";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { isAddressEqual, keccak256, toBytes, type Hash } from "viem";
 import { issuedToken } from "../lib/issue.js";
@@ -184,6 +185,7 @@ export function TradingAccount({ children }: { children: ReactNode }) {
     };
   }, [waiting, session, update]);
   async function withWallet<T>(s: Session, fn: () => Promise<T>): Promise<T> {
+    if (reviewMode) throw Error("预览期间无法签名或发送交易");
     if (current.current !== s || inWallet.current) throw Error();
     inWallet.current = true;
     setSigning(true);

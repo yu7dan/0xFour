@@ -1,3 +1,4 @@
+import { reviewMode } from "../lib/review.js";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   formatEther,
@@ -306,30 +307,34 @@ function Holdings({ s }: { s: Session }) {
           <code>{s.account}</code>
           <CopyAddress address={s.account} />
         </div>
-        <div className="cat-fund-buttons">
-          <button className="cat-cta" disabled={signing || adding} onClick={() => show("receive")}>
-            <Icon name="arrow-down" />
-            普通收款
-          </button>
-          <button disabled={signing || adding || !native} onClick={() => show(native ?? undefined)}>
-            <Icon name="arrow-up-right" />
-            转出 BNB
-          </button>
-          <a href="#/">
-            去交易 <Icon name="arrow-right" />
-          </a>
-        </div>
+        {!reviewMode && (
+          <div className="cat-fund-buttons">
+            <button className="cat-cta" disabled={signing || adding} onClick={() => show("receive")}>
+              <Icon name="arrow-down" />
+              普通收款
+            </button>
+            <button disabled={signing || adding || !native} onClick={() => show(native ?? undefined)}>
+              <Icon name="arrow-up-right" />
+              转出 BNB
+            </button>
+            <a href="#/">
+              去交易 <Icon name="arrow-right" />
+            </a>
+          </div>
+        )}
         <small>链上公开转账 · 地址与资金往来可查询</small>
       </section>
-      <Suspense fallback={<p>正在加载隐私转账…</p>}>
-        <PrivateFunds
-          s={s}
-          active={panel === "private"}
-          show={(next) => show(next ? "private" : undefined)}
-          updated={() => refresh((v) => v + 1)}
-        />
-      </Suspense>
-      {panel && panel !== "private" && (
+      {!reviewMode && (
+        <Suspense fallback={<p>正在加载隐私转账…</p>}>
+          <PrivateFunds
+            s={s}
+            active={panel === "private"}
+            show={(next) => show(next ? "private" : undefined)}
+            updated={() => refresh((v) => v + 1)}
+          />
+        </Suspense>
+      )}
+      {!reviewMode && panel && panel !== "private" && (
         <div className="cat-panel cat-fund-form" ref={form}>
           <button
             aria-label="关闭"
@@ -402,10 +407,13 @@ function Holdings({ s }: { s: Session }) {
               <span>{asset ? balance(asset) : asset === null ? "读取失败" : "…"}</span>
               {traded && (
                 <a className="cat-trade-asset" href={"#/bsc/" + t + (asset?.balance ? "/sell" : "")}>
-                  {asset?.balance ? "卖出" : "交易"}
+                  {reviewMode ? "报价" : asset?.balance ? "卖出" : "交易"}
                 </a>
               )}
-              <button disabled={adding || signing || !asset?.balance} onClick={() => show(asset!)}>
+              <button
+                disabled={reviewMode || adding || signing || !asset?.balance}
+                onClick={() => show(asset!)}
+              >
                 转出
               </button>
             </div>
@@ -450,7 +458,9 @@ export function WalletSummary({
                 <p>
                   {member
                     ? "从账户中选择一个钱包，或创建新钱包。"
-                    : "点击右上角「登录」，即可查看余额、收款和转账。"}
+                    : reviewMode
+                      ? "点击右上角「登录」，即可查看余额、管理钱包。"
+                      : "点击右上角「登录」，即可查看余额、收款和转账。"}
                 </p>
               </section>
             )

@@ -1,3 +1,4 @@
+import { reviewMode } from "./lib/review.js";
 import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
 import { getAddress, isAddress, type Address } from "viem";
 import { Icon } from "./components/UI.js";
@@ -501,7 +502,7 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
   const valid = validAmount(input);
   const enabled = venue !== "Unavailable";
   const { data, error, retry } = useRead<Estimate>(
-    !session && valid && enabled
+    (reviewMode || !session) && valid && enabled
       ? "quote/" + row.address + "?side=" + (buy ? "buy" : "sell") + "&amount=" + input
       : "",
     12000,
@@ -598,7 +599,7 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
               )}
             </div>
           )}
-          {!session && (
+          {(reviewMode || !session) && (
             <>
               <div className="cat-output" aria-live="polite">
                 预计收到
@@ -637,22 +638,28 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
               )}
             </>
           )}
-          <OrderPanel
-            token={row.address}
-            source={row.source}
-            venue={venue}
-            symbol={row.symbol}
-            input={input}
-            valid={valid}
-            bps={bps}
-            slip={slip}
-            buy={buy}
-            change={change}
-          />
-          <a className="cat-external" href={url} rel="noopener noreferrer" target="_blank">
-            在 {venue === "PCS V2" ? "PancakeSwap" : "Four.meme"} 打开{" "}
-            <Icon name="arrow-up-right" size={14} />
-          </a>
+          {reviewMode ? (
+            <small>仅供试算，预览期间不会提交订单。</small>
+          ) : (
+            <>
+              <OrderPanel
+                token={row.address}
+                source={row.source}
+                venue={venue}
+                symbol={row.symbol}
+                input={input}
+                valid={valid}
+                bps={bps}
+                slip={slip}
+                buy={buy}
+                change={change}
+              />
+              <a className="cat-external" href={url} rel="noopener noreferrer" target="_blank">
+                在 {venue === "PCS V2" ? "PancakeSwap" : "Four.meme"} 打开{" "}
+                <Icon name="arrow-up-right" size={14} />
+              </a>
+            </>
+          )}
         </>
       ) : (
         <p>当前内盘不可交易或未找到有流动性的 BNB / PCS V2 池。</p>
@@ -844,6 +851,11 @@ function MarketApp({ hash }: { hash: string }) {
   }
   return (
     <div className="cat">
+      {reviewMode && (
+        <div className="cat-review">
+          <strong>内部预览</strong>可登录看行情。请勿充值，交易和发行已关闭。
+        </div>
+      )}
       <div className="cat-bar">
         <div>
           <a className="cat-brand" href="#/" onClick={() => search("")}>
@@ -953,9 +965,11 @@ function MarketApp({ hash }: { hash: string }) {
         )}
         <div className="cat-bottom">
           <span>0xcat · BNB Smart Chain</span>
-          <a href="#/legacy">
-            旧版 0xFour 测试网 <Icon name="arrow-right" size={14} />
-          </a>
+          {!reviewMode && (
+            <a href="#/legacy">
+              旧版 0xFour 测试网 <Icon name="arrow-right" size={14} />
+            </a>
+          )}
         </div>
       </div>
     </div>

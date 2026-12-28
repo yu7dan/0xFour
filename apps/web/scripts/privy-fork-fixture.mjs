@@ -5,6 +5,7 @@ export function PrivyProvider({ config, children }) {
   if (config.embeddedWallets.ethereum.createOnLogin !== "all-users" || location.hostname !== "127.0.0.1")
     throw Error("fixture configuration");
   const [authenticated, setAuth] = useState(false);
+  const [extra, add] = useState(false);
   const addr = window.forkAccount;
   const wallet = {
     walletClientType: "privy",
@@ -25,19 +26,39 @@ export function PrivyProvider({ config, children }) {
       throw Error("external provider used");
     },
   };
+  const second = "0x0000000000000000000000000000000000000002";
+  const wallets = [external, wallet];
+  if (extra)
+    wallets.push({
+      ...wallet,
+      address: second,
+      walletIndex: 1,
+      getEthereumProvider: async () => ({
+        ...window.forkProvider,
+        request: (request) => {
+          if (request.method === "eth_accounts") return Promise.resolve([second]);
+          if (request.method === "eth_sendTransaction") throw Error("fixture secondary wallet is read-only");
+          return window.forkRpc(request);
+        },
+      }),
+    });
   return createElement(
     C.Provider,
     {
       value: {
         ready: true,
         authenticated,
-        user: authenticated ? { id: "test", linkedAccounts: [external, wallet] } : null,
+        user: authenticated ? { id: "test", linkedAccounts: wallets } : null,
         login: ({ loginMethods }) => {
           window.forkMethod = loginMethods[0];
           setAuth(true);
         },
         logout: () => setAuth(false),
-        wallets: authenticated ? [external, wallet] : [],
+        wallets: authenticated ? wallets : [],
+        createWallet: async ({ createAdditional }) => {
+          if (!createAdditional || extra) throw Error("expected additional wallet");
+          add(true);
+        },
         sendTransaction: async (tx, options) => {
           if (options.address !== addr || options.uiOptions.showWalletUIs !== false || tx.chainId !== 56)
             throw Error("unexpected trade signer or UI");
@@ -55,5 +76,5 @@ export function PrivyProvider({ config, children }) {
 export const usePrivy = () => useContext(C);
 export const useWallets = usePrivy,
   useSendTransaction = usePrivy;
-export const useCreateWallet = () => ({}),
+export const useCreateWallet = usePrivy,
   useExportWallet = () => ({});

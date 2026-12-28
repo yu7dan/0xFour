@@ -162,6 +162,31 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await rpc("anvil_mine", ["0x3"]);
     await sale.getByText("已确认", { exact: true }).waitFor();
     await noOverflow();
+    // Multi-wallet controls must never pick an external login address, move
+    // balances, or silently change the spending account on hide / restore.
+    const wallets = p.locator(".cat-members section");
+    assert.equal(await wallets.count(), 1);
+    await click("创建钱包");
+    const second = wallets.nth(1);
+    await second.getByText("重命名").click();
+    await second.getByLabel("本机名称").fill("备用钱包");
+    await second.getByText("保存", { exact: true }).click();
+    await second.getByText("用于交易").click();
+    await second.getByText("当前钱包").waitFor();
+    assert.match(await p.locator(".cat-address code").innerText(), /0002$/);
+    assert.equal(await sale.count(), 0);
+    await noOverflow();
+    await second.getByText("隐藏", { exact: true }).click();
+    await p.getByText("选择交易钱包", { exact: true }).waitFor();
+    await click("查看已隐藏钱包");
+    await second.getByText("恢复显示").click();
+    await second.getByText("备用钱包", { exact: true }).waitFor();
+    assert.equal(await p.locator(".cat-address code").count(), 0);
+    await wallets.first().getByText("用于交易").click();
+    await sale.getByText("已确认", { exact: true }).waitFor();
+    assert.equal((await p.locator(".cat-address code").innerText()).toLowerCase(), account.toLowerCase());
+    assert.equal(sends, 3);
+    await noOverflow();
     await click("隐私提现");
     await p.getByPlaceholder("0x… · BSC 个人钱包").waitFor();
     await noOverflow();
@@ -178,7 +203,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     assert.deepEqual(errors, []);
     await p.context().close();
     console.log(
-      "Local fork UI PASS: presets, funding return, wallet switch, buy, reload, asset sale, approval, withdrawal, issuance draft",
+      "Local fork UI PASS: presets, funding return, wallet switch, buy, reload, asset sale, approval, multi-wallet hide/restore, withdrawal, issuance draft",
     );
   } finally {
     await browser?.close();

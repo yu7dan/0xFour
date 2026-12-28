@@ -1449,3 +1449,15 @@
   color: #171d09;
   font-weight: 700;
 }
+.cat-review {
+  padding: 8px 16px;
+  text-align: center;
+  background: #20251b;
+  color: #e0e6d9;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.cat-review strong {
+  color: var(--lime);
+  margin-right: 12px;
+}

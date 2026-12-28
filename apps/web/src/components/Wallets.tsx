@@ -1,3 +1,4 @@
+import { reviewMode } from "../lib/review.js";
 import { useEffect, useState, useRef } from "react";
 import {
   PrivyProvider,
@@ -35,6 +36,13 @@ function WalletList({ userId }: { userId: string }) {
   const [name, rename] = useState("");
   const [exporting, askExport] = useState<number>();
   const auto = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [showHidden, reveal] = useState(false);
   const [error, warn] = useState("");
   const wallets =
@@ -159,6 +167,13 @@ function WalletList({ userId }: { userId: string }) {
         </button>
       </div>
       {error && <p role="alert">{error}</p>}
+      {!session && wallets.length > 0 && ready && !busy && auto.current && (
+        <p role="status">
+          {active === undefined
+            ? "钱包已全部隐藏。展开下方列表，恢复显示后再选择钱包。"
+            : "当前未选中钱包。请点击「用于交易」选择，本次不会自动切换。"}
+        </p>
+      )}
       {wallets.map(({ index, address }) => {
         const hidden = prefs.hidden.includes(index);
         if (hidden && !showHidden) return null;
@@ -168,7 +183,7 @@ function WalletList({ userId }: { userId: string }) {
             <div className="cat-line">
               <b>{alias}</b>
               {active === index ? (
-                <span className="cat-good">首选钱包</span>
+                <span className="cat-good">登录首选</span>
               ) : hidden ? (
                 <small>已隐藏</small>
               ) : null}
@@ -190,12 +205,13 @@ function WalletList({ userId }: { userId: string }) {
                       );
                       if (!wallet) throw Error();
                       const next = await getSession(wallet);
+                      if (!mounted.current) return;
                       save({ ...prefs, primary: index });
                       choose(next);
                     })
                   }
                 >
-                  {session?.account.toLowerCase() === address.toLowerCase() ? "已连接" : "用于交易"}
+                  {session?.account.toLowerCase() === address.toLowerCase() ? "当前钱包" : "用于交易"}
                 </button>
               )}
               {!hidden && index !== active && (
@@ -223,15 +239,17 @@ function WalletList({ userId }: { userId: string }) {
               >
                 {hidden ? "恢复显示" : "隐藏"}
               </button>
-              <button
-                disabled={busy}
-                onClick={() => {
-                  editing(undefined);
-                  askExport(index);
-                }}
-              >
-                导出私钥
-              </button>
+              {!reviewMode && (
+                <button
+                  disabled={busy}
+                  onClick={() => {
+                    editing(undefined);
+                    askExport(index);
+                  }}
+                >
+                  导出私钥
+                </button>
+              )}
             </div>
             {edit === index && (
               <form
@@ -262,7 +280,7 @@ function WalletList({ userId }: { userId: string }) {
                 </div>
               </form>
             )}
-            {exporting === index && (
+            {!reviewMode && exporting === index && (
               <div className="cat-out">
                 <p>
                   私钥可控制此钱包的全部资产。请独处时在 Privy
@@ -289,7 +307,10 @@ function WalletList({ userId }: { userId: string }) {
       {prefs.hidden.length > 0 && (
         <button onClick={() => reveal(!showHidden)}>{showHidden ? "收起" : "查看"}已隐藏钱包</button>
       )}
-      <p>名称、选择和隐藏状态仅保存在本浏览器。隐藏不会删除钱包、余额或链上记录。请逐个导出备份。</p>
+      <p>
+        名称、选择和隐藏状态仅保存在本浏览器。隐藏不会删除钱包、余额或链上记录。
+        {reviewMode ? "预览期间关闭私钥导出。" : "请逐个导出备份。"}
+      </p>
     </>
   );
 }

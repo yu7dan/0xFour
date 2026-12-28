@@ -1,3 +1,4 @@
+import { reviewMode } from "../lib/review.js";
 import { useEffect, useRef, useState } from "react";
 import { formatEther, toHex, type Hex } from "viem";
 import { reader, checkAccount, prepareCreation, OrderError, type CreationReview } from "../lib/orders.js";
@@ -175,7 +176,7 @@ export function IssueStudio({ active }: { active: boolean }) {
     }
   }
   async function prepare() {
-    if (!session || !terms || locked || signing) return;
+    if (reviewMode || !session || !terms || locked || signing) return;
     const c = (request.current = new AbortController()),
       signal = c.signal;
     warn("");
@@ -242,7 +243,7 @@ export function IssueStudio({ active }: { active: boolean }) {
     }
   }
   async function submit() {
-    if (!session || !review || busy || signing) return;
+    if (reviewMode || !session || !review || busy || signing) return;
     const c = (request.current = new AbortController());
     stage("请在钱包确认发行交易…");
     warn("");
@@ -444,7 +445,9 @@ export function IssueStudio({ active }: { active: boolean }) {
                   {!terms && !loading && (
                     <button onClick={() => reload((n) => n + 1)}>模板暂不可用 · 重新获取</button>
                   )}
-                  {!session ? (
+                  {reviewMode ? (
+                    <small>可试填发行草稿，图片不会上传，预览期间无法提交。</small>
+                  ) : !session ? (
                     member ? (
                       <a href="#/wallet">
                         选择发行钱包 <Icon name="arrow-right" />

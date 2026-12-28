@@ -88,6 +88,7 @@ function serveCircuitsMiddleware(preferDist: boolean) {
 function zeroXFourCircuitsPlugin(): Plugin {
   return {
     name: "0xfour-circuits-artifacts",
+    apply: (_, env) => env.mode !== "review",
     configureServer(server) {
       server.middlewares.use(marketApi);
       server.middlewares.use(serveCircuitsMiddleware(false));
