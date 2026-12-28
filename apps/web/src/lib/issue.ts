@@ -120,6 +120,22 @@ export function publishedPlan(data: unknown) {
   };
   return { plan: p, terms };
 }
+// Preview-only public terms. No wallet, user session or draft is sent to Four.meme.
+export async function previewTerms(signal: AbortSignal): Promise<Terms> {
+  const response = await fetch("https://four.meme/meme-api/v1/public/config", {
+    method: "GET",
+    credentials: "omit",
+    referrerPolicy: "no-referrer",
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+  });
+  if (!response.ok) throw new IssueError("暂时无法获取公开发行模板");
+  const json = await response.json();
+  if (String(json?.code) !== "0") throw new IssueError("公开发行模板暂不可用");
+  return publishedPlan(json.data).terms;
+}
+
 export function loginMessage(nonce: string) {
   if (typeof nonce !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(nonce))
     throw new IssueError("Four.meme 登录请求无效。");

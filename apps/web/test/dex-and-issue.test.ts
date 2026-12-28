@@ -11,6 +11,7 @@ import {
   creationCall,
   validateDraft,
   publishedPlan,
+  previewTerms,
   loginMessage,
 } from "../src/lib/issue.ts";
 import { defaultTax, expectedTemplate, taxPayload, split, allocations } from "../src/lib/launchSettings.ts";
@@ -46,6 +47,34 @@ const listing: Listing = {
 };
 afterEach(() => vi.unstubAllGlobals());
 describe("DEX Screener observations", () => {
+  it("serves a listed icon on another instance and rejects a different key, signature or origin", async () => {
+    const key = "example_Logo123";
+    const point = parsePoint({
+      ...curve,
+      info: { imageUrl: "https://cdn.dexscreener.com/cms/images/" + key },
+    })!;
+    const fetchIcon = vi.fn(
+      async () => new Response("fixture", { headers: { "content-type": "image/png" } }),
+    );
+    vi.stubGlobal("fetch", fetchIcon);
+    vi.stubEnv("CAT_ICON_SIGNING_KEY", "fixture-only");
+    try {
+      const image = matchPoints([point], [listing], new Map())[0]!.image!;
+      const sig = new URL(image, "https://preview.test").searchParams.get("sig");
+      vi.resetModules();
+      const other = await import("../server/dex.ts");
+      expect(await other.getIcon(key + "x", sig)).toBeUndefined();
+      expect(await other.getIcon("../" + key, sig)).toBeUndefined();
+      expect(await other.getIcon(key, "z".repeat(43))).toBeUndefined();
+      expect(fetchIcon).not.toHaveBeenCalled();
+      expect(await other.getIcon(key, sig)).toMatchObject({ type: "image/png" });
+      expect(fetchIcon).toHaveBeenCalledTimes(1);
+      vi.stubEnv("CAT_ICON_SIGNING_KEY", "rotated-fixture");
+      expect(await other.getIcon(key, sig)).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it("ignores lookalikes, other chains, invalid prices and other quote assets", () => {
     for (const change of [
       { chainId: "eth" },
@@ -251,6 +280,27 @@ describe("Classic template and tax rules", () => {
   });
 });
 describe("Four.meme issuance", () => {
+  it("fetches only the public template in preview and rejects changed terms", async () => {
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ code: 0, data: [plan] }))
+      .mockResolvedValueOnce(Response.json({ code: 0, data: [{ ...plan, saleRate: "0.7" }] }));
+    vi.stubGlobal("fetch", read);
+    const signal = new AbortController().signal;
+    await expect(previewTerms(signal)).resolves.toEqual(terms);
+    expect(read.mock.calls[0]).toEqual([
+      "https://four.meme/meme-api/v1/public/config",
+      {
+        method: "GET",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        redirect: "error",
+        cache: "no-store",
+        signal: expect.any(AbortSignal),
+      },
+    ]);
+    await expect(previewTerms(signal)).rejects.toThrow();
+  });
   it("rejects altered templates, fees, unknown layouts and mismatched pre-buys", () => {
     expect(creationCall(draft, terms, reply)).toMatchObject({ value: 0n, requestId: "55" });
     for (const change of [

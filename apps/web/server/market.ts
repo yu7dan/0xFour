@@ -448,7 +448,7 @@ export async function marketApi(req: IncomingMessage, res: ServerResponse, next:
     const { pathname, searchParams } = new URL(req.url, "http://localhost");
     const key = pathname.match(/^\/api\/spot\/icon\/([a-zA-Z0-9_-]{8,100})$/)?.[1];
     if (key) {
-      const icon = await getIcon(key);
+      const icon = await getIcon(key, searchParams.get("sig"));
       if (!icon) return send(404, { error: "no_icon" });
       res.setHeader("Content-Type", icon.type);
       res.setHeader("Cache-Control", "public,max-age=86400");

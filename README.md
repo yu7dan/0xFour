@@ -15,6 +15,23 @@ pnpm --filter @0xfour/web preview:review
 
 Open [the preview](http://127.0.0.1:3101/). This build reads live BSC data and supports quotes, issuance drafts and wallet management. Login and wallet creation are real. Do not deposit funds. Order submission, transfers, issuance, key export and legacy routes are disabled. The preview API rejects writes. Use the paired preview server so requests never fall through to the full issuance API.
 
+### Protected Vercel preview
+
+The review build serves static assets and a Node function for market data. No always-on server, keeper, database or transaction key is required for this preview. The issuance draft reads the public Four.meme config directly from the browser, without cookies, a referrer, a wallet address or draft data. Four.meme can see the browser's IP and origin.
+
+Use the existing isolated `0xcat-stage-a` Vercel project with Vercel Authentication enabled. Its production slot contains only a 404 page. The preview deploy uses the CLI, independently of pushes to GitHub. Set `VITE_PRIVY_APP_ID` locally at build time. Keep a random 32-byte `CAT_ICON_SIGNING_KEY` in the project's sensitive Preview environment. This server-side value lets different function instances verify the same DEX icon URL. Never prefix it with `VITE_`.
+
+```sh
+stage=$(mktemp -d)
+vercel link --cwd "$stage" --project 0xcat-stage-a --yes
+pnpm --filter @0xfour/web build:review "$stage"
+vercel deploy --cwd "$stage" --prebuilt --environment preview --yes
+```
+
+Check that the deployment is a protected Preview. Anonymous requests to both `/` and `/api/spot/markets` should require Vercel authentication. With access, verify market rows, icons, a live quote, the issuance draft and both Privy login options. POST requests to `/api/spot/issue/nonce` and `/api/spot/issue/prepare` must return 405. Browser preferences are scoped to the deployment origin.
+
+**Release limitation.** The upstream public config returned HTTP 403 to the Vercel function during testing. The browser read succeeded. Authenticated Four.meme issuance from a production server still needs provider access and separate verification. Do not enable writes on the preview.
+
 ## Run the full app locally
 
 Use Node 24 and the pnpm version pinned in this workspace.

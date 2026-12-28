@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { expect, it, vi } from "vitest";
-import reviewApi from "../server/review.ts";
+import reviewApi, { reviewPath } from "../server/review.ts";
 import { Spot } from "../src/Spot.tsx";
 
 vi.mock("../src/lib/review.js", () => ({ reviewMode: true }));
@@ -13,6 +13,15 @@ it.each(["#/", "#/wallet", "#/issue", "#/legacy"])("flags preview and omits subm
   expect(html).toContain("请勿充值");
   expect(html).not.toMatch(/href="#\/legacy"|签名并预览费用|去充值 BNB|点击即提交/);
   if (hash === "#/issue") expect(html).toContain("图片不会上传");
+});
+
+it("removes only the routing parameter on original and rewritten Vercel requests", () => {
+  expect(reviewPath("/api/spot/issue?route=issue")).toBe("/api/spot/issue");
+  expect(reviewPath("/api/spot?route=issue")).toBe("/api/spot/issue");
+  expect(reviewPath("/api/spot/issue/nonce?route=issue")).toBe("/api/spot/issue/nonce");
+  expect(reviewPath("/api/spot?route=quote%2Ftoken&side=buy&amount=0.01")).toBe(
+    "/api/spot/quote/token?side=buy&amount=0.01",
+  );
 });
 
 it("rejects issuance writes both before and after a preview route rewrite", async () => {

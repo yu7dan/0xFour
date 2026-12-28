@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { getAddress, isAddress, type Address } from "viem";
 import { wbnb } from "../src/lib/bsc.ts";
 import type { DexBoard, DexListing, Listing, Snapshot } from "../src/lib/spot.ts";
@@ -138,16 +139,21 @@ export function createBoard(
 }
 
 // Keep a viewer's IP and referrer away from the third-party logo CDN.
-// Only proxy keys already seen on a supported pair. Never fetch an arbitrary URL.
-const allowed = new Set<string>();
+// The board and image may land on different instances. Sign only keys from
+// verified listings and keep the CDN origin fixed. Local dev uses one process.
+const localKey = randomBytes(32);
+function iconSignature(key: string) {
+  return createHmac("sha256", process.env.CAT_ICON_SIGNING_KEY || localKey)
+    .update("0xcat:dex-icon:v1:" + key)
+    .digest("base64url");
+}
 function iconPath(key: string) {
-  allowed.add(key);
-  if (allowed.size > 500) allowed.delete(allowed.values().next().value!);
-  return "/api/spot/icon/" + key;
+  return "/api/spot/icon/" + key + "?sig=" + iconSignature(key);
 }
 const icons = new Map<string, Promise<{ type: string; bytes: Uint8Array }>>();
-export async function getIcon(key: string) {
-  if (!allowed.has(key)) return;
+export async function getIcon(key: string, sig?: string | null) {
+  if (!/^[a-zA-Z0-9_-]{8,100}$/.test(key) || !sig || !/^[a-zA-Z0-9_-]{43}$/.test(sig)) return;
+  if (!timingSafeEqual(Buffer.from(sig), Buffer.from(iconSignature(key)))) return;
   let task = icons.get(key);
   if (!task) {
     task = (async () => {

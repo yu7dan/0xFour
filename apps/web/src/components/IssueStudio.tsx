@@ -4,6 +4,7 @@ import { formatEther, toHex, type Hex } from "viem";
 import { reader, checkAccount, prepareCreation, OrderError, type CreationReview } from "../lib/orders.js";
 import {
   sameTerms,
+  previewTerms,
   needsFunding,
   creationCall,
   validateDraft,
@@ -120,7 +121,8 @@ export function IssueStudio({ active }: { active: boolean }) {
     const ctrl = new AbortController();
     setLoading(true);
     setTerms(undefined);
-    api<Terms>("", ctrl.signal)
+    const termsRequest = reviewMode ? previewTerms(ctrl.signal) : api<Terms>("", ctrl.signal);
+    termsRequest
       .then((data) => {
         if (!ctrl.signal.aborted) setTerms(data);
       })
@@ -446,7 +448,9 @@ export function IssueStudio({ active }: { active: boolean }) {
                     <button onClick={() => reload((n) => n + 1)}>模板暂不可用 · 重新获取</button>
                   )}
                   {reviewMode ? (
-                    <small>可试填发行草稿，图片不会上传，预览期间无法提交。</small>
+                    <small>
+                      浏览器从 Four.meme 读取公开费率。可试填草稿，图片不会上传，预览期间无法提交。
+                    </small>
                   ) : !session ? (
                     member ? (
                       <a href="#/wallet">
