@@ -309,7 +309,10 @@ export default function PrivateFunds({
       </div>
       {!active ? (
         <>
-          <p>由 Hinkal 收款后另行转出 BNB，双方地址之间没有直接转账。</p>
+          <p>
+            隐私充值需要另一个持有 BNB 的浏览器钱包。Hinkal
+            会处理双方地址，出款需等待。普通二维码收款会公开转账关系。
+          </p>
           <div className="cat-private-options">
             {s.kind === "embedded" && (
               <button

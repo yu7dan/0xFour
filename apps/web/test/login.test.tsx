@@ -36,11 +36,12 @@ it("presents configured methods only inside the picker", () => {
   const picker = (email?: () => void) =>
     renderToStaticMarkup(
       <TradingAccount>
-        <LoginDialog email={email} close={() => {}} loadingEmail={false} />
+        <LoginDialog start={email} close={() => {}} loading={false} />
       </TradingAccount>,
     );
   expect(picker(() => {})).toContain("邮箱登录");
-  expect(picker(() => {})).toContain("连接钱包");
+  expect(picker(() => {})).toContain("钱包登录");
   expect(picker()).not.toContain("邮箱登录");
-  expect(picker()).toContain("连接钱包");
+  expect(picker()).toContain("暂时只能浏览市场");
+  expect(picker()).not.toContain("钱包登录");
 });

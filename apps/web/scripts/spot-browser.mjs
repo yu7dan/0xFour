@@ -1,21 +1,53 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { preview } from "vite";
+import { createServer } from "vite";
+import { fileURLToPath } from "node:url";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // This isolated browser has no extensions or real keys. Its EIP-1193 bridge only
 // accepts the requests used by this flow, bound to the test fork and sender.
 export async function testBrowser({ rpc, account, token, localUrl }) {
   process.env.BSC_MARKET_RPC = localUrl;
-  const server = await preview({ preview: { host: "127.0.0.1", port: 0, open: false } });
+  const cacheDir = await mkdtemp(join(tmpdir(), "cat-fork-vite-"));
+  const server = await createServer({
+    cacheDir,
+    server: { host: "127.0.0.1", port: 0, open: false },
+    define: { "import.meta.env.VITE_PRIVY_APP_ID": JSON.stringify("fork-test") },
+    resolve: {
+      alias: { "@privy-io/react-auth": fileURLToPath(new URL("./privy-fork-fixture.mjs", import.meta.url)) },
+    },
+  });
+  await server.listen();
   let browser;
   try {
     const url = "http://127.0.0.1:" + server.httpServer.address().port;
     browser = await chromium.launch({
       headless: true,
+      slowMo: process.env.CAT_FORK_VIDEO_DIR ? 180 : 0,
       executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
     });
-    const p = await browser.newPage({ viewport: { width: 1366, height: 850 } });
+    const dir = process.env.CAT_FORK_VIDEO_DIR;
+    const p = await browser.newPage({
+      viewport: { width: 1366, height: 850 },
+      recordVideo: dir ? { dir, size: { width: 1366, height: 850 } } : undefined,
+    });
+    if (dir)
+      await p.addInitScript(() =>
+        window.addEventListener("DOMContentLoaded", () => {
+          const label = document.createElement("span");
+          label.textContent = "0xcat · 本地分叉 / 测试钱包";
+          label.style.cssText =
+            "position:fixed;bottom:3px;right:4px;font:12px sans-serif;padding:3px;color:white;background:#25105edb;z-index:99999;pointer-events:none";
+          document.body.append(label);
+        }),
+      );
     const errors = [];
+    p.on("pageerror", (e) => console.warn(e.message.slice(0, 120)));
+    p.on("requestfailed", (r) => {
+      if (r.failure()?.errorText !== "net::ERR_ABORTED") console.warn(new URL(r.url()).pathname.slice(0, 90));
+    });
     p.on("pageerror", (e) => errors.push(e.name));
     p.setDefaultTimeout(60000);
     let sends = 0;
@@ -28,6 +60,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
       "eth_estimateGas",
       "eth_gasPrice",
       "eth_getTransactionReceipt",
+      "eth_getTransactionByHash",
       "eth_sendTransaction",
     ]);
     await p.exposeFunction("forkRpc", async ({ method, params }) => {
@@ -40,37 +73,29 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
       }
       return rpc(method, params);
     });
-    await p.addInitScript(() => {
+    await p.addInitScript((account) => {
+      window.forkAccount = account;
       const listeners = new Map();
-      window.ethereum = {
+      window.forkProvider = {
         request: window.forkRpc,
         on: (event, fn) => listeners.set(event, fn),
         removeListener: (event) => listeners.delete(event),
         notify: (event) => listeners.get(event)?.([]),
       };
-    });
+    }, account);
     const click = (name) => p.getByRole("button", { name, exact: true }).click();
-    async function login() {
+    async function login(method = "wallet") {
       const trigger = p.getByRole("button", { name: "登录", exact: true });
       await trigger.waitFor();
       assert.equal(await trigger.count(), 1);
       await trigger.click();
       const modal = p.getByRole("dialog", { name: "登录 0xcat" });
-      await modal.getByRole("button", { name: /^连接钱包/ }).click();
+      await modal.getByRole("button", { name: method === "email" ? /^邮箱登录/ : /^钱包登录/ }).click();
       await modal.waitFor({ state: "hidden" });
+      await p.locator(".cat-bar a[href='#/wallet']").waitFor();
+      assert.equal(await p.evaluate(() => window.forkMethod), method);
     }
     const noOverflow = async () => assert(await p.evaluate(() => document.body.scrollWidth <= innerWidth));
-    const confirmed = async (action) => {
-      await p
-        .locator(".cat-receipt")
-        .filter({ hasText: action + " · 确认中" })
-        .waitFor();
-      await rpc("anvil_mine", ["0x3"]);
-      await p
-        .locator(".cat-receipt")
-        .filter({ hasText: action + " · 已确认" })
-        .waitFor();
-    };
     await p.goto(url + "/#/bsc/" + token);
     await click("编辑快捷金额");
     await p.getByLabel("快捷金额 1").fill("0.002");
@@ -93,15 +118,20 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
       await p.getByRole("button", { name: "2%", exact: true }).getAttribute("aria-pressed"),
       "true",
     );
-    await click("核对买单");
-    await p.locator(".cat-review").waitFor();
+    const trade = async (side) => {
+      const button = p.locator(".cat-order button.cat-cta").filter({ hasText: side });
+      await button.click();
+      assert.equal(await p.locator("dialog[open]").count(), 0);
+    };
+    await p.locator(".cat-order button.cat-cta").filter({ hasText: "买入" }).waitFor();
     await noOverflow();
-    await p.evaluate(() => window.ethereum.notify("accountsChanged"));
-    await p.locator(".cat-review").waitFor({ state: "hidden" });
+    await p.evaluate(() => window.forkProvider.notify("accountsChanged"));
+    await p.locator(".cat-order").waitFor({ state: "hidden" });
     assert.equal(sends, 0);
-    await login();
-    await click("核对买单");
-    await click("确认并在钱包签名");
+    await p.reload();
+    await login("email");
+    await click("0.002");
+    await trade("买入");
     await p.locator(".cat-receipt").waitFor();
     assert.equal(sends, 1);
     await p.locator(".cat-bar a[href='#/wallet']").click();
@@ -118,21 +148,21 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
       await p.getByRole("button", { name: "卖出", exact: true }).getAttribute("aria-pressed"),
       "true",
     );
-    await click("10,000");
-    await click("核对卖单");
-    await p.locator(".cat-review").waitFor();
+    await click("1,000");
+    await p.getByText("预计费用已达到卖出所得，请调整数量。").waitFor();
+    assert.equal(sends, 1);
+    await click("100%");
     await noOverflow();
-    await click("确认授权");
-    await confirmed("授权");
-    assert.equal(sends, 2);
-    await click("核对卖单");
-    await p.locator(".cat-review").waitFor();
-    await noOverflow();
-    await click("确认并在钱包签名");
-    await confirmed("卖出");
+    await trade("卖出");
+    // Leave immediately, while the approval and swap are in flight.
+    await p.locator(".cat-bar a[href='#/wallet']").click();
+    const sale = p.locator(".cat-asset-row").filter({ hasText: "卖出 ·" });
+    await sale.getByText("确认中", { exact: true }).waitFor();
     assert.equal(sends, 3);
-    await p.getByRole("link", { name: "查看余额与提现" }).click();
-    await click("隐私转出");
+    await rpc("anvil_mine", ["0x3"]);
+    await sale.getByText("已确认", { exact: true }).waitFor();
+    await noOverflow();
+    await click("隐私提现");
     await p.getByPlaceholder("0x… · BSC 个人钱包").waitFor();
     await noOverflow();
     await click("取消");
@@ -146,11 +176,13 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await noOverflow();
     assert.equal(sends, 3);
     assert.deepEqual(errors, []);
+    await p.context().close();
     console.log(
       "Local fork UI PASS: presets, funding return, wallet switch, buy, reload, asset sale, approval, withdrawal, issuance draft",
     );
   } finally {
     await browser?.close();
     await server.close();
+    await rm(cacheDir, { recursive: true });
   }
 }

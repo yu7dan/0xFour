@@ -294,7 +294,7 @@ function Holdings({ s }: { s: Session }) {
     <>
       <section className="cat-panel cat-vault">
         <div className="cat-line">
-          <small>{s.kind === "embedded" ? "账户钱包" : "浏览器钱包"} · BSC 主网</small>
+          <small>内置交易钱包 · BSC 主网</small>
           <button disabled={loading} aria-label="刷新资产" onClick={() => refresh((v) => v + 1)}>
             <Icon name="refresh-cw" />
           </button>
@@ -426,7 +426,7 @@ export function WalletSummary({
   children: ReactNode;
   back?: { href: string; label: string };
 }) {
-  const { session, member, choose, message, signing } = useTradingAccount();
+  const { session, member, message } = useTradingAccount();
   return (
     <div hidden={!active} className="cat-wallets cat-assets">
       {back && (
@@ -437,11 +437,6 @@ export function WalletSummary({
       )}
       <div className="cat-line">
         <h1>我的资产</h1>
-        {session?.kind === "browser" && (
-          <button disabled={signing} onClick={() => choose(null)}>
-            断开连接
-          </button>
-        )}
       </div>
       <div className={member ? "cat-asset-grid" : "cat-single-wallet"}>
         <div>

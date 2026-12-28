@@ -501,7 +501,9 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
   const valid = validAmount(input);
   const enabled = venue !== "Unavailable";
   const { data, error, retry } = useRead<Estimate>(
-    valid && enabled ? "quote/" + row.address + "?side=" + (buy ? "buy" : "sell") + "&amount=" + input : "",
+    !session && valid && enabled
+      ? "quote/" + row.address + "?side=" + (buy ? "buy" : "sell") + "&amount=" + input
+      : "",
     12000,
     350,
   );
@@ -596,40 +598,44 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
               )}
             </div>
           )}
-          <div className="cat-output" aria-live="polite">
-            预计收到
-            <strong>
-              {result ? fmt(result.output, 9) : "—"} <small>{unitOut}</small>
-            </strong>
-          </div>
-          {!valid ? (
-            <small>输入大于 0 的数量，最多 18 位小数。</small>
-          ) : error || expired || (data && !result) ? (
-            <Notice message={expired ? "报价已过期" : "当前数量无法报价"} retry={retry} />
-          ) : result ? (
+          {!session && (
             <>
-              <div className="cat-line">
-                <small>预计支付</small>
-                <span>
-                  {fmt(result.input, 7)} {unitIn}
-                </span>
+              <div className="cat-output" aria-live="polite">
+                预计收到
+                <strong>
+                  {result ? fmt(result.output, 9) : "—"} <small>{unitOut}</small>
+                </strong>
               </div>
-              {result.tax !== undefined && (
-                <div className="cat-line">
-                  <small>{buy ? "买入" : "卖出"}税 · 已计入估算</small>
-                  <span>{result.tax}%</span>
-                </div>
+              {!valid ? (
+                <small>输入大于 0 的数量，最多 18 位小数。</small>
+              ) : error || expired || (data && !result) ? (
+                <Notice message={expired ? "报价已过期" : "当前数量无法报价"} retry={retry} />
+              ) : result ? (
+                <>
+                  <div className="cat-line">
+                    <small>预计支付</small>
+                    <span>
+                      {fmt(result.input, 7)} {unitIn}
+                    </span>
+                  </div>
+                  {result.tax !== undefined && (
+                    <div className="cat-line">
+                      <small>{buy ? "买入" : "卖出"}税 · 已计入估算</small>
+                      <span>{result.tax}%</span>
+                    </div>
+                  )}
+                  {result.fee !== undefined && (
+                    <div className="cat-line">
+                      <small>协议费 · 已计入</small>
+                      {fmt(result.fee)} BNB
+                    </div>
+                  )}
+                  <Sync data={{ timestamp: result.timestamp, from: result.block, to: result.block }} />
+                </>
+              ) : (
+                <small>读取最新报价…</small>
               )}
-              {result.fee !== undefined && (
-                <div className="cat-line">
-                  <small>协议费 · 已计入</small>
-                  {fmt(result.fee)} BNB
-                </div>
-              )}
-              <Sync data={{ timestamp: result.timestamp, from: result.block, to: result.block }} />
             </>
-          ) : (
-            <small>读取最新报价…</small>
           )}
           <OrderPanel
             token={row.address}
@@ -798,10 +804,13 @@ function MarketApp({ hash }: { hash: string }) {
   useEffect(() => {
     if (issuing) openIssue(true);
   }, [issuing]);
-  const [login, setLogin] = useState<"closed" | "choose" | "email">("closed");
-  const [emailLoaded, loadEmail] = useState(() => {
+  const [login, setLogin] = useState<"closed" | "choose" | "email" | "wallet">("closed");
+  const [authLoaded, loadAuth] = useState(() => {
     try {
-      return sessionStorage.getItem("0xcat.emailSession") === "1";
+      return (
+        localStorage.getItem("0xcat.accountSession") === "1" ||
+        sessionStorage.getItem("0xcat.emailSession") === "1"
+      );
     } catch {
       return false;
     }
@@ -893,19 +902,19 @@ function MarketApp({ hash }: { hash: string }) {
       {login !== "closed" && !member && !session && (
         <LoginDialog
           close={() => setLogin("closed")}
-          loadingEmail={login === "email"}
-          email={
+          loading={login !== "choose"}
+          start={
             Wallets
-              ? () => {
-                  loadEmail(true);
-                  setLogin("email");
+              ? (method) => {
+                  loadAuth(true);
+                  setLogin(method);
                 }
               : undefined
           }
         />
       )}
       <div className="cat-wrap">
-        {(account || emailLoaded) && (
+        {(account || authLoaded) && (
           <WalletSummary
             active={account}
             back={
@@ -914,9 +923,13 @@ function MarketApp({ hash }: { hash: string }) {
                 : back
             }
           >
-            {Wallets && emailLoaded && (
+            {Wallets && authLoaded && (
               <Suspense fallback={<Waiting />}>
-                <Wallets appId={privyId} requested={login === "email"} onHandled={() => setLogin("closed")} />
+                <Wallets
+                  appId={privyId}
+                  requested={login === "email" || login === "wallet" ? login : null}
+                  onHandled={() => setLogin("closed")}
+                />
               </Suspense>
             )}
           </WalletSummary>

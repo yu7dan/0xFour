@@ -9,7 +9,14 @@ import {
   type EIP1193Provider,
 } from "viem";
 import { abi, manager, helper } from "../src/lib/bsc.js";
-import { prepareOrder, sendReviewed, withSlippage, type Intent, type Session } from "../src/lib/orders.js";
+import {
+  executeTrade,
+  prepareOrder,
+  sendReviewed,
+  withSlippage,
+  type Intent,
+  type Session,
+} from "../src/lib/orders.js";
 
 const account = "0x1111111111111111111111111111111111111111";
 const token = "0x2222222222222222222222222222222222222222";
@@ -21,6 +28,15 @@ function setup() {
     active: account,
     migrated: false,
     allowance: 0n,
+    proceeds: 990n,
+    receipt: () => ({
+      status: "0x1",
+      transactionHash: hash,
+      from: account,
+      to: token,
+      blockNumber: "0xff",
+      logs: [],
+    }),
     revert: false,
     send: vi.fn(() => hash),
     cost: parseEther("0.01"),
@@ -32,6 +48,8 @@ function setup() {
           return state.chain;
         case "eth_accounts":
           return [state.active];
+        case "eth_getTransactionReceipt":
+          return state.receipt();
         case "eth_getBlockByNumber":
           return { number: "0xff", timestamp: "0x123", transactions: [] };
         case "eth_blockNumber":
@@ -62,7 +80,11 @@ function setup() {
                 result: [manager, zeroAddress, 10000n, 2n, 1n, state.cost, 0n, 300n],
               });
             if (functionName === "trySell")
-              return encodeFunctionResult({ abi, functionName, result: [manager, zeroAddress, 990n, 10n] });
+              return encodeFunctionResult({
+                abi,
+                functionName,
+                result: [manager, zeroAddress, state.proceeds, 10n],
+              });
           }
           if (to.toLowerCase() === token) {
             const { functionName } = decodeFunctionData({ abi: erc20Abi, data });
@@ -91,7 +113,12 @@ function setup() {
       }
     },
   } as unknown as EIP1193Provider;
-  const s: Session = { account, provider, kind: "browser" };
+  const s: Session = {
+    account,
+    provider,
+    kind: "embedded",
+    sendTrade: async () => state.send() as `0x${string}`,
+  };
   return { state, s };
 }
 describe("wallet-side mainnet orders", () => {
@@ -142,7 +169,7 @@ describe("wallet-side mainnet orders", () => {
     await expect(send()).rejects.toThrow();
     expect(state.send).not.toHaveBeenCalled();
   });
-  it("limits approval to the sell quantity and requires a second review for sale", async () => {
+  it("prepares an exact approval and checks subsequent allowance", async () => {
     const { s, state } = setup();
     const sell = { ...intent, buy: false };
     const first = await prepareOrder(s, sell);
@@ -158,4 +185,57 @@ describe("wallet-side mainnet orders", () => {
     expect(second).toMatchObject({ action: "sell", recipient: manager, output: 990n, minOut: 990n });
     expect(state.send).toHaveBeenCalledTimes(1);
   });
+
+  it("never falls back to external transaction prompts", async () => {
+    const { s, state } = setup();
+    const r = await prepareOrder(s, intent);
+    for (const missing of [
+      { ...s, kind: "browser" as const },
+      { ...s, sendTrade: undefined },
+    ]) {
+      await expect(executeTrade(missing, r, new AbortController().signal, vi.fn())).rejects.toThrow(
+        "内置交易钱包",
+      );
+    }
+    expect(state.send).not.toHaveBeenCalled();
+  });
+  it("does not spend approval gas on a sale below the combined fee reserve", async () => {
+    const { s, state } = setup();
+    state.proceeds = 150000000000000n;
+    const r = await prepareOrder(s, { ...intent, buy: false });
+    expect(r.output).toBeGreaterThan(r.gasEstimate);
+    await expect(executeTrade(s, r, new AbortController().signal, vi.fn())).rejects.toThrow("网络费");
+    expect(state.send).not.toHaveBeenCalled();
+  });
+  it.each(["success", "price", "account", "aborted", "revert", "no-allowance", "venue", "expiry"])(
+    "one sell click respects the original intent after approval (%s)",
+    async (mode) => {
+      const { s, state } = setup();
+      const ctrl = new AbortController();
+      state.proceeds = parseEther("0.01");
+      const r = await prepareOrder(s, { ...intent, buy: false });
+      const record = vi.fn();
+      const receipt = state.receipt;
+      state.receipt = () => {
+        if (mode !== "no-allowance") state.allowance = parseEther(intent.input);
+        if (mode === "account") state.active = token;
+        if (mode === "aborted") ctrl.abort();
+        if (mode === "venue") state.migrated = true;
+        if (mode === "expiry") r.created -= 31000;
+        state.proceeds = mode === "price" ? parseEther("0.009") : parseEther("0.00995");
+        return { ...receipt(), status: mode === "revert" ? "0x0" : "0x1" };
+      };
+      const result = executeTrade(s, r, ctrl.signal, record);
+      if (mode === "success") {
+        await result;
+        expect(record.mock.calls.map(([order]) => order.action)).toEqual(["approve", "sell"]);
+        expect(record.mock.calls[1]?.[0].data).toBe(r.saleData);
+        expect(state.send).toHaveBeenCalledTimes(2);
+      } else {
+        await expect(result).rejects.toThrow();
+        expect(state.send).toHaveBeenCalledTimes(1);
+        expect(record.mock.calls.map(([order]) => order.action)).toEqual(["approve"]);
+      }
+    },
+  );
 });

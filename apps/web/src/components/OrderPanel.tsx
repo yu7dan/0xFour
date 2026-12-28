@@ -48,10 +48,9 @@ function Connected({
 
   const [funds, setFunds] = useState<Awaited<ReturnType<typeof balances>>>();
   const [review, setReview] = useState<Review>();
-  const [busy, setBusy] = useState<"read" | "send" | null>(null);
   const [error, warn] = useState("");
-  const dialog = useRef<HTMLDialogElement | null>(null);
-  const op = useRef<AbortController | null>(null);
+  const [quoteError, failed] = useState("");
+  const op = useRef(false);
   const last = activities.find(
     (a) => a.token.toLowerCase() === token.toLowerCase() && a.action !== "transfer",
   );
@@ -77,54 +76,64 @@ function Connected({
       clearInterval(id);
     };
   }, [session, token, last?.status]);
+  // Prepare on input, never on click. The inline quote is the exact order
+  // used for execution, so price limits cannot drift while waiting for approval.
   useEffect(() => {
     setReview(undefined);
-    warn("");
-    setBusy(null);
-    return () => {
-      op.current?.abort();
-      op.current = null;
-    };
-  }, [session, token, buy, input, bps, venue, source]);
-  useEffect(() => {
-    if (!review) return;
-    if (!dialog.current?.open) dialog.current?.showModal();
-    const id = setInterval(() => tick(Date.now()), 500);
-    return () => clearInterval(id);
-  }, [review]);
-  const ttl = review ? Math.max(0, Math.ceil((review.created + 30000 - now) / 1000)) : 0;
-  const approval = review?.action === "approve";
-  const unitOut = buy ? symbol : "BNB";
-  async function act() {
-    if (op.current || waiting) return;
-    const ctrl = new AbortController();
-    op.current = ctrl;
-    warn("");
-    const sending = !!review && ttl > 0;
-    setBusy(sending ? "send" : "read");
-    try {
-      if (review && sending) {
-        await sign(session, review, ctrl.signal);
-        // The wallet can broadcast after navigation. Keep tracking even if this panel has gone.
-
-        if (!ctrl.signal.aborted) setReview(undefined);
-      } else {
+    failed("");
+    if (!valid || waiting || signing || shortToken || shortBnb) return;
+    let alive = true;
+    let timer: number;
+    async function refresh() {
+      try {
         const next = await prepareOrder(session, { token, source, venue, buy, input, bps });
-        if (!ctrl.signal.aborted) {
+        if (alive) {
           setReview(next);
           tick(Date.now());
+          failed("");
+        }
+      } catch (e) {
+        if (alive) {
+          setReview(undefined);
+          failed(describe(e, false));
         }
       }
+      if (alive) timer = window.setTimeout(refresh, 12000);
+    }
+    timer = window.setTimeout(refresh, 300);
+    const clock = window.setInterval(() => tick(Date.now()), 1000);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+      clearInterval(clock);
+    };
+  }, [session, token, source, venue, buy, input, bps, valid, waiting, signing, shortToken, shortBnb]);
+  useEffect(() => warn(""), [session, token, source, venue, buy, input, bps]);
+  const ready =
+    review &&
+    review.account === session.account &&
+    review.token.toLowerCase() === token.toLowerCase() &&
+    review.buy === buy &&
+    review.input === input &&
+    review.bps === bps &&
+    review.source === source &&
+    review.venue === venue &&
+    now - review.created < 30000
+      ? review
+      : undefined;
+  const approval = ready?.action === "approve";
+  const tooSmall = ready && !buy && ready.gasEstimate + (ready.saleGasReserve ?? 0n) >= ready.output;
+  const unitOut = buy ? symbol : "BNB";
+  async function act() {
+    if (op.current || !ready || waiting || signing || tooSmall) return;
+    op.current = true;
+    warn("");
+    try {
+      await sign(session, ready, new AbortController().signal);
     } catch (e) {
-      if (!ctrl.signal.aborted) {
-        setReview(undefined);
-        warn(describe(e, sending));
-      }
+      warn(describe(e, true));
     } finally {
-      if (op.current === ctrl) {
-        op.current = null;
-        setBusy(null);
-      }
+      op.current = false;
     }
   }
   return (
@@ -142,7 +151,7 @@ function Connected({
           {[25, 50, 75, 100].map((pct) => (
             <button
               key={pct}
-              disabled={!!busy}
+              disabled={signing}
               onClick={() => {
                 const amount = (funds.tokens * BigInt(pct)) / 100n;
                 change(formatEther(venue === "Classic" ? (amount / 1000000000n) * 1000000000n : amount));
@@ -157,109 +166,65 @@ function Connected({
         <small>滑点</small>
         <div className="cat-presets">
           {[50, 100, 200, 500].map((n) => (
-            <button key={n} disabled={!!busy} onClick={() => slip?.(n)} aria-pressed={bps === n}>
+            <button key={n} disabled={signing} onClick={() => slip?.(n)} aria-pressed={bps === n}>
               {n / 100}%
             </button>
           ))}
         </div>
       </div>
       {shortToken && !waiting && <small className="cat-bad">代币余额不足，请调整卖出数量。</small>}
-      {review && (
-        <dialog
-          ref={dialog}
-          className="cat-review"
-          aria-label="订单核对"
-          onCancel={(event) => {
-            event.preventDefault();
-            if (!busy) setReview(undefined);
-          }}
-        >
-          <div className="cat-line">
-            <small>订单核对</small>
-            <small>滑点 {bps / 100}%</small>
+      {ready && (
+        <>
+          <div className="cat-output" aria-live="polite">
+            预计收到
+            <strong>
+              {Number(formatEther(ready.output)).toLocaleString("en-US", { maximumSignificantDigits: 9 })}{" "}
+              <small>{unitOut}</small>
+            </strong>
           </div>
           <div className="cat-line">
-            <strong>{approval ? "仅授权代币" : buy ? "确认买入" : "确认卖出"}</strong>
-            <small>{ttl > 0 ? ttl + " 秒" : "已过期"}</small>
-          </div>
-          <small>
-            BSC 主网 · {venue} · {symbol}
-          </small>
-          <code>{token}</code>
-          <div className="cat-line">
-            <small>{approval ? "授权额度" : buy ? "最多支付" : "卖出"}</small>
+            <small>{buy ? "最多支付" : "卖出数量"}</small>
             <b>
-              {buy ? formatEther(review.value) : input} {buy ? "BNB" : symbol}
+              {buy ? formatEther(ready.value) : input} {buy ? "BNB" : symbol}
             </b>
           </div>
-          {review.tax !== undefined && (
-            <div className="cat-line">
-              <small>{buy ? "买入" : "卖出"}税 · 已计入估算</small>
-              <b>{review.tax}%</b>
-            </div>
-          )}
-          {approval ? (
-            <>
-              <small>授权给 {venue} 合约</small>
-              <code>{review.spender}</code>
-              <small>本次只授权，不会自动卖出。确认后请重新核对卖单。</small>
-            </>
-          ) : (
-            <>
-              <div className="cat-line">
-                <small>预计收到</small>
-                <b>
-                  {formatEther(review.output)} {unitOut}
-                </b>
-              </div>
-              <div className="cat-line">
-                <small>{!buy && venue === "Classic" ? "手续费前下限" : "合约下限"}</small>
-                <b>
-                  {formatEther(review.minOut)} {unitOut}
-                </b>
-              </div>
-              {!buy && venue === "Classic" && (
-                <small>Classic 的合约下限按扣费前金额计算，实际到账会扣除协议费及适用税费。</small>
-              )}
-              {venue === "PCS V2" && review.tax === undefined && (
-                <small>路由估算不含转账税，实际到账受代币规则影响。</small>
-              )}
-            </>
-          )}
           <div className="cat-line">
-            <small>预估网络费</small>
-            {formatEther(review.gasEstimate)} BNB
+            <small>{!buy && venue === "Classic" ? "手续费前下限" : "合约下限"}</small>
+            <span>
+              {formatEther(ready.minOut)} {unitOut}
+            </span>
           </div>
-          {!buy && review.gasEstimate >= review.output && (
-            <div role="alert" className="cat-cost-warning">
-              {approval ? "仅授权的网络费" : "预估网络费"}已达到或超过预计卖出所得。按当前估算，
-              {approval ? "仅授权就会多花" : "卖出将净支出"} {formatEther(review.gasEstimate - review.output)}{" "}
-              BNB{approval ? "，另有卖出网络费" : ""}。
-            </div>
+          {ready.tax !== undefined && <small>项目税 {ready.tax}% 已计入估算</small>}
+          {ready.fee !== undefined && <small>协议费 {formatEther(ready.fee)} BNB 已计入估算</small>}
+          <small>
+            {approval ? "预计授权费" : "预计网络费"} {formatEther(ready.gasEstimate)} BNB
+          </small>
+          {approval && (
+            <small>
+              另预留约 {formatEther(ready.saleGasReserve ?? 0n)} BNB 卖出网络费，按 25 万 Gas 估算。先精确授权{" "}
+              {input} {symbol} 给 {venue}，再自动卖出。未成交时授权可能保留。
+            </small>
           )}
-          <small>当前账户 {short(review.account)} · 链上交易公开</small>
-          <button disabled={!!busy} onClick={() => setReview(undefined)}>
-            取消核对
-          </button>
-          <button className="cat-cta" disabled={signing || !!busy || waiting} onClick={act}>
-            {busy === "read"
-              ? "正在更新…"
-              : signing
-                ? "等待钱包确认…"
-                : ttl
-                  ? approval
-                    ? "确认授权"
-                    : "确认并在钱包签名"
-                  : "重新报价"}
-          </button>
-        </dialog>
+          {venue === "PCS V2" && ready.tax === undefined && <small>报价不含未知转账税。</small>}
+          {tooSmall && (
+            <small role="alert" className="cat-bad">
+              预计费用已达到卖出所得，请调整数量。
+            </small>
+          )}
+          <small>当前内置钱包 · BSC 主网 · 点击即提交</small>
+        </>
+      )}
+      {quoteError && (
+        <small role="alert" className="cat-bad">
+          {quoteError}
+        </small>
       )}
       {error && (
         <small role="alert" className="cat-bad">
           {error}
         </small>
       )}
-      {shortBnb && !waiting && !review && !shortToken ? (
+      {shortBnb && !waiting && !shortToken ? (
         <>
           <small>
             {buy ? "余额不足以支付买入金额并预留网络费。" : "授权与卖出需要 BNB 支付网络费。"}{" "}
@@ -272,22 +237,28 @@ function Connected({
       ) : (
         <button
           className="cat-cta"
-          disabled={!!review || signing || !!busy || !valid || waiting || shortToken}
+          disabled={!ready || signing || !valid || waiting || shortToken || tooSmall}
           onClick={act}
         >
-          {busy === "read"
-            ? "核对链上订单…"
-            : signing || busy === "send"
-              ? "等待钱包确认…"
+          {signing && last?.action === "approve"
+            ? "正在授权并卖出…"
+            : signing
+              ? "正在提交…"
               : waiting
-                ? "链上确认中…"
-                : buy
-                  ? "核对买单"
-                  : "核对卖单"}
+                ? "确认中…"
+                : !valid
+                  ? "请输入数量"
+                  : !ready
+                    ? quoteError || shortToken
+                      ? "暂不可交易"
+                      : "正在报价…"
+                    : buy
+                      ? "买入 " + symbol
+                      : "卖出 " + symbol}
         </button>
       )}
-      {last?.status === "confirmed" && last.action === "approve" && !buy && (
-        <small>授权已确认。核对卖单后再签名，才会卖出代币。</small>
+      {last?.action === "approve" && !signing && !buy && (
+        <small>当前仅有授权记录。请核对交易状态，刷新不会自动重发卖单。</small>
       )}
       {last?.status === "confirmed" && last.action === "sell" && (
         <a className="cat-resume" href="#/wallet">

@@ -120,9 +120,8 @@ async function testNewMarket(rpc, token) {
   assert.match(await rpc("web3_clientVersion"), /^anvil/i);
   const { balances, prepareOrder } = await import("../src/lib/orders.ts");
   const { erc20Abi, parseEther, toHex, zeroAddress } = await import("viem");
-  const { readAsset, prepareTransfer, sendTransfer, transferId, verifiedTransfer } = await import(
-    "../src/lib/funds.ts"
-  );
+  const { readAsset, prepareTransfer, sendTransfer, transferId, verifiedTransfer } =
+    await import("../src/lib/funds.ts");
   const buyer = "0x1111111111111111111111111111111111111027";
   const recipient = "0x2222222222222222222222222222222222221027";
   await rpc("anvil_impersonateAccount", [buyer]);
@@ -130,7 +129,9 @@ async function testNewMarket(rpc, token) {
   await rpc("anvil_mine", ["0x3"]);
   const s = {
     account: buyer,
-    kind: "browser",
+    kind: "embedded",
+    sendTrade: (tx) =>
+      rpc("eth_sendTransaction", [{ ...tx, from: buyer, value: toHex(tx.value), chainId: 56 }]),
     provider: {
       request: ({ method, params }) => (method === "eth_accounts" ? [buyer] : rpc(method, params)),
     },

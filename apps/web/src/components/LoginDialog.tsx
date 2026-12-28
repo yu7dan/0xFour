@@ -1,32 +1,19 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { useTradingAccount } from "./TradingAccount.js";
+import { useLayoutEffect, useRef } from "react";
 import { Icon } from "./UI.js";
 
 type Props = {
   close: () => void;
-  email?: () => void;
-  loadingEmail: boolean;
+  start?: (method: "email" | "wallet") => void;
+  loading: boolean;
 };
 
-export function LoginDialog({ close, email, loadingEmail }: Props) {
-  const { connect, pending, message } = useTradingAccount();
+export function LoginDialog({ close, start, loading }: Props) {
   const modal = useRef<HTMLDialogElement>(null);
-  const [attempted, setAttempted] = useState(false);
-  const attempt = useRef<AbortController | null>(null);
   useLayoutEffect(() => {
     const dialog = modal.current!;
     dialog.showModal();
-    return () => {
-      attempt.current?.abort();
-      dialog.close();
-    };
+    return () => dialog.close();
   }, []);
-  function openWallet() {
-    if (pending || loadingEmail) return;
-    setAttempted(true);
-    attempt.current = new AbortController();
-    void connect(attempt.current.signal);
-  }
   return (
     <dialog
       ref={modal}
@@ -46,26 +33,31 @@ export function LoginDialog({ close, email, loadingEmail }: Props) {
         </button>
       </div>
       <h2 id="cat-login-title">登录 0xcat</h2>
-      {email && (
-        <button className="cat-login-method" disabled={pending || loadingEmail} onClick={email}>
-          <Icon name="mail-open" size={21} />
-          <span>
-            <b>{loadingEmail ? "正在打开邮箱登录…" : "邮箱登录"}</b>
-            <small>首次登录自动创建钱包</small>
-          </span>
-          <Icon name="chevron-right" />
-        </button>
+      {start ? (
+        <>
+          <button className="cat-login-method" disabled={loading} onClick={() => start("email")}>
+            <Icon name="mail-open" size={21} />
+            <span>
+              <b>邮箱登录</b>
+              <small>使用邮箱验证码登录</small>
+            </span>
+            <Icon name="chevron-right" />
+          </button>
+          <button className="cat-login-method" disabled={loading} onClick={() => start("wallet")}>
+            <Icon name="wallet" size={21} />
+            <span>
+              <b>钱包登录</b>
+              <small>使用外部钱包验证身份</small>
+            </span>
+            <Icon name="chevron-right" />
+          </button>
+          <small role="status">
+            {loading ? "正在打开登录…" : "首次登录会创建内置钱包。买卖只使用内置钱包里的资产。"}
+          </small>
+        </>
+      ) : (
+        <p role="alert">登录服务尚未配置，暂时只能浏览市场。</p>
       )}
-      <button className="cat-login-method" onClick={openWallet} disabled={pending || loadingEmail}>
-        <Icon name="wallet" size={21} />
-        <span>
-          <b>{pending ? "等待钱包确认…" : "连接钱包"}</b>
-          <small>使用已有的 BSC 浏览器钱包</small>
-        </span>
-        <Icon name="chevron-right" />
-      </button>
-      {attempted && !loadingEmail && message && <p role="alert">{message}</p>}
-      <small>登录不会发起交易。每笔交易都需要你确认。</small>
     </dialog>
   );
 }

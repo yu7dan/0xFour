@@ -1,5 +1,12 @@
 import { useEffect, useState, useRef } from "react";
-import { PrivyProvider, usePrivy, useWallets, useCreateWallet, useExportWallet } from "@privy-io/react-auth";
+import {
+  PrivyProvider,
+  usePrivy,
+  useWallets,
+  useCreateWallet,
+  useExportWallet,
+  useSendTransaction,
+} from "@privy-io/react-auth";
 import { bsc } from "viem/chains";
 import { primaryIndex, readPrefs, setHidden, type Prefs } from "../lib/identities.js";
 import { getAddress, type EIP1193Provider } from "viem";
@@ -10,7 +17,8 @@ import { Icon } from "./UI.js";
 function WalletList({ userId }: { userId: string }) {
   const { user, logout } = usePrivy();
   const { wallets: connected, ready } = useWallets();
-  const { session, choose, signing, pending } = useTradingAccount();
+  const { session, choose, signing } = useTradingAccount();
+  const { sendTransaction } = useSendTransaction();
   const { createWallet } = useCreateWallet();
   const { exportWallet } = useExportWallet();
   const key = "0xcat.display." + userId;
@@ -22,7 +30,7 @@ function WalletList({ userId }: { userId: string }) {
     }
   });
   const [working, lock] = useState(false);
-  const busy = working || signing || pending;
+  const busy = working || signing;
   const [edit, editing] = useState<number>();
   const [name, rename] = useState("");
   const [exporting, askExport] = useState<number>();
@@ -46,12 +54,28 @@ function WalletList({ userId }: { userId: string }) {
     prefs,
   );
   const currentAddress = wallets.find((w) => w.index === active)?.address;
-  const selected = connected.find((w) => w.address.toLowerCase() === currentAddress?.toLowerCase());
+  const selected = connected.find(
+    (w) =>
+      (w.walletClientType === "privy" || w.walletClientType === "privy-v2") &&
+      w.address.toLowerCase() === currentAddress?.toLowerCase(),
+  );
   async function getSession(wallet: (typeof connected)[number]): Promise<Session> {
     if (wallet.walletClientType !== "privy" && wallet.walletClientType !== "privy-v2") throw Error();
     await wallet.switchChain(56);
     const provider = (await wallet.getEthereumProvider()) as EIP1193Provider;
-    const next: Session = { account: getAddress(wallet.address), provider, kind: "embedded" };
+    const account = getAddress(wallet.address);
+    const next: Session = {
+      account,
+      provider,
+      kind: "embedded",
+      sendTrade: async (tx) =>
+        (
+          await sendTransaction(
+            { ...tx, chainId: bsc.id },
+            { address: account, uiOptions: { showWalletUIs: false } },
+          )
+        ).hash,
+    };
     await checkAccount(next);
     return next;
   }
@@ -270,7 +294,7 @@ function WalletList({ userId }: { userId: string }) {
   );
 }
 
-type LoginRequest = { requested: boolean; onHandled: () => void };
+type LoginRequest = { requested: "email" | "wallet" | null; onHandled: () => void };
 function Account({ requested, onHandled }: LoginRequest) {
   const { ready, authenticated, user, login } = usePrivy();
   const { session, choose, setMember } = useTradingAccount();
@@ -280,8 +304,8 @@ function Account({ requested, onHandled }: LoginRequest) {
     const loggedIn = authenticated && !!user;
     setMember(loggedIn);
     try {
-      if (loggedIn) sessionStorage.setItem("0xcat.emailSession", "1");
-      else sessionStorage.removeItem("0xcat.emailSession");
+      if (loggedIn) localStorage.setItem("0xcat.accountSession", "1");
+      else localStorage.removeItem("0xcat.accountSession");
     } catch {
       /* the session hint is optional */
     }
@@ -295,7 +319,7 @@ function Account({ requested, onHandled }: LoginRequest) {
     if (!ready || started.current) return;
     started.current = true;
     onHandled();
-    if (!authenticated && !session) login();
+    if (!authenticated && !session) login({ loginMethods: [requested] });
   }, [requested, ready, authenticated, login, onHandled, session]);
   if (!ready || !authenticated || !user) return null;
   return <WalletList userId={user.id} key={user.id} />;
@@ -310,11 +334,11 @@ export default function Wallets({ appId, ...request }: { appId: string } & Login
       <PrivyProvider
         appId={appId}
         config={{
-          loginMethods: ["email"],
+          loginMethods: ["email", "wallet"],
           defaultChain: bsc,
           supportedChains: [bsc],
           appearance: { theme: "dark", accentColor: "#D4FF4E" },
-          embeddedWallets: { ethereum: { createOnLogin: "users-without-wallets" } },
+          embeddedWallets: { ethereum: { createOnLogin: "all-users" } },
         }}
       >
         <Account {...request} />

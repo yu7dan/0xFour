@@ -92,7 +92,12 @@ try {
     await rpc("anvil_setBalance", [account, "0x4563918244f40000"]);
     let signed = 0;
     const session = {
-      kind: "browser",
+      kind: "embedded",
+      sendTrade: (tx) =>
+        session.provider.request({
+          method: "eth_sendTransaction",
+          params: [{ ...tx, from: account, value: "0x" + tx.value.toString(16), chainId: 56 }],
+        }),
       account,
       provider: {
         async request({ method, params }) {

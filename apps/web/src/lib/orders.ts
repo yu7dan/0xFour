@@ -33,6 +33,8 @@ export interface Session {
   provider: EIP1193Provider;
   account: Address;
   kind: "browser" | "embedded";
+  // Only the selected embedded wallet may supply the one-click trading transport.
+  sendTrade?: (tx: { to: Address; data: Hex; value: bigint }) => Promise<Hash>;
 }
 export interface Intent {
   token: Address;
@@ -44,6 +46,9 @@ export interface Intent {
 }
 export interface Review extends Intent {
   tax?: number;
+  fee?: bigint;
+  saleData?: Hex;
+  saleGasReserve?: bigint;
   account: Address;
   action: "buy" | "sell" | "approve";
   value: bigint;
@@ -121,17 +126,26 @@ async function quote(
   account: Address,
   blockNumber: bigint,
   now: bigint,
-): Promise<{ spender: Address; value: bigint; output: bigint; minOut: bigint; data: Hex; tax?: number }> {
+): Promise<{
+  spender: Address;
+  value: bigint;
+  output: bigint;
+  minOut: bigint;
+  data: Hex;
+  tax?: number;
+  fee?: bigint;
+}> {
   const { token, buy, bps, venue } = o;
   const amount = parseEther(o.input);
   const read = { abi, blockNumber };
   const min = (n: bigint) => withSlippage(n, bps);
   if (venue === "Classic") {
     if (buy) {
-      const { output: out, value, funds, tax } = await classicBuy(client, token, amount, blockNumber);
+      const { output: out, value, funds, tax, fee } = await classicBuy(client, token, amount, blockNumber);
       requireThat(value > 0n && funds > 0n && value <= amount, "实际支付超出预算或当前无法买入。");
       return {
         spender: manager,
+        fee,
         tax,
         value,
         output: out,
@@ -143,10 +157,11 @@ async function quote(
         }),
       };
     }
-    const { output: out, gross, tax } = await classicSell(client, token, amount, blockNumber);
+    const { output: out, gross, tax, fee } = await classicSell(client, token, amount, blockNumber);
     requireThat(out > 0n, changed);
     return {
       spender: manager,
+      fee,
       tax,
       value: 0n,
       output: out,
@@ -248,10 +263,20 @@ export async function prepareOrder(s: Session, o: Intent): Promise<Review> {
       })
     : order.data;
   const gasEstimate = await simulate(client, account, recipient, data, order.value, approval);
+  // A sale cannot be simulated on the wallet RPC before allowance exists.
+  // Use a disclosed reserve for preflight, then estimate the real sale after approval.
+  const saleGasReserve = approval ? 250000n * (await client.getGasPrice()) : 0n;
+  if (approval)
+    requireThat(
+      (await client.getBalance({ address: account })) >= gasEstimate + saleGasReserve,
+      "BNB 不足以支付授权和预留的卖出网络费。",
+    );
   await checkAccount(s);
   return {
     ...o,
     ...order,
+    saleGasReserve,
+    saleData: approval ? order.data : undefined,
     data,
     recipient,
     token,
@@ -262,7 +287,7 @@ export async function prepareOrder(s: Session, o: Intent): Promise<Review> {
   };
 }
 
-// Each click can request exactly one wallet signature. Approval never triggers an automatic sale.
+// Creation retains an independent, explicit review.
 export interface CreationReview {
   action: "create";
   requestId: string;
@@ -309,13 +334,68 @@ export async function sendReviewed(
   await simulate(client, s.account, r.recipient, r.data, r.value, r.action === "approve");
   await checkAccount(s);
   assertFresh();
-  const hash = await s.provider.request({
-    method: "eth_sendTransaction",
-    params: [{ chainId: 56, from: s.account, to: r.recipient, data: r.data, value: toHex(r.value) }],
-  });
+  let hash: Hash;
+  if (r.action !== "create") {
+    requireThat(s.kind === "embedded" && s.sendTrade, "请使用内置交易钱包。");
+    hash = await s.sendTrade({ to: r.recipient, data: r.data, value: r.value });
+  } else
+    hash = await s.provider.request({
+      method: "eth_sendTransaction",
+      params: [{ chainId: 56, from: s.account, to: r.recipient, data: r.data, value: toHex(r.value) }],
+    });
   requireThat(
     /^0x[0-9a-f]{64}$/i.test(hash) && BigInt(hash) !== 0n,
     "钱包未返回有效交易哈希。请先查看钱包活动，避免重复提交。",
   );
   return hash;
+}
+
+// Run once per explicit click. The continuation lives in memory and cannot
+// be restarted by a reload, a reconnect or a persisted approval receipt.
+export async function executeTrade(
+  session: Session,
+  order: Review,
+  signal: AbortSignal,
+  record: (step: Review, hash: Hash) => void,
+) {
+  requireThat(session.kind === "embedded" && session.sendTrade, "请使用内置交易钱包。");
+  requireThat(
+    order.buy || order.output > order.gasEstimate + (order.saleGasReserve ?? 0n),
+    "预估网络费超过卖出所得，请调整数量。",
+  );
+  const hash = await sendReviewed(session, order, signal);
+  record(order, hash);
+  if (order.action !== "approve") return;
+  const budget = order.created + 30000 - Date.now();
+  requireThat(budget > 0, "授权已提交，报价已过期。请重新卖出。");
+  const receipt = await reader(session).waitForTransactionReceipt({
+    hash,
+    pollingInterval: 700,
+    timeout: budget,
+    confirmations: 1,
+  });
+  signal.throwIfAborted();
+  requireThat(
+    receipt.status === "success" &&
+      receipt.transactionHash === hash &&
+      isAddressEqual(receipt.from, session.account) &&
+      receipt.to &&
+      isAddressEqual(receipt.to, order.token),
+    "授权未确认，已停止卖出。",
+  );
+  const { token, source, venue, buy, input, bps } = order;
+  const sale = await prepareOrder(session, { token, source, venue, buy, input, bps });
+  requireThat(
+    !buy &&
+      order.saleData &&
+      sale.action === "sell" &&
+      sale.spender === order.spender &&
+      sale.tax === order.tax &&
+      sale.output >= withSlippage(order.output, bps),
+    "授权后行情或额度有变，已停止卖出。",
+  );
+  requireThat(sale.output > order.gasEstimate + sale.gasEstimate, "预计费用超过所得，已停止卖出。");
+  // Submit exactly the original calldata, including its price floor and PCS deadline.
+  const original = { ...sale, data: order.saleData, minOut: order.minOut, created: order.created };
+  record(original, await sendReviewed(session, original, signal));
 }

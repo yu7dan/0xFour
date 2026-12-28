@@ -704,8 +704,7 @@
   }
 }
 
-.cat-order,
-.cat-review {
+.cat-order {
   display: grid;
   gap: 12px;
   min-width: 0;
@@ -722,6 +721,7 @@
   background: #354129;
 }
 .cat-order .cat-line {
+  overflow-wrap: anywhere;
   gap: 4px;
   font-size: 12px;
 }
@@ -735,25 +735,6 @@
 .cat-order .cat-cta {
   min-height: 44px;
   font-size: 15px;
-}
-.cat-review {
-  background: #101216;
-  border-radius: 12px;
-  padding: 14px;
-  overflow-wrap: anywhere;
-  gap: 9px;
-  box-shadow: 0 0 0 1px var(--edge);
-}
-.cat-review code {
-  font-size: 12px;
-  word-break: break-all;
-}
-.cat-review .cat-line b {
-  text-align: right;
-  max-width: 67%;
-}
-.cat-review > small {
-  line-height: 1.6;
 }
 .cat-receipt,
 .cat-external {
@@ -780,38 +761,6 @@
     min-height: 34px;
   }
 }
-.cat-review[open] {
-  width: min(422px, calc(100vw - 24px));
-  max-height: 90dvh;
-  overflow-y: auto;
-  padding: 22px;
-  border: 1px solid #434652;
-  gap: 14px;
-  background: #191b22;
-  color: var(--ink);
-  border-radius: 18px;
-  box-shadow: 0 16px 85px #0007;
-}
-.cat-review:not([open]) {
-  display: none;
-}
-.cat-review::backdrop {
-  background: #06070bc2;
-  backdrop-filter: blur(4px);
-}
-.cat-review .cat-line strong {
-  font-size: 20px;
-}
-.cat-review .cat-line {
-  font-size: 14px;
-}
-.cat-review .cat-line small {
-  font-size: 13px;
-}
-.cat-review button:not(.cat-cta) {
-  background: var(--soft);
-  color: var(--muted);
-}
 .cat-preset-editor {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -833,14 +782,6 @@
   max-width: 34px;
 }
 
-.cat-cost-warning {
-  padding: 10px 12px;
-  font-size: 13px;
-  background: #392a1b;
-  color: #ffca89;
-  border-radius: 10px;
-  line-height: 1.55;
-}
 .cat-usd {
   display: block;
   margin-top: 3px;
