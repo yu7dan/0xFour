@@ -80,7 +80,7 @@ pnpm --filter @0xfour/web exec playwright install chromium
 pnpm --filter @0xfour/web test:spot:fork --browser
 ```
 
-Use `--browser-only` to run just the wallet journey, including returning from the assets page to an unsaved order or issuance draft. The browser checks the entry to private withdrawal without sending funds to Hinkal. Omit `--browser` to run just the nine buy, approve and sell checks. Set `CHROMIUM_EXECUTABLE` to use an existing compatible browser instead of installing Chromium. The browser test uses a fresh profile with a test-only Privy fixture and an isolated Anvil bridge. Set CAT_FORK_VIDEO_DIR to an absolute output directory for a recording. It does not exercise a live Privy account.
+The combined run uses separate local forks for venue checks and browser interactions. The export test checks which public address is passed to a fixture. It never accesses a private key. Use `--browser-only` to run just the wallet journey, including returning from the assets page to an unsaved order or issuance draft. The browser checks the entry to private withdrawal without sending funds to Hinkal. Omit `--browser` to run just the nine buy, approve and sell checks. Set `CHROMIUM_EXECUTABLE` to use an existing compatible browser instead of installing Chromium. The browser test uses a fresh profile with a test-only Privy fixture and an isolated Anvil bridge. Set CAT_FORK_VIDEO_DIR to an absolute output directory for a recording. It does not exercise a live Privy account.
 
 ## 0xFour V3 · legacy testnet and partner kit
 

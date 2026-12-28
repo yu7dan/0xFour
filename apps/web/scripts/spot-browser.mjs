@@ -13,7 +13,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
   const cacheDir = await mkdtemp(join(tmpdir(), "cat-fork-vite-"));
   const server = await createServer({
     cacheDir,
-    server: { host: "127.0.0.1", port: 0, open: false },
+    server: { host: "127.0.0.1", port: 0, open: false, watch: null },
     define: { "import.meta.env.VITE_PRIVY_APP_ID": JSON.stringify("fork-test") },
     resolve: {
       alias: { "@privy-io/react-auth": fileURLToPath(new URL("./privy-fork-fixture.mjs", import.meta.url)) },
@@ -187,6 +187,20 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     assert.equal((await p.locator(".cat-address code").innerText()).toLowerCase(), account.toLowerCase());
     assert.equal(sends, 3);
     await noOverflow();
+    // Export is always explicit and scoped to the requested wallet, even
+    // when another account is currently selected for trading.
+    await second.getByText("导出私钥").click();
+    await second.getByText("仅备份「备用钱包」").waitFor();
+    await second.getByText("取消", { exact: true }).click();
+    assert.deepEqual(await p.evaluate(() => window.forkExports ?? []), []);
+    await second.getByText("导出私钥").click();
+    await noOverflow();
+    await second.getByText("打开 Privy 导出").click();
+    assert.deepEqual(await p.evaluate(() => window.forkExports), [
+      "0x0000000000000000000000000000000000000002",
+    ]);
+    assert.equal((await p.locator(".cat-address code").innerText()).toLowerCase(), account.toLowerCase());
+    assert.equal(sends, 3);
     await click("隐私提现");
     await p.getByPlaceholder("0x… · BSC 个人钱包").waitFor();
     await noOverflow();
@@ -203,7 +217,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     assert.deepEqual(errors, []);
     await p.context().close();
     console.log(
-      "Local fork UI PASS: presets, funding return, wallet switch, buy, reload, asset sale, approval, multi-wallet hide/restore, withdrawal, issuance draft",
+      "Local fork UI PASS: presets, funding return, wallet switch, buy, reload, asset sale, approval, multi-wallet hide/restore, per-wallet export handoff, withdrawal, issuance draft",
     );
   } finally {
     await browser?.close();

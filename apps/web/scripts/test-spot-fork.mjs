@@ -59,6 +59,8 @@ async function rpc(method, params = []) {
     signal: AbortSignal.timeout(90000),
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", method, params, id: ++id }),
+  }).catch((err) => {
+    throw Error("Local RPC request failed for " + method + " (" + err.name + ")");
   });
   const body = await response.json();
   if (body.error?.code === 3)
@@ -175,13 +177,24 @@ try {
         }
       }
       assert.equal(signed, 9);
-      if (process.argv.includes("--browser")) {
-        const { testBrowser } = await import("./spot-browser.mjs");
-        await testBrowser({ rpc, account, token: fixtures[0][1], localUrl: "http://" + host + ":" + port });
-      }
     }
   }
 } finally {
   stop();
+  // A hung historical read can otherwise keep Anvil alive and mask the original failure.
+  const killTimer = setTimeout(() => fork.kill("SIGKILL"), 5000);
   await exited;
+  clearTimeout(killTimer);
+  process.off("SIGINT", stop);
+  process.off("SIGTERM", stop);
+}
+
+// The venue checks change balances, prices, nonces and block heights. Start
+// the browser journey at the same fixed block as the standalone UI test.
+if (!funds && !issuance && process.argv.includes("--browser") && !process.argv.includes("--browser-only")) {
+  const ui = spawn(process.execPath, [...process.execArgv, process.argv[1], "--browser-only"], {
+    stdio: "inherit",
+  });
+  const [status] = await once(ui, "exit");
+  assert.equal(status, 0, "Isolated browser journey failed");
 }

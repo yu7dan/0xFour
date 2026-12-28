@@ -54,6 +54,10 @@ export function PrivyProvider({ config, children }) {
           setAuth(true);
         },
         logout: () => setAuth(false),
+        exportWallet: async ({ address }) => {
+          // Record only the requested test address. There are no keys in this fixture.
+          window.forkExports = [...(window.forkExports ?? []), address];
+        },
         wallets: authenticated ? wallets : [],
         createWallet: async ({ createAdditional }) => {
           if (!createAdditional || extra) throw Error("expected additional wallet");
@@ -77,4 +81,4 @@ export const usePrivy = () => useContext(C);
 export const useWallets = usePrivy,
   useSendTransaction = usePrivy;
 export const useCreateWallet = usePrivy,
-  useExportWallet = () => ({});
+  useExportWallet = usePrivy;

@@ -282,10 +282,16 @@ function WalletList({ userId }: { userId: string }) {
             )}
             {!reviewMode && exporting === index && (
               <div className="cat-out">
+                <strong>仅备份「{alias}」</strong>
+                <code>{address}</code>
                 <p>
-                  私钥可控制此钱包的全部资产。请独处时在 Privy
-                  窗口内备份，切勿录屏、发送给他人或粘贴到网站上。
+                  请在私密环境中打开
+                  Privy，离线保存私钥。拿到私钥的人可转走全部资产。切勿截图、录屏或发给任何人。
                 </p>
+                <small>
+                  如需恢复，请在可信钱包中导入这把私钥，核对完整地址，再选择 BNB Smart
+                  Chain。每个钱包都要单独备份。
+                </small>
                 <div className="cat-line">
                   <button onClick={() => askExport(undefined)}>取消</button>
                   <button
