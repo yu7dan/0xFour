@@ -1,4 +1,78 @@
-# 0xFour — Launch-Only Private Fair Launch for Four.meme & BNB Chain
+# 0xcat
+
+0xcat opens on a live BSC mainnet market. Search by address, follow a token, inspect trades and request a quote without connecting a wallet. The trading panel supports BNB pairs on Four.meme Classic V2, OpenFour and graduated PancakeSwap V2 pools.
+
+**Mainnet warning.** Confirming in a connected wallet can spend real funds. The end-to-end order tests use a local Anvil fork. The Classic issuance path uses the Four.meme login and issuance APIs. The chain step has been replayed on a fork. Live authenticated issuance remains unverified. Hinkal BNB transfers are experimental. Live payouts have not been verified. All swaps and approvals on these venues are public.
+
+## Run locally
+
+Use Node 24 and the pnpm version pinned in this workspace.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --filter @0xfour/sdk build
+pnpm --filter @0xfour/openfour-widget build
+pnpm --filter @0xfour/web exec vite --host 127.0.0.1 --port 3100
+```
+
+- Open [the market](http://127.0.0.1:3100/). The Vite dev and preview servers include the `/api/spot/` handler. No testnet signer or keeper is needed. For a separate static host, run `pnpm --filter @0xfour/web market` behind a reverse proxy and forward `/api/spot/` to `127.0.0.1:8790` before the SPA fallback. A static bundle alone does not serve quotes. Preserve the original Host and Origin through the HTTPS reverse proxy. Limit request sizes and rates. Keep request bodies, auth headers and query strings out of logs.
+- Coverage is a rolling 1,500-block sample up to head minus three, with at most 80 recent candidates. It includes BNB-denominated, 18-decimal Classic V2 and OpenFour assets. The board counts curve trades. The detail view switches to PCS V2 swaps when a funded WBNB pair is present after graduation. No 24h totals or token logos are inferred. See the [Classic integration guide](https://github.com/four-meme-community/fourmeme-docs/blob/main/docs/trade-guide.md).
+- The 24h tab adds [DEX Screener](https://docs.dexscreener.com/api/reference) observations for matching BSC/WBNB pairs. It batches up to 30 addresses at a time and checks two discovery queries (4444 and ffff) against the on-chain manager and PCS V2 factory. This is sampled coverage. The server reuses a batch for 30 seconds. Missing metrics display a dash. Display prices never enter order construction. See the [API terms](https://docs.dexscreener.com/api/api-terms-and-conditions) before deploying.
+- [Issue a token](http://127.0.0.1:3100/#/issue) with a local logo, name, symbol, description and optional links or first buy. The [official creation guide](https://github.com/four-meme-community/fourmeme-docs/blob/main/docs/create-guide.md) defines the login, upload and signing flow. The service sees the login signature and temporarily handles the Four.meme session token. The public BNB plan is checked again before submission. Classic BNB launches support no project tax or [TaxToken9](https://github.com/four-meme-community/fourmeme-docs/blob/main/docs/tax-guide.md) with separate buy/sell rates, royalty allocation, holder threshold and an independent anti-sniper setting. Platform fees still apply in either mode. Only reviewed BNB layouts with zero deployment fee are accepted. The issuer checks the complete template against the selected settings. Other template versions fail closed. The live form exposes 1–10% tax inputs, while the public create guide lists a narrower set of rates for older templates. The upstream service can reject unsupported combinations. Social links are off-chain metadata. Gas and any first buy cost real BNB. The app tracks the transaction in the wallet tab, then links to the token after a matching manager event. Drafts only survive navigation within the app.
+- Reproduce issuance on an isolated Anvil fork with Foundry on PATH using `pnpm --filter @0xfour/web test:spot:fork --standard` (no tax, anti-sniper on) and `pnpm --filter @0xfour/web test:spot:fork --issue` (2% tax, anti-sniper off). These replay two public historical transactions. Add `--roundtrip` to either command to have a separate fork-only wallet buy the new token, approve an exact sale, sell it and transfer native BNB. No upstream signing or mainnet broadcast is involved.
+- Optionally set `BSC_MARKET_RPC` in the server process environment. Public BSC endpoints are fallbacks. The server and upstream RPCs can observe market and quote requests. Watchlists stay in browser storage.
+- To enable embedded wallets alongside the injected browser wallet, set the **public** `VITE_PRIVY_APP_ID` in `apps/web/.env.local` before startup or build. Enable email login and the app origin in Privy. The single header login opens a choice between email and an injected wallet. The Privy provider loads on email selection or when restoring an email session in this tab. The web app requests automatic wallet creation at email login for users without wallets. Only the public app ID belongs in the browser. [Privy HD wallets](https://docs.privy.io/recipes/hd-wallets) share a login. Display names, wallet selection and hiding are browser preferences. Hiding does not destroy a key. Export each address separately. Neither distinct addresses nor local preferences make public transfers private.
+- Existing 0xFour testnet links still work under [the legacy interface](http://127.0.0.1:3100/#/legacy) with the original service and circuits configured. The documentation and test reports below refer to that earlier testnet product.
+
+---
+
+### Serving the login flow
+
+Use a distinct explicit port for each concurrent Vite dev server. Their dependency caches are isolated by port. In production, serve `dist/` with revalidation for `index.html` and keep prior hashed assets available during rollouts. Privy loads the OTP screen after sending the email. A successful send alone does not verify login. Check code entry, the authenticated account, wallet readiness and refresh recovery on the intended deployment origin.
+
+## Wallet and transfers
+
+Choose 登录 in the header to connect an injected wallet or sign in with Privy. Click the address to open [My assets](http://127.0.0.1:3100/#/wallet). The selected address is shared by the market, issuance and transfer screens. A detour to the assets page keeps the trade direction, quantity and slippage in memory for the same address and venue. Returning always requests fresh quotes. Approvals and review dialogs are never resumed automatically. The receive QR is generated locally and encodes the address only. Select BNB Smart Chain at the sender.
+
+The page reads BNB, WBNB, BSC USDT and USDC through the connected wallet provider, plus tokens from confirmed activity and up to 20 manually added contracts per address in this tab. This is a watch list, not a complete on-chain portfolio. Check contract addresses because symbols can be duplicated. The app stores the transaction hash and an intent digest for transfer reconciliation. The recipient and amount are public on-chain.
+
+Review the network, recipient, quantity and estimated gas. Transfers use native BNB or a direct BEP-20 transfer. Simulation runs again before requesting the signature. Token taxes may reduce receipt amounts. A missing or mismatched transfer event prompts manual verification. Never automatically retry an uncertain transaction.
+
+Run `pnpm --filter @0xfour/web test:spot:fork --funds` to verify BNB and WBNB transfers and recipient balance changes using an ephemeral Anvil fork of the current BSC head. This test requires no wallet key.
+
+### Private BNB transfers (experimental)
+
+In My assets, 隐私充值 uses a different injected address to fund the selected embedded wallet. 隐私提现 or 隐私转出 uses the selected wallet to pay a different BSC address. Only native BNB on chain 56 is supported. Enter the desired receipt amount. Review the amount, protocol fee, deposit total and estimated network cost separately. Ordinary transfers remain public and are never used as an automatic fallback.
+
+The browser calls [Hinkal Private Send](https://hinkal.io/docs/hinkal-api-description-private-send) directly. Sign a short-lived [session message and a typed order](https://hinkal.io/docs/hinkal-api-description-authentication), then review and approve a separate wallet transaction. Hinkal processes both addresses and handles payout after deposit. Timing, amounts, IPs, wallet providers and later activity may still link addresses. Treat the service, its availability and its contracts as trust dependencies. The app checks the Google attestation, the pinned [production image digest](https://github.com/Hinkal-Protocol/Hinkal-API-Enclave/blob/main/production/digest.txt), signed replies, nonce, native value and deposit destination. A new image requires review. These checks do not verify the full software supply chain or guarantee payout.
+
+After submitting, leave the page and return to the same browser and account. The app keeps the order ID, time, direction and status locally under an address-derived key. It discards session signing material on reload. Reconnect the original paying wallet for a new query session. Do not clear site data during settlement. An accepted deposit or a scheduled payout is still pending. For uncertain submissions, check wallet history and contact Hinkal with the order ID before retrying.
+
+Run `pnpm --filter @0xfour/web test:spot:fork --hinkal` with Node 24 and Anvil. This creates an off-chain order with a fresh, unfunded wallet against the real Hinkal API. Only a local BSC fork receives the deposit. This does not test mainnet payout.
+
+## Checking a trade
+
+- Pick the token and side, enter an amount and select slippage (default 1%, maximum 5%). The four BNB shortcuts are editable on this browser. Always double-check the token address.
+- The review step reads the connected account and chain, rechecks the venue, obtains a wallet-side quote, simulates the proposed transaction and estimates gas. Review expires after 30 seconds. This limits the time to request a signature. Only the PCS route also has a transaction deadline (180 seconds from the quoted block).
+- The [Classic manager](https://github.com/four-meme-community/fourmeme-docs/blob/main/docs/trade-guide.md) checks a **gross** sale threshold. The net estimate is not a guaranteed minimum payout. For [TaxToken8 and TaxToken9](https://github.com/four-meme-community/fourmeme-docs/blob/main/docs/tax-guide.md), the server and wallet use a common estimator. It checks the project tax against the protocol fee and helper result before adjusting curve quotes. On a migrated pair, it applies the reported transfer tax to the token side. Other token rules, changing fees and the next block can still affect execution.
+- When allowance is insufficient, the first signature requests only the sell quantity. After approval, review and confirm the sale separately. Unused allowance remains until spent or revoked.
+- The activity screen checks for three confirmations while connected. This tab remembers up to 40 transaction hashes and their public token, action, timing and result per wallet. Reconnect the same wallet after reload. If a transaction is replaced or dropped, check the wallet and explorer before retrying. The app never automatically resends orders.
+
+## Reproduce the trading checks
+
+Use Node 24, Foundry (Anvil on PATH) and an RPC with BSC historical state at block 141744037. The script starts a fresh loopback fork, uses an impersonated test address and stops its own process. No signing key is required.
+
+```sh
+pnpm --filter @0xfour/web test
+pnpm --filter @0xfour/web build
+pnpm --filter @0xfour/web exec playwright install chromium
+pnpm --filter @0xfour/web test:spot:fork --browser
+```
+
+Use `--browser-only` to run just the wallet journey, including returning from the assets page to an unsaved order or issuance draft. The browser checks the entry to private withdrawal without sending funds to Hinkal. Omit `--browser` to run just the nine buy, approve and sell checks. Set `CHROMIUM_EXECUTABLE` to use an existing compatible browser instead of installing Chromium. The browser test uses a fresh profile with a local test wallet bridge. It does not exercise a live Privy account.
+
+## 0xFour V3 · legacy testnet and partner kit
+
 
 **0xFour V3** is an OpenFour-native **Launch-Only Private Fair Launch** layer on BNB Smart Chain built for the **BNB Privacy Hackathon — Four.meme Track ("Private Moves, Public Memes")**.
 

@@ -1,0 +1,471 @@
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  formatEther,
+  formatUnits,
+  getAddress,
+  isAddress,
+  keccak256,
+  toBytes,
+  zeroAddress,
+  type Address,
+} from "viem";
+import { defaults, prepareTransfer, readAsset, type Asset, type TransferReview } from "../lib/funds.ts";
+import { OrderError, type Session } from "../lib/orders.ts";
+import { actionLabel, stateLabel, useTradingAccount, type Activity } from "./TradingAccount.js";
+import { Icon } from "./UI.js";
+import "../assets.css";
+
+const short = (a: string) => a.slice(0, 7) + "…" + a.slice(-5);
+const balance = (asset: Asset) => formatUnits(asset.balance, asset.decimals);
+
+function CopyAddress({ address }: { address: Address }) {
+  const [status, set] = useState("");
+  return (
+    <button
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(address);
+          set("已复制");
+        } catch {
+          set("请手动复制");
+        }
+        setTimeout(() => set(""), 2000);
+      }}
+    >
+      <Icon name={status === "已复制" ? "check" : "copy"} />
+      {status || "复制地址"}
+    </button>
+  );
+}
+function Receive({ address }: { address: Address }) {
+  const [qr, set] = useState("");
+  useEffect(() => {
+    let active = true;
+    void import("qrcode")
+      .then((q) => q.toDataURL(address, { width: 212, margin: 3 }))
+      .then((v) => {
+        if (active) set(v);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [address]);
+  return (
+    <div className="cat-receive">
+      {qr && <img src={qr} width={182} height={182} alt="本钱包的 BSC 收款地址二维码" />}
+      <div>
+        <h2>收款至当前钱包</h2>
+        <p>请在转出平台选择 BNB Smart Chain（BEP-20），并核对完整地址。二维码仅包含地址。</p>
+        <code>{address}</code>
+        <CopyAddress address={address} />
+      </div>
+    </div>
+  );
+}
+
+function Send({ s, asset, close }: { s: Session; asset: Asset; close: () => void }) {
+  const { sign, signing } = useTradingAccount();
+  const [review, setReview] = useState<TransferReview>();
+  const [to, setTo] = useState("");
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const op = useRef<AbortController | null>(null);
+  useEffect(() => () => op.current?.abort(), []);
+  async function proceed() {
+    if (op.current || signing) return;
+    const c = new AbortController();
+    op.current = c;
+    setBusy(true);
+    setMessage("");
+    try {
+      if (review) {
+        await sign(s, review, c.signal);
+        if (!c.signal.aborted) close();
+      } else {
+        const result = await prepareTransfer(s, asset, to, input);
+        if (!c.signal.aborted) setReview(result);
+      }
+    } catch (e) {
+      if (!c.signal.aborted) {
+        setReview(undefined);
+        setMessage(
+          e instanceof OrderError
+            ? e.message
+            : review
+              ? "未确认提交结果，请先在钱包里核对交易，再决定是否重试。"
+              : "无法模拟转账，请核对收款地址、代币限制和网络。",
+        );
+      }
+    } finally {
+      op.current = null;
+      if (!c.signal.aborted) setBusy(false);
+    }
+  }
+  return (
+    <div className="cat-out">
+      <h2>{review ? "核对转账" : "转出 " + asset.symbol} · BSC 主网</h2>
+      {asset.token !== zeroAddress && <small>代币合约 · {asset.token}</small>}
+      {review ? (
+        <div className="cat-check">
+          <span>从</span>
+          <code>{s.account}</code>
+          <span>转至</span>
+          <code>{review.recipient}</code>
+          <span>转出金额</span>
+          <b>
+            {review.input} {review.symbol}
+          </b>
+          <span>预估网络费</span>
+          <b>{formatEther(review.fee)} BNB</b>
+        </div>
+      ) : (
+        <>
+          <label>
+            收款地址
+            <input
+              value={to}
+              disabled={busy}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="0x…"
+              onChange={(e) => setTo(e.target.value)}
+            />
+          </label>
+          <label>
+            转出数量
+            <input
+              value={input}
+              disabled={busy}
+              inputMode="decimal"
+              placeholder="0.00"
+              onChange={(e) => setInput(e.target.value)}
+            />
+          </label>
+          <div className="cat-line">
+            <small>
+              可用 {balance(asset)} {asset.symbol}
+            </small>
+            {asset.token !== zeroAddress && (
+              <button disabled={busy} onClick={() => setInput(balance(asset))}>
+                全部
+              </button>
+            )}
+          </div>
+        </>
+      )}
+      <small>
+        普通转账会公开双方地址，链上成交后无法撤销。
+        {asset.token !== zeroAddress ? "代币税可能影响到账金额。" : ""}网络费以钱包为准。
+      </small>
+      {message && <span role="alert">{message}</span>}
+      <div className="cat-line">
+        <button disabled={busy} onClick={() => (review ? setReview(undefined) : close())}>
+          {review ? "修改" : "取消"}
+        </button>
+        <button disabled={busy || signing || !input || !to} onClick={proceed} className="cat-cta">
+          {busy ? "处理中…" : review ? "确认并在钱包签名" : "核对转账"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ActivityList({ rows }: { rows: Activity[] }) {
+  return (
+    <section className="cat-panel">
+      <h2>
+        <Icon name="history" /> 交易活动
+      </h2>
+      <p>仅显示当前标签页提交的交易。可以离开此页，回来后连接同一地址继续查看。</p>
+      {!rows.length && <small>暂无记录</small>}
+      {rows.map((a) => (
+        <div className="cat-line cat-asset-row" key={a.hash}>
+          <div>
+            {!a.token || a.token === zeroAddress ? (
+              <b>{a.token ? "转出 BNB" : "发行代币"}</b>
+            ) : (
+              <a href={"#/bsc/" + a.token}>
+                {actionLabel[a.action]} · {short(a.token)}
+              </a>
+            )}
+            <small>{new Date(a.time).toLocaleString("zh-CN")}</small>
+          </div>
+          <div>
+            <b className={a.status === "confirmed" ? "cat-good" : ""}>{stateLabel[a.status]}</b>
+            <a href={"https://bscscan.com/tx/" + a.hash} target="_blank" rel="noreferrer">
+              <small>BscScan</small>
+              <Icon name="external-link" size={13} />
+            </a>
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+const PrivateFunds = lazy(() => import("./PrivateFunds.js"));
+
+function Holdings({ s }: { s: Session }) {
+  const { activities, signing } = useTradingAccount();
+  const key = "0xcat.tokens." + keccak256(toBytes(s.account.toLowerCase()));
+  const [extra, setExtra] = useState<Address[]>(() => {
+    try {
+      const tokens = JSON.parse(sessionStorage.getItem(key) ?? "[]");
+      return tokens.filter((t: string) => isAddress(t)).slice(0, 20);
+    } catch {
+      return [];
+    }
+  });
+  const [assets, set] = useState<Record<string, Asset | null>>({});
+  const [panel, show] = useState<"receive" | "import" | "private" | Asset>();
+  const [query, change] = useState("");
+  const [error, warn] = useState("");
+  const [version, refresh] = useState(0);
+  const [loading, wait] = useState(false);
+  const [adding, add] = useState(false);
+  const tokens = [
+    ...new Set([
+      ...defaults,
+      ...extra,
+      ...activities
+        .filter((a) => a.status === "confirmed" && a.token && a.token !== zeroAddress && isAddress(a.token))
+        .map((a) => getAddress(a.token)),
+    ]),
+  ];
+  const ids = tokens.join(",");
+  const revision = activities.map((a) => a.status).join(",");
+  useEffect(() => {
+    let alive = true,
+      timer: number;
+    async function load() {
+      wait(true);
+      const items = ids.split(",") as Address[];
+      // Limit requests to the selected wallet RPC. One failing asset cannot hide the others.
+      async function next() {
+        while (alive && items.length) {
+          const token = items.shift()!;
+          const result = await readAsset(s, token).catch(() => null);
+          if (alive) set((prev) => ({ ...prev, [token]: result }));
+        }
+      }
+      await Promise.all(Array.from({ length: 4 }, next));
+      if (alive) {
+        wait(false);
+        timer = window.setTimeout(load, 30000);
+      }
+    }
+    void load();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [s, ids, revision, version]);
+  async function importToken() {
+    if (!isAddress(query.trim())) return warn("请填写有效的 BSC 代币合约地址。");
+    const token = getAddress(query.trim());
+    if (tokens.includes(token)) return warn("该资产已在列表中。");
+    if (extra.length >= 20) return warn("当前标签页最多手动添加 20 种代币。");
+    add(true);
+    try {
+      const asset = await readAsset(s, token);
+      const next = [token, ...extra];
+      set((old) => ({ ...old, [token]: asset }));
+      setExtra(next);
+      try {
+        sessionStorage.setItem(key, JSON.stringify(next));
+      } catch {
+        /* memory only */
+      }
+      show(undefined);
+      change("");
+    } catch {
+      warn("无法读取此合约的代币资料，请核对地址或重试。");
+    } finally {
+      add(false);
+    }
+  }
+  const native = assets[zeroAddress];
+  const form = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (panel) form.current?.scrollIntoView({ block: "nearest" });
+  }, [panel]);
+  return (
+    <>
+      <section className="cat-panel cat-vault">
+        <div className="cat-line">
+          <small>{s.kind === "embedded" ? "账户钱包" : "浏览器钱包"} · BSC 主网</small>
+          <button disabled={loading} aria-label="刷新资产" onClick={() => refresh((v) => v + 1)}>
+            <Icon name="refresh-cw" />
+          </button>
+        </div>
+        <strong>
+          {native ? balance(native) : native === null ? "暂不可用" : "…"} <small>BNB</small>
+        </strong>
+        <div className="cat-line cat-address">
+          <code>{s.account}</code>
+          <CopyAddress address={s.account} />
+        </div>
+        <div className="cat-fund-buttons">
+          <button className="cat-cta" disabled={signing || adding} onClick={() => show("receive")}>
+            <Icon name="arrow-down" />
+            普通收款
+          </button>
+          <button disabled={signing || adding || !native} onClick={() => show(native ?? undefined)}>
+            <Icon name="arrow-up-right" />
+            转出 BNB
+          </button>
+          <a href="#/">
+            去交易 <Icon name="arrow-right" />
+          </a>
+        </div>
+        <small>链上公开转账 · 地址与资金往来可查询</small>
+      </section>
+      <Suspense fallback={<p>正在加载隐私转账…</p>}>
+        <PrivateFunds
+          s={s}
+          active={panel === "private"}
+          show={(next) => show(next ? "private" : undefined)}
+          updated={() => refresh((v) => v + 1)}
+        />
+      </Suspense>
+      {panel && panel !== "private" && (
+        <div className="cat-panel cat-fund-form" ref={form}>
+          <button
+            aria-label="关闭"
+            disabled={signing || adding}
+            className="cat-fund-close"
+            onClick={() => show(undefined)}
+          >
+            <Icon name="x" />
+          </button>
+          {panel === "receive" ? (
+            <Receive address={s.account} />
+          ) : panel === "import" ? (
+            <div className="cat-out">
+              <h2>添加 BEP-20 代币</h2>
+              <label>
+                合约地址
+                <input
+                  disabled={adding}
+                  placeholder="0x…"
+                  value={query}
+                  onChange={(e) => {
+                    change(e.target.value);
+                    warn("");
+                  }}
+                />
+              </label>
+              <small>名称可以重复，请核对合约地址。添加代币无须签名。</small>
+              {error && <span role="alert">{error}</span>}
+              <button className="cat-cta" disabled={!query || adding} onClick={importToken}>
+                {adding ? "读取中…" : "添加代币"}
+              </button>
+            </div>
+          ) : (
+            <Send key={panel.token} s={s} asset={panel} close={() => show(undefined)} />
+          )}
+        </div>
+      )}
+      <section className="cat-panel">
+        <div className="cat-line">
+          <h2>代币余额</h2>
+          <button
+            disabled={signing || adding}
+            onClick={() => {
+              warn("");
+              show("import");
+            }}
+          >
+            <Icon name="plus" />
+            添加代币
+          </button>
+        </div>
+        <p>显示常用代币，以及本标签页交易过或手动添加的代币。请按合约地址识别资产。</p>
+        {tokens.slice(1).map((t) => {
+          const asset = assets[t];
+          const traded = activities.some(
+            (a) =>
+              a.status === "confirmed" &&
+              a.token.toLowerCase() === t.toLowerCase() &&
+              a.action !== "transfer",
+          );
+          return (
+            <div key={t} className="cat-line cat-asset-row">
+              <div>
+                <b dir="auto">{asset?.symbol || "BEP-20"}</b>
+                <a href={"https://bscscan.com/token/" + t} target="_blank" rel="noreferrer" title={t}>
+                  <small>{short(t)}</small>
+                  <Icon name="external-link" size={12} />
+                </a>
+              </div>
+              <span>{asset ? balance(asset) : asset === null ? "读取失败" : "…"}</span>
+              {traded && (
+                <a className="cat-trade-asset" href={"#/bsc/" + t + (asset?.balance ? "/sell" : "")}>
+                  {asset?.balance ? "卖出" : "交易"}
+                </a>
+              )}
+              <button disabled={adding || signing || !asset?.balance} onClick={() => show(asset!)}>
+                转出
+              </button>
+            </div>
+          );
+        })}
+      </section>
+      <ActivityList rows={activities} />
+    </>
+  );
+}
+
+export function WalletSummary({
+  active,
+  children,
+  back,
+}: {
+  active: boolean;
+  children: ReactNode;
+  back?: { href: string; label: string };
+}) {
+  const { session, member, choose, message, signing } = useTradingAccount();
+  return (
+    <div hidden={!active} className="cat-wallets cat-assets">
+      {back && (
+        <a className="cat-resume" href={back.href}>
+          <Icon name="arrow-left" />
+          <bdi>{back.label}</bdi>
+        </a>
+      )}
+      <div className="cat-line">
+        <h1>我的资产</h1>
+        {session?.kind === "browser" && (
+          <button disabled={signing} onClick={() => choose(null)}>
+            断开连接
+          </button>
+        )}
+      </div>
+      <div className={member ? "cat-asset-grid" : "cat-single-wallet"}>
+        <div>
+          {active && session ? (
+            <Holdings key={session.account + session.kind} s={session} />
+          ) : (
+            !session && (
+              <section className="cat-panel cat-vault cat-welcome">
+                <img src="/orbit-cat.svg" alt="" width="84" height="84" />
+                <h2>{member ? "选择交易钱包" : "管理你的 BSC 资产"}</h2>
+                <p>
+                  {member
+                    ? "从账户中选择一个钱包，或创建新钱包。"
+                    : "点击右上角「登录」，即可查看余额、收款和转账。"}
+                </p>
+              </section>
+            )
+          )}
+          {message && <p role="alert">{message}</p>}
+        </div>
+        <section hidden={!member} className="cat-panel cat-members">
+          {children}
+        </section>
+      </div>
+    </div>
+  );
+}

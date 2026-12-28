@@ -1,0 +1,492 @@
+import { useEffect, useRef, useState } from "react";
+import { formatEther, toHex, type Hex } from "viem";
+import { reader, checkAccount, prepareCreation, OrderError, type CreationReview } from "../lib/orders.js";
+import {
+  sameTerms,
+  needsFunding,
+  creationCall,
+  validateDraft,
+  IssueError,
+  loginMessage,
+  type Draft,
+  type Terms,
+} from "../lib/issue.js";
+import { useTradingAccount, stateLabel } from "./TradingAccount.js";
+import { Icon } from "./UI.js";
+
+import { IssueModes, TaxControls, SocialFields, ModeSummary } from "./IssueSettings.js";
+import { taxProblem, taxPayload } from "../lib/launchSettings.js";
+const initial: Draft = {
+  label: "Meme",
+  tax: null,
+  feePlan: false,
+  deboxUrl: "",
+  name: "",
+  symbol: "",
+  desc: "",
+  webUrl: "",
+  twitterUrl: "",
+  telegramUrl: "",
+  logo: "",
+  preSale: "0",
+};
+async function api<T>(suffix: string, signal: AbortSignal, body?: object): Promise<T> {
+  const res = await fetch("/api/spot/issue" + suffix, {
+    method: body ? "POST" : "GET",
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(55000)]),
+    ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+  });
+  const json = await res.json();
+  if (!res.ok) throw new IssueError(json.error || "官方接口暂时不可用。");
+  return json;
+}
+async function crop(file: File) {
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 5 * 1024 * 1024)
+    throw Error();
+  const bmp = await createImageBitmap(file);
+  try {
+    const side = Math.min(bmp.width, bmp.height);
+    if (side < 64 || Math.max(bmp.width, bmp.height) > 8192) throw Error();
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = Math.min(512, side);
+    canvas
+      .getContext("2d")!
+      .drawImage(
+        bmp,
+        (bmp.width - side) / 2,
+        (bmp.height - side) / 2,
+        side,
+        side,
+        0,
+        0,
+        canvas.width,
+        canvas.height,
+      );
+    return canvas.toDataURL("image/png");
+  } finally {
+    bmp.close();
+  }
+}
+export function IssueStudio({ active }: { active: boolean }) {
+  const { session, member, sign, withWallet, signing, activities } = useTradingAccount();
+  const [draft, update] = useState(initial);
+  const [terms, setTerms] = useState<Terms>();
+  const [revision, reload] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [busy, stage] = useState("");
+  const [error, warn] = useState("");
+  const [review, setReview] = useState<CreationReview>();
+  const [balance, setBalance] = useState<bigint>();
+  const [now, clock] = useState(Date.now);
+  const ttl = review ? Math.max(0, Math.ceil((review.created + 30000 - now) / 1000)) : 0;
+  const [submitted, track] = useState("");
+  const request = useRef<AbortController | null>(null);
+  const logoId = useRef(0);
+  const lastAccount = useRef(session?.account);
+  const taxError = draft.tax && taxProblem(draft.tax);
+  const receipt = activities.find((a) => a.action === "create" && a.requestId === submitted);
+  const funding = needsFunding(balance, draft.preSale);
+  useEffect(() => {
+    setBalance(undefined);
+    if (!active || !session) return;
+    const wallet = session;
+    let alive = true,
+      timer: number;
+    async function refresh() {
+      try {
+        const next = await reader(wallet).getBalance({ address: wallet.account });
+        if (alive) setBalance(next);
+      } catch {
+        if (alive) setBalance(undefined);
+      }
+      if (alive) timer = window.setTimeout(refresh, 15000);
+    }
+    void refresh();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [active, session]);
+  useEffect(() => {
+    if (!review) return;
+    const timer = setInterval(() => clock(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [review]);
+  const locked = !!busy || !!review || receipt?.status === "pending" || receipt?.status === "unverified";
+  useEffect(() => {
+    const ctrl = new AbortController();
+    setLoading(true);
+    setTerms(undefined);
+    api<Terms>("", ctrl.signal)
+      .then((data) => {
+        if (!ctrl.signal.aborted) setTerms(data);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoading(false);
+      });
+    return () => ctrl.abort();
+  }, [revision]);
+  useEffect(() => {
+    stage("");
+    // Preserve a manually entered recipient on first login. Never carry it between accounts.
+    if (lastAccount.current && lastAccount.current !== session?.account) {
+      update((prev) =>
+        prev.tax?.recipientAddress ? { ...prev, tax: { ...prev.tax, recipientAddress: "" } } : prev,
+      );
+    }
+    lastAccount.current = session?.account;
+    setReview(undefined);
+    track("");
+    warn("");
+    return () => {
+      request.current?.abort();
+      logoId.current++;
+    };
+  }, [session]);
+  useEffect(() => {
+    if (!active && !signing) {
+      request.current?.abort();
+      setReview(undefined);
+      stage("");
+    }
+  }, [active, signing]);
+  function patch(values: Partial<Draft>) {
+    if (locked) return;
+    warn("");
+    update((prev) => ({ ...prev, ...values }));
+  }
+  function change(k: keyof Draft, v: string) {
+    patch({ [k]: v });
+  }
+  async function select(file?: File) {
+    if (!file || locked) return;
+    const id = ++logoId.current;
+    stage("正在处理图片…");
+    try {
+      const logo = await crop(file);
+      if (id === logoId.current) change("logo", logo);
+    } catch {
+      if (id === logoId.current) warn("请选择 5 MB 以内的 PNG、JPG 或 WebP，边长 64–8192 像素。");
+    } finally {
+      if (id === logoId.current) stage("");
+    }
+  }
+  async function prepare() {
+    if (!session || !terms || locked || signing) return;
+    const c = (request.current = new AbortController()),
+      signal = c.signal;
+    warn("");
+    try {
+      validateDraft(draft);
+      stage("正在核对 BNB 余额…");
+      await checkAccount(session);
+      const latest = await reader(session).getBalance({ address: session.account });
+      signal.throwIfAborted();
+      setBalance(latest);
+      if (needsFunding(latest, draft.preSale)) throw new OrderError("请为首购和网络费预留 BNB。");
+      stage("正在核对发行模板…");
+      const current = await api<Terms>("", signal);
+      signal.throwIfAborted();
+      if (!sameTerms(current, terms)) {
+        setTerms(current);
+        throw new IssueError("Four.meme 已更新发行条件，请核对新的毕业目标和费率。");
+      }
+      stage("正在获取 Four.meme 验证消息…");
+      await checkAccount(session);
+      const { nonce } = await api<{ nonce: string }>("/nonce", signal, { account: session.account });
+      await checkAccount(session);
+      signal.throwIfAborted();
+      stage("请在钱包签署 Four.meme 验证消息…");
+      const signature = await withWallet(session, () =>
+        session.provider.request({
+          method: "personal_sign",
+          params: [toHex(loginMessage(nonce)), session.account],
+        }),
+      );
+      await checkAccount(session);
+      signal.throwIfAborted();
+      stage("正在上传图片并获取发行参数…");
+      const reply = await api<{ createArg: Hex; signature: Hex; terms: Terms }>("/prepare", signal, {
+        nonce,
+        account: session.account,
+        embedded: session.kind === "embedded",
+        signature,
+        draft: { ...draft, tax: draft.tax ? taxPayload(draft.tax) : null },
+        terms,
+      });
+      signal.throwIfAborted();
+      if (!sameTerms(reply.terms, terms)) {
+        reload((n) => n + 1);
+        throw new IssueError("费率或毕业目标有变化，请核对最新模板。");
+      }
+      setTerms(reply.terms);
+      stage("正在模拟发行并估算网络费…");
+      const ready = await prepareCreation(session, creationCall(draft, reply.terms, reply));
+      signal.throwIfAborted();
+      clock(Date.now());
+      setReview(ready);
+    } catch (e) {
+      if (!signal.aborted && e instanceof IssueError && e.message.includes("毕业目标已更新"))
+        reload((n) => n + 1);
+      if (!signal.aborted)
+        warn(
+          e instanceof OrderError || e instanceof IssueError
+            ? e.message
+            : "签名验证未完成或链上模拟失败。尚未发送交易，可重试。",
+        );
+    } finally {
+      if (!signal.aborted) stage("");
+    }
+  }
+  async function submit() {
+    if (!session || !review || busy || signing) return;
+    const c = (request.current = new AbortController());
+    stage("请在钱包确认发行交易…");
+    warn("");
+    try {
+      await sign(session, review, c.signal);
+      if (!c.signal.aborted) track(review.requestId);
+    } catch (e) {
+      if (!c.signal.aborted)
+        warn(e instanceof OrderError ? e.message : "未收到交易哈希。请先核对钱包活动，避免重复发行。");
+    } finally {
+      if (!c.signal.aborted) {
+        setReview(undefined);
+        stage("");
+      }
+    }
+  }
+  return (
+    <section className="cat-issue">
+      <div className="cat-heading">
+        <div>
+          <h1>发行代币</h1>
+          <small>Four.meme Classic · BSC 主网</small>
+        </div>
+        <a href="https://four.meme/en/create-token" target="_blank" rel="noreferrer">
+          更多币种与 Open Mode <Icon name="arrow-up-right" />
+        </a>
+      </div>
+      <div className="cat-issue-layout">
+        <fieldset className="cat-panel" disabled={locked || !!receipt}>
+          <IssueModes
+            key={(receipt?.hash ?? "draft") + (session?.account ?? "")}
+            draft={draft}
+            change={patch}
+          />
+          {draft.tax && (
+            <TaxControls tax={draft.tax} address={session?.account} update={(tax) => patch({ tax })} />
+          )}
+          <div className="issue-block">
+            <h2>代币资料</h2>
+            <label
+              className="cat-file"
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (!receipt) void select(e.dataTransfer.files[0]);
+              }}
+            >
+              {draft.logo ? (
+                <img src={draft.logo} alt="代币图标" />
+              ) : (
+                <span>
+                  <Icon name="image" size={32} />
+                </span>
+              )}
+              <div>
+                <strong>{draft.logo ? "更换图片" : "点击或拖入代币图片"}</strong>
+                <small>
+                  PNG、JPG、WebP · 最大 5 MB
+                  <br />
+                  自动居中裁成正方形
+                </small>
+              </div>
+              <Icon name="upload" size={19} />
+              <input
+                aria-label="上传代币图片"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={(e) => {
+                  void select(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            <div className="cat-name-fields">
+              <label>
+                代币名称
+                <input
+                  placeholder="完整名称"
+                  maxLength={48}
+                  value={draft.name}
+                  onChange={(e) => change("name", e.target.value)}
+                />
+              </label>
+              <label>
+                简称
+                <input
+                  placeholder="交易代码"
+                  maxLength={24}
+                  value={draft.symbol}
+                  onChange={(e) => change("symbol", e.target.value)}
+                />
+              </label>
+            </div>
+            <label>
+              简介
+              <textarea
+                rows={4}
+                maxLength={500}
+                placeholder="用几句话讲讲这个 Meme 的故事"
+                value={draft.desc}
+                onChange={(e) => change("desc", e.target.value)}
+              />
+            </label>
+          </div>
+          <SocialFields draft={draft} change={patch} />
+        </fieldset>
+        <aside className="cat-panel">
+          <div className="cat-line">
+            <h2>发行预览</h2>
+            <small>BNB · Classic</small>
+          </div>
+          <div className="cat-issue-preview">
+            {draft.logo ? <img src={draft.logo} alt="" /> : <Icon name="image" size={42} />}
+            <div>
+              <bdi>{draft.symbol || "代币简称"}</bdi>
+              <small>{draft.name || "代币名称"}</small>
+            </div>
+          </div>
+          <div className="cat-line">
+            <span>总供应 / 内盘</span>
+            <b>10 亿 / 80%</b>
+          </div>
+          <div className="cat-line">
+            <span>毕业目标</span>
+            <b>{terms ? terms.target + " BNB" : "—"}</b>
+          </div>
+          <div className="cat-line">
+            <span>平台基础买费 / 卖费</span>
+            <b>{terms ? Number(terms.feeBuy) * 100 + "% / " + Number(terms.feeSell) * 100 + "%" : "—"}</b>
+          </div>
+          <div className="cat-line">
+            <span>发行费</span>
+            <b>{terms ? "0 BNB" : "—"}</b>
+          </div>
+          <ModeSummary draft={draft} />
+          {session && (
+            <small className="cat-addr">
+              公开发行地址
+              <br />
+              {session.account}
+            </small>
+          )}
+          {session && balance !== undefined && (
+            <div className="cat-line">
+              <span>钱包余额</span>
+              <b>{formatEther(balance)} BNB</b>
+            </div>
+          )}
+          {receipt ? (
+            <>
+              <h2>{stateLabel[receipt.status]}</h2>
+              <a href={"https://bscscan.com/tx/" + receipt.hash} target="_blank" rel="noreferrer">
+                查看交易 <Icon name="arrow-up-right" />
+              </a>
+              {receipt.status === "pending" && <small>可以离开页面，稍后在「钱包」查看确认进度。</small>}
+              {receipt.token && (
+                <a className="cat-cta" href={"#/bsc/" + receipt.token}>
+                  进入交易页
+                </a>
+              )}
+              {receipt.status === "failed" && <button onClick={() => track("")}>返回编辑</button>}
+              {receipt.status === "confirmed" && (
+                <button
+                  onClick={() => {
+                    track("");
+                    update(initial);
+                  }}
+                >
+                  再发一枚
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              {review ? (
+                <>
+                  <div className="cat-line">
+                    <span>交易附带金额</span>
+                    <b>{formatEther(review.value)} BNB</b>
+                  </div>
+                  <div className="cat-line">
+                    <span>预计网络费</span>
+                    <b>≈ {Number(formatEther(review.gasEstimate)).toPrecision(4)} BNB</b>
+                  </div>
+                  <small>请核对钱包地址和实际费用。确认后向 BSC 主网提交，发行信息将公开。</small>
+                  <button
+                    className="cat-cta"
+                    disabled={signing || !!busy}
+                    onClick={ttl ? submit : () => setReview(undefined)}
+                  >
+                    {busy || (ttl ? "确认发行 · " + ttl + " 秒" : "核对已过期，返回预览")}
+                  </button>
+                  <button disabled={!!busy} onClick={() => setReview(undefined)}>
+                    返回修改
+                  </button>
+                </>
+              ) : (
+                <>
+                  {!terms && !loading && (
+                    <button onClick={() => reload((n) => n + 1)}>模板暂不可用 · 重新获取</button>
+                  )}
+                  {!session ? (
+                    member ? (
+                      <a href="#/wallet">
+                        选择发行钱包 <Icon name="arrow-right" />
+                      </a>
+                    ) : (
+                      <small className="cat-login-hint">
+                        点击右上角「登录」后可继续发行，已填内容会保留。
+                      </small>
+                    )
+                  ) : funding ? (
+                    <>
+                      <small>钱包余额不足。请预留首购金额和网络费，离开本页会保留草稿。</small>
+                      <a className="cat-cta" href="#/wallet">
+                        去充值 BNB <Icon name="arrow-right" />
+                      </a>
+                    </>
+                  ) : (
+                    <>
+                      <small>
+                        请用钱包签署 Four.meme
+                        身份验证消息。本站会转发签名、图片和发行资料，确认费用后才会请求发行交易。
+                      </small>
+                      <button
+                        className="cat-cta"
+                        disabled={!terms || !!busy || signing || !!taxError}
+                        onClick={prepare}
+                      >
+                        {busy || (loading ? "读取官方模板…" : "签名并预览费用")}
+                      </button>
+                    </>
+                  )}
+                </>
+              )}
+              {error && (
+                <div role="alert" className="cat-alert">
+                  {error}
+                </div>
+              )}
+            </>
+          )}
+        </aside>
+      </div>
+    </section>
+  );
+}

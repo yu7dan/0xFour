@@ -1,39 +1,25 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <link rel="icon" href="/favicon.ico" />
-    <title>0xFour — Private Fair Launchpad for BNB Chain &amp; OpenFour</title>
-    <meta
-      name="description"
-      content="0xFour is a launch-only private fair launch layer for Four.meme / OpenFour on BNB Chain: anti-snipe lock during the window, one uniform price for every ticket, and a zero-knowledge claim into a fresh 0-BNB address with no gas."
-    />
+    <link rel="icon" href="/orbit-cat.svg" />
+    <title>0xcat · Four.meme 行情与报价</title>
+    <meta name="description" content="浏览 BNB Smart Chain 上 Four.meme 与 OpenFour 新币，查看真实成交、曲线进度及买卖参考报价。" />
     <meta name="theme-color" content="#0d0e12" />
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="0xFour" />
-    <meta
-      property="og:title"
-      content="0xFour — Launch without snipers. Claim without a trace."
-    />
-    <meta
-      property="og:description"
-      content="Private fair launch layer for Four.meme / OpenFour on BNB Chain. Anti-snipe lock, one uniform price for every ticket, zero-knowledge claim to a fresh 0-BNB address."
-    />
-    <meta property="og:image" content="/og.png" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta
-      name="twitter:title"
-      content="0xFour — Launch without snipers. Claim without a trace."
-    />
-    <meta
-      name="twitter:description"
-      content="Private fair launch layer for Four.meme / OpenFour on BNB Chain. Anti-snipe lock, one uniform price, zero-knowledge claim to a fresh 0-BNB address."
-    />
-    <meta name="twitter:image" content="/og.png" />
+    <meta property="og:site_name" content="0xcat" />
   </head>
   <body>
     <div id="root"></div>
+    <dialog id="asset-recovery" aria-labelledby="asset-recovery-title">
+      <h2 id="asset-recovery-title">页面组件加载失败</h2>
+      <p>请检查网络后刷新页面再试。刷新会清除未保存的输入。</p>
+      <form method="dialog">
+        <button>暂不刷新</button>
+        <button type="button" id="reload-app">刷新页面</button>
+      </form>
+    </dialog>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

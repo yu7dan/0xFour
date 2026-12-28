@@ -5,17 +5,22 @@
   "type": "module",
   "license": "MIT",
   "scripts": {
+    "market": "node --experimental-strip-types server/start.ts",
     "dev": "vite --port 3000 --host 0.0.0.0",
     "prebuild": "(node -e \"const fs=require('node:fs');if(!fs.existsSync('../../packages/circuits/build/claim_js/claim.wasm')||!fs.existsSync('../../packages/circuits/build/claim_final.zkey'))process.exit(1)\" || pnpm --filter @0xfour/circuits build) && pnpm --filter @0xfour/sdk build && pnpm --filter @0xfour/openfour-widget build",
     "build": "vite build",
     "preview": "vite preview --port 3000 --host 0.0.0.0",
     "typecheck": "tsc --noEmit",
+    "test:spot:fork": "node --experimental-strip-types scripts/test-spot-fork.mjs",
     "test": "vitest run"
   },
   "dependencies": {
     "@0xfour/openfour-widget": "workspace:*",
     "@0xfour/sdk": "workspace:*",
+    "@noble/curves": "1.9.7",
+    "@privy-io/react-auth": "3.54.0",
     "lightweight-charts": "^4.2.3",
+    "qrcode": "1.5.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "viem": "^2.28.0"
@@ -25,6 +30,7 @@
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
+    "playwright": "1.66.1",
     "typescript": "^5.8.2",
     "vite": "^6.2.0",
     "vitest": "^3.1.1"

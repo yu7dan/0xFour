@@ -2,13 +2,15 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
     "resolveJsonModule": true,
     "types": ["node", "vite/client"],
     "paths": {
+      "@0xfour/openfour-widget/copy": ["../../packages/openfour-widget/src/copy.ts"],
       "@0xfour/sdk": ["../../packages/sdk/src/index.ts"],
       "@0xfour/sdk/trading": ["../../packages/sdk/src/trading.ts"]
     }
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts", "test/**/*.tsx"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts", "test/**/*.tsx", "server/**/*.ts"]
 }

@@ -269,7 +269,7 @@ export function LaunchStudio({
   }
 
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.35fr) minmax(300px, 0.85fr)", gap: 20, alignItems: "start" }}>
+    <div className="legacy-columns" style={{ "--columns": "minmax(0, 1.35fr) minmax(300px, 0.85fr)", gap: 20, alignItems: "start" } as React.CSSProperties}>
       <form className="stack" style={{ gap: 16 }} onSubmit={handleDeploy}>
         <div className="panel">
           <div className="between" style={{ marginBottom: 14 }}>
@@ -285,7 +285,7 @@ export function LaunchStudio({
             <span className="pill sealed">01 · {l("Identity", "代币身份")}</span>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "148px minmax(0, 1fr)", gap: 16, alignItems: "start" }}>
+          <div className="legacy-columns" style={{ "--columns": "148px minmax(0, 1fr)", gap: 16, alignItems: "start" } as React.CSSProperties}>
             <label
               onDragOver={(e) => {
                 e.preventDefault();
@@ -343,7 +343,7 @@ export function LaunchStudio({
             </label>
 
             <div className="stack" style={{ gap: 12 }}>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <div className="legacy-columns" style={{ "--columns": "1fr 1fr", gap: 10 } as React.CSSProperties}>
                 <div>
                   <label style={{ display: "block", marginBottom: 5 }}>
                     {l("Token Name *", "代币名称 *")}
@@ -397,7 +397,7 @@ export function LaunchStudio({
                 : l("Add social links (optional: Website / X / Telegram)", "添加社交链接（选填：官网 / X / Telegram）")}
             </button>
             {showLinks && (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, marginTop: 10 }}>
+              <div className="legacy-columns" style={{ "--columns": "repeat(3, 1fr)", gap: 10, marginTop: 10 } as React.CSSProperties}>
                 <input
                   value={website}
                   onChange={(e) => setWebsite(e.target.value)}
@@ -424,7 +424,7 @@ export function LaunchStudio({
             <span className="pill sealed">02 · {l("Rules", "规则")}</span>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          <div className="legacy-columns" style={{ "--columns": "1fr 1fr", gap: 10 } as React.CSSProperties}>
             {PRESET_OPTIONS.map((opt) => {
               const active = opt.plan.planId === presetId;
               return (

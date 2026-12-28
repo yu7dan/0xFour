@@ -2138,3 +2138,7 @@ fieldset.trade-input {
   font-weight: 600;
   max-width: 100%;
 }
+
+.legacy-columns { display: grid; grid-template-columns: var(--columns); }
+.legacy-columns > * { min-width: 0; }
+@media(max-width: 850px) { .legacy-columns { grid-template-columns: minmax(0,1fr); } }

@@ -4,17 +4,19 @@ import type { Candle } from "../lib/marketApi.js";
 import { Icon } from "./UI.js";
 
 export function PriceChart({
+  label,
   pool,
   candles,
   zh,
   theme,
 }: {
+  label?: string;
   pool: boolean;
   candles: Candle[];
   zh: boolean;
   theme: string;
 }) {
-  const [period, set] = useState(60);
+  const [period, set] = useState(label ? 5 : 60);
   const [line, mode] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const encoded = JSON.stringify(candles);
@@ -36,9 +38,11 @@ export function PriceChart({
           textColor: styles.getPropertyValue("--muted"),
         },
         grid: { vertLines: grid, horzLines: grid },
+        ...(label ? {localization:{timeFormatter:(t:number)=>new Date(t*1000).toLocaleString("zh-CN",{hour12:false})}} : {}),
         timeScale: {
           timeVisible: true,
-          secondsVisible: false,
+          secondsVisible: period < 60,
+          ...(label ? {tickMarkFormatter: (t: number) => new Date(t * 1000).toLocaleTimeString("zh-CN", { hour12:false, hour:"2-digit", minute:"2-digit", second:period<60?"2-digit":undefined })} : {}),
           barSpacing: 12,
           rightOffset: 4,
         },
@@ -119,19 +123,19 @@ export function PriceChart({
     <>
       <div className="between pad">
         <div className="tabs">
-          {[60, 300, 900, 3600, 14400].map((sec, i) => (
+          {(label ? [5, 15, 30, 60, 300] : [60, 300, 900, 3600, 14400]).map((sec, i) => (
             <button
               type="button"
               key={sec}
               className={period === sec ? "selected" : ""}
               onClick={() => set(sec)}
             >
-              {["1m", "5m", "15m", "1h", "4h"][i]}
+              {(label ? ["5s","15s","30s","1m","5m"] : ["1m", "5m", "15m", "1h", "4h"])[i]}
             </button>
           ))}
         </div>
         <div className="row">
-          <small>{pool ? "PancakeSwap V2" : zh ? "OpenFour 内盘曲线" : "OpenFour Curve"}</small>
+          <small>{label ?? (pool ? "PancakeSwap V2" : zh ? "OpenFour 内盘曲线" : "OpenFour Curve")}</small>
           <button
             type="button"
             className="gray mini"
@@ -146,7 +150,7 @@ export function PriceChart({
         {!candles.length && (
           <div className="empty" style={{ padding: "84px 16px" }}>
             <Icon name="chart-line" size={28} />
-            <p>{zh ? "暂无公开成交记录，结算成交后自动生成真实 K 线。" : "No on-chain trades yet. Live candles appear once settlement executes."}</p>
+            <p>{label ? "当前区块范围内暂无成交" : zh ? "暂无公开成交记录，结算成交后自动生成真实 K 线。" : "No on-chain trades yet. Live candles appear once settlement executes."}</p>
           </div>
         )}
       </div>

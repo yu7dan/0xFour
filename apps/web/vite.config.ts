@@ -1,3 +1,4 @@
+import { marketApi } from "./server/market.ts";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -88,9 +89,11 @@ function zeroXFourCircuitsPlugin(): Plugin {
   return {
     name: "0xfour-circuits-artifacts",
     configureServer(server) {
+      server.middlewares.use(marketApi);
       server.middlewares.use(serveCircuitsMiddleware(false));
     },
     configurePreviewServer(server) {
+      server.middlewares.use(marketApi);
       server.middlewares.use(serveCircuitsMiddleware(true));
     },
     closeBundle() {
@@ -126,7 +129,20 @@ function zeroXFourCircuitsPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), zeroXFourCircuitsPlugin()],
+  plugins: [
+    {
+      name: "0xcat-isolate-dev-cache",
+      apply: "serve",
+      config(config, env) {
+        if (env.isPreview || config.cacheDir) return;
+        // A second dev server with different plugins can otherwise replace the
+        // active session's lazy chunks between email submission and OTP entry.
+        return { cacheDir: resolve(__dirname, "node_modules/.vite-0xcat-" + (config.server?.port ?? 3000)) };
+      },
+    },
+    react(),
+    zeroXFourCircuitsPlugin(),
+  ],
   server: {
     port: 3000,
     host: true,

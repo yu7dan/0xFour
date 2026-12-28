@@ -1,0 +1,324 @@
+import { useEffect, useState, useRef } from "react";
+import { PrivyProvider, usePrivy, useWallets, useCreateWallet, useExportWallet } from "@privy-io/react-auth";
+import { bsc } from "viem/chains";
+import { primaryIndex, readPrefs, setHidden, type Prefs } from "../lib/identities.js";
+import { getAddress, type EIP1193Provider } from "viem";
+import { checkAccount, type Session } from "../lib/orders.ts";
+import { useTradingAccount } from "./TradingAccount.js";
+import { Icon } from "./UI.js";
+
+function WalletList({ userId }: { userId: string }) {
+  const { user, logout } = usePrivy();
+  const { wallets: connected, ready } = useWallets();
+  const { session, choose, signing, pending } = useTradingAccount();
+  const { createWallet } = useCreateWallet();
+  const { exportWallet } = useExportWallet();
+  const key = "0xcat.display." + userId;
+  const [prefs, set] = useState(() => {
+    try {
+      return readPrefs(localStorage.getItem(key));
+    } catch {
+      return readPrefs(null);
+    }
+  });
+  const [working, lock] = useState(false);
+  const busy = working || signing || pending;
+  const [edit, editing] = useState<number>();
+  const [name, rename] = useState("");
+  const [exporting, askExport] = useState<number>();
+  const auto = useRef(false);
+  const [showHidden, reveal] = useState(false);
+  const [error, warn] = useState("");
+  const wallets =
+    user?.linkedAccounts
+      .flatMap((w) =>
+        w.type === "wallet" &&
+        w.chainType === "ethereum" &&
+        (w.walletClientType === "privy" || w.walletClientType === "privy-v2") &&
+        !w.imported &&
+        w.walletIndex != null
+          ? [{ address: w.address, index: w.walletIndex }]
+          : [],
+      )
+      .sort((a, b) => a.index - b.index) ?? [];
+  const active = primaryIndex(
+    wallets.map((w) => w.index),
+    prefs,
+  );
+  const currentAddress = wallets.find((w) => w.index === active)?.address;
+  const selected = connected.find((w) => w.address.toLowerCase() === currentAddress?.toLowerCase());
+  async function getSession(wallet: (typeof connected)[number]): Promise<Session> {
+    if (wallet.walletClientType !== "privy" && wallet.walletClientType !== "privy-v2") throw Error();
+    await wallet.switchChain(56);
+    const provider = (await wallet.getEthereumProvider()) as EIP1193Provider;
+    const next: Session = { account: getAddress(wallet.address), provider, kind: "embedded" };
+    await checkAccount(next);
+    return next;
+  }
+  useEffect(() => {
+    if (session) {
+      auto.current = true;
+      return;
+    }
+    if (auto.current || busy || !ready || !selected) return;
+    let alive = true;
+    getSession(selected)
+      .then((next) => {
+        if (alive) {
+          auto.current = true;
+          choose(next);
+        }
+      })
+      .catch(() => {
+        if (alive) {
+          auto.current = true;
+          warn("钱包尚未就绪，请点击「用于交易」重试。");
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [session, ready, selected, busy, choose]);
+  useEffect(() => {
+    if (
+      ready &&
+      session?.kind === "embedded" &&
+      !wallets.some(
+        (w) => !prefs.hidden.includes(w.index) && w.address.toLowerCase() === session.account.toLowerCase(),
+      )
+    )
+      choose(null);
+  }, [ready, session, wallets, prefs, choose]);
+  function save(next: Prefs) {
+    set(next);
+    try {
+      localStorage.setItem(key, JSON.stringify(next));
+    } catch {
+      warn("当前偏好仅在本页有效。");
+    }
+  }
+  async function run(fn: () => Promise<unknown>) {
+    if (busy) return;
+    lock(true);
+    warn("");
+    try {
+      await fn();
+    } catch {
+      warn("操作已取消或暂时不可用。请核对钱包列表后重试。");
+    } finally {
+      lock(false);
+    }
+  }
+  return (
+    <>
+      <div className="cat-line">
+        <button
+          className="cat-cta"
+          disabled={busy}
+          onClick={() =>
+            run(() => (wallets.length ? createWallet({ createAdditional: true }) : createWallet()))
+          }
+        >
+          <Icon name="plus" />
+          创建钱包
+        </button>
+        <button
+          disabled={busy}
+          onClick={() =>
+            run(async () => {
+              if (session?.kind === "embedded") choose(null);
+              await logout();
+            })
+          }
+        >
+          退出登录
+        </button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {wallets.map(({ index, address }) => {
+        const hidden = prefs.hidden.includes(index);
+        if (hidden && !showHidden) return null;
+        const alias = prefs.aliases[index] || "钱包 " + (index + 1);
+        return (
+          <section key={address} className="cat-panel">
+            <div className="cat-line">
+              <b>{alias}</b>
+              {active === index ? (
+                <span className="cat-good">首选钱包</span>
+              ) : hidden ? (
+                <small>已隐藏</small>
+              ) : null}
+            </div>
+            <code>{address}</code>
+            <div className="cat-actions">
+              <button disabled={busy} onClick={() => run(() => navigator.clipboard.writeText(address))}>
+                复制地址
+              </button>
+              {!hidden && (
+                <button
+                  disabled={busy || !ready || session?.account.toLowerCase() === address.toLowerCase()}
+                  onClick={() =>
+                    run(async () => {
+                      const wallet = connected.find(
+                        (w) =>
+                          w.address.toLowerCase() === address.toLowerCase() &&
+                          (w.walletClientType === "privy" || w.walletClientType === "privy-v2"),
+                      );
+                      if (!wallet) throw Error();
+                      const next = await getSession(wallet);
+                      save({ ...prefs, primary: index });
+                      choose(next);
+                    })
+                  }
+                >
+                  {session?.account.toLowerCase() === address.toLowerCase() ? "已连接" : "用于交易"}
+                </button>
+              )}
+              {!hidden && index !== active && (
+                <button disabled={busy} onClick={() => save({ ...prefs, primary: index })}>
+                  设为首选
+                </button>
+              )}
+              <button
+                disabled={busy}
+                onClick={() => {
+                  askExport(undefined);
+                  editing(index);
+                  rename(alias);
+                }}
+              >
+                重命名
+              </button>
+              <button
+                disabled={busy}
+                onClick={() => {
+                  editing(undefined);
+                  askExport(undefined);
+                  save(setHidden(prefs, index, !hidden));
+                }}
+              >
+                {hidden ? "恢复显示" : "隐藏"}
+              </button>
+              <button
+                disabled={busy}
+                onClick={() => {
+                  editing(undefined);
+                  askExport(index);
+                }}
+              >
+                导出私钥
+              </button>
+            </div>
+            {edit === index && (
+              <form
+                className="cat-out"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  save({ ...prefs, aliases: { ...prefs.aliases, [index]: name.trim() } });
+                  editing(undefined);
+                }}
+              >
+                <label>
+                  本机名称
+                  <input
+                    autoComplete="off"
+                    value={name}
+                    onChange={(e) => rename(e.target.value)}
+                    maxLength={30}
+                    placeholder="不要输入私钥"
+                  />
+                </label>
+                <div className="cat-line">
+                  <button type="button" onClick={() => editing(undefined)}>
+                    取消
+                  </button>
+                  <button className="cat-cta" disabled={!name.trim()}>
+                    保存
+                  </button>
+                </div>
+              </form>
+            )}
+            {exporting === index && (
+              <div className="cat-out">
+                <p>
+                  私钥可控制此钱包的全部资产。请独处时在 Privy
+                  窗口内备份，切勿录屏、发送给他人或粘贴到网站上。
+                </p>
+                <div className="cat-line">
+                  <button onClick={() => askExport(undefined)}>取消</button>
+                  <button
+                    className="cat-cta"
+                    disabled={busy}
+                    onClick={() => {
+                      askExport(undefined);
+                      void run(() => exportWallet({ address }));
+                    }}
+                  >
+                    打开 Privy 导出
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+        );
+      })}
+      {prefs.hidden.length > 0 && (
+        <button onClick={() => reveal(!showHidden)}>{showHidden ? "收起" : "查看"}已隐藏钱包</button>
+      )}
+      <p>名称、选择和隐藏状态仅保存在本浏览器。隐藏不会删除钱包、余额或链上记录。请逐个导出备份。</p>
+    </>
+  );
+}
+
+type LoginRequest = { requested: boolean; onHandled: () => void };
+function Account({ requested, onHandled }: LoginRequest) {
+  const { ready, authenticated, user, login } = usePrivy();
+  const { session, choose, setMember } = useTradingAccount();
+  const started = useRef(false);
+  useEffect(() => {
+    if (!ready) return;
+    const loggedIn = authenticated && !!user;
+    setMember(loggedIn);
+    try {
+      if (loggedIn) sessionStorage.setItem("0xcat.emailSession", "1");
+      else sessionStorage.removeItem("0xcat.emailSession");
+    } catch {
+      /* the session hint is optional */
+    }
+    if (!loggedIn && session?.kind === "embedded") choose(null);
+  }, [ready, authenticated, user, session, choose, setMember]);
+  useEffect(() => {
+    if (!requested) {
+      started.current = false;
+      return;
+    }
+    if (!ready || started.current) return;
+    started.current = true;
+    onHandled();
+    if (!authenticated && !session) login();
+  }, [requested, ready, authenticated, login, onHandled, session]);
+  if (!ready || !authenticated || !user) return null;
+  return <WalletList userId={user.id} key={user.id} />;
+}
+export default function Wallets({ appId, ...request }: { appId: string } & LoginRequest) {
+  return (
+    <div className="cat-account-list">
+      <h2>
+        <Icon name="mail-open" /> 账户钱包
+      </h2>
+      <p>同一账户可管理多个 BSC 钱包。Privy 可能知道这些地址之间的关联。</p>
+      <PrivyProvider
+        appId={appId}
+        config={{
+          loginMethods: ["email"],
+          defaultChain: bsc,
+          supportedChains: [bsc],
+          appearance: { theme: "dark", accentColor: "#D4FF4E" },
+          embeddedWallets: { ethereum: { createOnLogin: "users-without-wallets" } },
+        }}
+      >
+        <Account {...request} />
+      </PrivyProvider>
+    </div>
+  );
+}

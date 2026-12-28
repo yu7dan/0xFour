@@ -112,7 +112,7 @@ export function PortfolioView({
         </div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.15fr) minmax(340px, 0.95fr)", gap: 18, alignItems: "start" }}>
+      <div className="legacy-columns" style={{ "--columns": "minmax(0, 1.15fr) minmax(340px, 0.95fr)", gap: 18, alignItems: "start" } as React.CSSProperties}>
         {/* Left: Connected Wallet's Joined Launches & Refunds */}
         <section className="panel stack" style={{ gap: 14 }}>
           <div className="between">

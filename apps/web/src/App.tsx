@@ -308,7 +308,7 @@ export function App() {
 
   function openView(next: "markets" | "launch" | "portfolio") {
     setView(next);
-    window.location.hash = next === "launch" ? "#/launch" : next === "portfolio" ? "#/portfolio" : "#/";
+    window.location.hash = next === "launch" ? "#/launch" : next === "portfolio" ? "#/portfolio" : "#/legacy";
   }
 
   async function handleConnect() {
@@ -348,10 +348,10 @@ export function App() {
     <>
       <header>
         <nav>
-          <button type="button" className="id" onClick={() => openView("markets")} style={{ padding: "4px 6px" }}>
+          <button type="button" className="id" onClick={() => { window.location.hash = "#/"; }} title="返回 0xcat 主网" style={{ padding: "4px 6px" }}>
             <img src="/orbit-cat.svg" alt="0xFour" width={28} height={28} />
-            <b style={{ fontSize: 16, letterSpacing: "-0.03em" }}>0xFour</b>
-            <span className="pill sealed desk">Testnet</span>
+            <b style={{ fontSize: 16, letterSpacing: "-0.03em" }}>0xFour · 测试网</b>
+            <span className="pill sealed desk">Legacy</span>
           </button>
 
           <div className="search">
