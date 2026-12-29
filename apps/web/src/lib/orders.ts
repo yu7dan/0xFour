@@ -88,6 +88,17 @@ const changed = "交易通道或币种已变化，请刷新后重新报价。";
 async function checkVenue(client: Client, order: Intent, blockNumber: bigint) {
   const { token, source, venue } = order;
   requireThat(venue !== "Unavailable" && (venue === source || venue === "PCS V2"), changed);
+  await currentVenue(client, token, source, blockNumber, venue);
+}
+
+// A wallet valuation follows a migration, while a signed order must still match the reviewed venue.
+export async function currentVenue(
+  client: Client,
+  token: Address,
+  source: Intent["source"],
+  blockNumber: bigint,
+  expected?: Venue,
+) {
   const read = { abi, blockNumber };
   let graduated = false;
   if (source === "Classic") {
@@ -106,7 +117,8 @@ async function checkVenue(client: Client, order: Intent, blockNumber: bigint) {
     requireThat(phase === 1 || phase === 3, changed);
     graduated = phase === 3;
   }
-  requireThat(graduated === (venue === "PCS V2"), changed);
+  const venue = graduated ? "PCS V2" : source;
+  requireThat(!expected || venue === expected, changed);
   if (graduated) {
     const pair = await client.readContract({
       ...read,
@@ -118,6 +130,7 @@ async function checkVenue(client: Client, order: Intent, blockNumber: bigint) {
     const [a, b] = await client.readContract({ ...read, address: pair, functionName: "getReserves" });
     requireThat(a > 0n && b > 0n, changed);
   }
+  return venue;
 }
 
 async function quote(

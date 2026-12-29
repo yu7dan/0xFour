@@ -11,6 +11,7 @@ import {
   type Address,
 } from "viem";
 import { defaults, prepareTransfer, readAsset, type Asset, type TransferReview } from "../lib/funds.ts";
+import { displayBNB, position, valueAsset } from "../lib/portfolio.ts";
 import { OrderError, type Session } from "../lib/orders.ts";
 import { actionLabel, stateLabel, useTradingAccount, type Activity } from "./TradingAccount.js";
 import { Icon } from "./UI.js";
@@ -207,6 +208,17 @@ function ActivityList({ rows }: { rows: Activity[] }) {
 }
 const PrivateFunds = lazy(() => import("./PrivateFunds.js"));
 
+function Profit({ label, value }: { label: string; value: bigint | null }) {
+  return (
+    <div>
+      <small>{label}</small>
+      <b className={value === null || !value ? "" : value > 0n ? "cat-good" : "cat-bad"}>
+        {value === null ? "暂无报价" : displayBNB(value, true)}
+      </b>
+    </div>
+  );
+}
+
 function Holdings({ s }: { s: Session }) {
   const { activities, signing } = useTradingAccount();
   const key = "0xcat.tokens." + keccak256(toBytes(s.account.toLowerCase()));
@@ -218,7 +230,7 @@ function Holdings({ s }: { s: Session }) {
       return [];
     }
   });
-  const [assets, set] = useState<Record<string, Asset | null>>({});
+  const [assets, set] = useState<Record<string, (Asset & { value?: bigint | null }) | null>>({});
   const [panel, show] = useState<"receive" | "import" | "private" | Asset>();
   const [query, change] = useState("");
   const [error, warn] = useState("");
@@ -235,19 +247,32 @@ function Holdings({ s }: { s: Session }) {
     ]),
   ];
   const ids = tokens.join(",");
-  const revision = activities.map((a) => a.status).join(",");
   useEffect(() => {
     let alive = true,
       timer: number;
     async function load() {
       wait(true);
       const items = ids.split(",") as Address[];
+      const byToken = new Map(
+        activities.flatMap((a) =>
+          a.source === "Classic" || a.source === "OpenFour"
+            ? [[a.token.toLowerCase(), a.source] as const]
+            : [],
+        ),
+      );
       // Limit requests to the selected wallet RPC. One failing asset cannot hide the others.
       async function next() {
         while (alive && items.length) {
           const token = items.shift()!;
           const result = await readAsset(s, token).catch(() => null);
-          if (alive) set((prev) => ({ ...prev, [token]: result }));
+          if (!alive) return;
+          if (!result) {
+            set((prev) => ({ ...prev, [token]: null }));
+            continue;
+          }
+          set((prev) => (prev[token]?.balance === result.balance ? prev : { ...prev, [token]: result }));
+          const value = await valueAsset(s, result, byToken.get(token.toLowerCase())).catch(() => null);
+          if (alive) set((prev) => ({ ...prev, [token]: { ...result, value } }));
         }
       }
       await Promise.all(Array.from({ length: 4 }, next));
@@ -261,7 +286,7 @@ function Holdings({ s }: { s: Session }) {
       alive = false;
       clearTimeout(timer);
     };
-  }, [s, ids, revision, version]);
+  }, [s, ids, activities, version]);
   async function importToken() {
     if (!isAddress(query.trim())) return warn("请填写有效的 BSC 代币合约地址。");
     const token = getAddress(query.trim());
@@ -287,6 +312,13 @@ function Holdings({ s }: { s: Session }) {
     }
   }
   const native = assets[zeroAddress];
+  const holdings = tokens
+    .slice(1)
+    .sort((a, b) => Number(!!assets[b]?.balance) - Number(!!assets[a]?.balance));
+  const priced = holdings.map((t) => assets[t]);
+  const total = priced.reduce((sum, a) => sum + (a?.value ?? 0n), 0n);
+  const missing = priced.filter((a) => a === null || a?.value === null).length;
+  const pricing = priced.some((a) => a !== null && a?.value === undefined);
   const form = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (panel) form.current?.scrollIntoView({ block: "nearest" });
@@ -295,14 +327,25 @@ function Holdings({ s }: { s: Session }) {
     <>
       <section className="cat-panel cat-vault">
         <div className="cat-line">
-          <small>内置交易钱包 · BSC 主网</small>
+          <small>内置交易钱包 · 可用余额</small>
           <button disabled={loading} aria-label="刷新资产" onClick={() => refresh((v) => v + 1)}>
             <Icon name="refresh-cw" />
           </button>
         </div>
-        <strong>
-          {native ? balance(native) : native === null ? "暂不可用" : "…"} <small>BNB</small>
+        <strong title={native ? balance(native) + " BNB" : undefined}>
+          {native ? displayBNB(native.balance) : native === null ? "暂不可用" : "…"} <small>BNB</small>
         </strong>
+        <div className="cat-valuation">
+          <div>
+            <small>代币估值 · BNB</small>
+            <b>{pricing ? "估值中…" : missing === priced.length ? "—" : displayBNB(total)}</b>
+          </div>
+          <div>
+            <small>已估值合计 · BNB</small>
+            <b>{pricing || !native ? "—" : displayBNB(native.balance + total)}</b>
+          </div>
+        </div>
+        {missing > 0 && <small>{missing} 项资产暂时无法估值，未计入合计</small>}
         <div className="cat-line cat-address">
           <code>{s.account}</code>
           <CopyAddress address={s.account} />
@@ -386,36 +429,75 @@ function Holdings({ s }: { s: Session }) {
             添加代币
           </button>
         </div>
-        <p>显示常用代币，以及本标签页交易过或手动添加的代币。请按合约地址识别资产。</p>
-        {tokens.slice(1).map((t) => {
+        <p>按当前持仓的卖出报价估值。盈亏仅统计本标签页最近 40 条记录中可核对的成交，不含网络费。</p>
+        {holdings.map((t) => {
           const asset = assets[t];
-          const traded = activities.some(
-            (a) =>
-              a.status === "confirmed" &&
-              a.token.toLowerCase() === t.toLowerCase() &&
-              a.action !== "transfer",
-          );
+          const rows = activities.filter((a) => a.token.toLowerCase() === t.toLowerCase());
+          const traded = rows.some((a) => a.status === "confirmed" && a.action !== "transfer");
+          const history = asset && position(rows, asset.balance);
+          const pending = rows.some((a) => a.status === "pending" && a.action !== "approve");
           return (
-            <div key={t} className="cat-line cat-asset-row">
-              <div>
-                <b dir="auto">{asset?.symbol || "BEP-20"}</b>
-                <a href={"https://bscscan.com/token/" + t} target="_blank" rel="noreferrer" title={t}>
-                  <small>{short(t)}</small>
-                  <Icon name="external-link" size={12} />
-                </a>
-              </div>
-              <span>{asset ? balance(asset) : asset === null ? "读取失败" : "…"}</span>
-              {traded && (
-                <a className="cat-trade-asset" href={"#/bsc/" + t + (asset?.balance ? "/sell" : "")}>
-                  {reviewMode ? "报价" : asset?.balance ? "卖出" : "交易"}
-                </a>
-              )}
-              <button
-                disabled={reviewMode || adding || signing || !asset?.balance}
-                onClick={() => show(asset!)}
+            <div key={t} className="cat-holding">
+              <div
+                className={"cat-line cat-asset-row" + (traded || asset?.balance ? " cat-position-row" : "")}
               >
-                转出
-              </button>
+                <div>
+                  <b dir="auto">{asset?.symbol || "BEP-20"}</b>
+                  <a href={"https://bscscan.com/token/" + t} target="_blank" rel="noreferrer" title={t}>
+                    <small>{short(t)}</small>
+                    <Icon name="external-link" size={12} />
+                  </a>
+                </div>
+                <span>
+                  {asset ? balance(asset) : asset === null ? "读取失败" : "…"}
+                  {asset && asset.balance > 0n && (
+                    <small>
+                      {asset.value === undefined
+                        ? "估值中…"
+                        : asset.value === null
+                          ? "暂无报价"
+                          : "≈ " + displayBNB(asset.value) + " BNB"}
+                    </small>
+                  )}
+                </span>
+                {traded && (
+                  <a className="cat-trade-asset" href={"#/bsc/" + t + (asset?.balance ? "/sell" : "")}>
+                    {reviewMode ? "报价" : asset?.balance ? "卖出" : "交易"}
+                  </a>
+                )}
+                <button
+                  disabled={reviewMode || adding || signing || !asset?.balance}
+                  onClick={() => show(asset!)}
+                >
+                  转出
+                </button>
+              </div>
+              {asset && history ? (
+                <div className="cat-position" aria-label="持仓盈亏（BNB）">
+                  {asset.balance > 0n && (
+                    <>
+                      <div>
+                        <small>持仓成本</small>
+                        <b>{displayBNB(history.cost)}</b>
+                      </div>
+                      <Profit
+                        label="浮动盈亏"
+                        value={asset.value == null ? null : asset.value - history.cost}
+                      />
+                    </>
+                  )}
+                  <Profit label="已实现盈亏" value={history.realized} />
+                  <small>BNB</small>
+                </div>
+              ) : (
+                asset &&
+                (asset.balance > 0n || traded) &&
+                t !== defaults[1] && (
+                  <small className="cat-unknown">
+                    {pending ? "交易确认中，盈亏待更新" : "成本未知 · 缺少可核对的成交记录"}
+                  </small>
+                )
+              )}
             </div>
           );
         })}

@@ -141,8 +141,19 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await p.reload();
     await login();
     await p.getByText("已确认", { exact: true }).waitFor();
+    const position = p.locator(".cat-position");
+    await position.getByText("持仓成本").waitFor();
+    await position.getByText("浮动盈亏").waitFor();
+    await p
+      .locator(".cat-holding")
+      .filter({ hasText: "持仓成本" })
+      .getByText(/≈ .+ BNB/)
+      .waitFor();
+    assert.match(await position.innerText(), /0\.00/);
+    if (dir) await p.screenshot({ path: join(dir, "holdings.png"), fullPage: true });
     await p.setViewportSize({ width: 375, height: 812 });
     await noOverflow();
+    if (dir) await p.screenshot({ path: join(dir, "mobile.png"), fullPage: true });
     await p.getByRole("link", { name: "卖出", exact: true }).click();
     assert.equal(
       await p.getByRole("button", { name: "卖出", exact: true }).getAttribute("aria-pressed"),
@@ -161,6 +172,9 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     assert.equal(sends, 3);
     await rpc("anvil_mine", ["0x3"]);
     await sale.getByText("已确认", { exact: true }).waitFor();
+    await position.getByText("已实现盈亏").waitFor();
+    assert.match(await position.innerText(), /−/);
+    if (dir) await p.screenshot({ path: join(dir, "closed.png"), fullPage: true });
     await noOverflow();
     // Multi-wallet controls must never pick an external login address, move
     // balances, or silently change the spending account on hide / restore.
@@ -175,6 +189,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await second.getByText("当前钱包").waitFor();
     assert.match(await p.locator(".cat-address code").innerText(), /0002$/);
     assert.equal(await sale.count(), 0);
+    assert.equal(await position.count(), 0);
     await noOverflow();
     await second.getByText("隐藏", { exact: true }).click();
     await p.getByText("选择交易钱包", { exact: true }).waitFor();

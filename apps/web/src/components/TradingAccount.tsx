@@ -1,6 +1,7 @@
 import { reviewMode } from "../lib/review.js";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { isAddressEqual, keccak256, toBytes, type Hash } from "viem";
+import { parseFill, type Fill } from "../lib/portfolio.ts";
 import { issuedToken } from "../lib/issue.js";
 import {
   executeTrade,
@@ -16,6 +17,9 @@ export interface Activity {
   hash: Hash;
   action: (Review | CreationReview | TransferReview)["action"];
   requestId?: string;
+  source?: Review["source"];
+  tax?: number;
+  fill?: Fill;
   intent?: Hash;
   status: "pending" | "confirmed" | "failed" | "unverified";
   token: string;
@@ -110,6 +114,8 @@ export function TradingAccount({ children }: { children: ReactNode }) {
         hash,
         action: r.action,
         token: r.action === "create" ? "" : r.token,
+        source: "venue" in r ? r.source : undefined,
+        tax: "venue" in r ? r.tax : undefined,
         intent: r.action === "transfer" ? transferId(r) : undefined,
         requestId: r.action === "create" ? r.requestId : undefined,
         status: "pending",
@@ -156,6 +162,7 @@ export function TradingAccount({ children }: { children: ReactNode }) {
             if (stopped || head < receipt.blockNumber + 2n) return;
             const a = rows.current.find((row) => row.hash === hash);
             const verified =
+              receipt.transactionHash.toLowerCase() === hash.toLowerCase() &&
               isAddressEqual(receipt.from, session!.account) &&
               (a?.action !== "transfer" || (await verifiedTransfer(session!, receipt, a.token, a.intent)));
             if (stopped) return;
@@ -167,6 +174,16 @@ export function TradingAccount({ children }: { children: ReactNode }) {
                 if (a.action === "create") {
                   const token = issuedToken(receipt, session!.account, a.requestId ?? "");
                   return token ? { ...a, status: "confirmed", token } : { ...a, status: "unverified" };
+                }
+                if ((a.action === "buy" || a.action === "sell") && a.source) {
+                  const fill = parseFill(
+                    receipt,
+                    session!.account,
+                    a.token as `0x${string}`,
+                    a.action,
+                    a.tax,
+                  );
+                  return { ...a, status: "confirmed", fill };
                 }
                 return { ...a, status: "confirmed" };
               }),

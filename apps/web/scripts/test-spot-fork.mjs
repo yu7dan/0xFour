@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import { setTimeout as wait } from "node:timers/promises";
 import { getAddress, erc20Abi, parseEther } from "viem";
 import { prepareOrder, sendReviewed, reader, balances } from "../src/lib/orders.ts";
+import { parseFill, valueAsset } from "../src/lib/portfolio.ts";
 import { manager, core, router } from "../src/lib/bsc.ts";
 
 const privateSend = process.argv.includes("--hinkal");
@@ -136,6 +137,7 @@ try {
         assert.equal(await allowance(), 0n);
         let bought;
         for (const action of ["buy", "approve", "sell"]) {
+          const prior = await balances(session, token);
           const before = signed;
           const buy = action === "buy";
           const review = await prepareOrder(session, {
@@ -160,6 +162,23 @@ try {
           assert.equal(receipt.status, "success");
           assert.equal(receipt.to.toLowerCase(), (action === "approve" ? token : spender).toLowerCase());
           const after = await balances(session, token);
+          if (action !== "approve") {
+            const fill = parseFill(receipt, account, token, action, review.tax);
+            const gas = receipt.gasUsed * receipt.effectiveGasPrice;
+            assert(fill, venue + " missing receipt fill");
+            assert.equal(
+              BigInt(fill.quantity),
+              buy ? after.tokens - prior.tokens : prior.tokens - after.tokens,
+            );
+            assert.equal(BigInt(fill.bnb), buy ? prior.bnb - after.bnb - gas : after.bnb - prior.bnb + gas);
+            const asset = { token, balance: after.tokens };
+            const value = await valueAsset(session, asset, source);
+            assert(value > 0n, venue + " valuation");
+            assert.equal(await valueAsset(session, asset), value, venue + " imported token");
+            assert.equal(parseFill(receipt, spender, token, action), undefined);
+            assert.equal(parseFill(receipt, account, token, buy ? "sell" : "buy"), undefined);
+            if (venue === "Classic") assert.equal(parseFill(receipt, account, token, action, 1), undefined);
+          }
           if (buy) {
             bought = after.tokens;
             assert(bought - start.tokens >= review.minOut);

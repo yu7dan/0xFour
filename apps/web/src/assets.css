@@ -333,3 +333,89 @@
 .cat-order > a.cat-cta {
   justify-content: center;
 }
+.cat-valuation,
+.cat-position {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.cat-position {
+  background: #ffffff05;
+  border-radius: 10px;
+  align-items: end;
+  padding: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  font-size: 13px;
+  margin: 0 0 14px;
+}
+.cat-position > div:only-of-type {
+  grid-column: span 3;
+}
+.cat-valuation b,
+.cat-position b,
+.cat-holding span small {
+  display: block;
+  margin-top: 5px;
+}
+.cat-unknown {
+  display: block;
+  padding-bottom: 14px;
+}
+
+.cat-holding:not(:last-child) .cat-asset-row:last-child {
+  padding-bottom: 14px;
+}
+.cat-vault strong,
+.cat-holding b {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 540px) {
+  .cat-assets .cat-holding .cat-position-row {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 9px;
+  }
+  .cat-position-row > span {
+    max-width: 100%;
+  }
+  .cat-assets .cat-holding .cat-position-row > :is(button, a) {
+    min-height: 36px;
+    border-radius: 8px;
+    background: #ffffff08;
+    justify-content: center;
+  }
+  .cat-position-row > span + button {
+    grid-column: span 2;
+  }
+  .cat-position {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 12px;
+  }
+  .cat-position > div,
+  .cat-position > div:only-of-type {
+    grid-column: 1;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+  }
+  .cat-position > div > small {
+    flex-shrink: 0;
+  }
+  .cat-position b {
+    margin: 0;
+    text-align: right;
+  }
+  .cat-position b::after {
+    content: " BNB";
+    font-size: 11px;
+  }
+  .cat-position > small {
+    display: none;
+  }
+}
