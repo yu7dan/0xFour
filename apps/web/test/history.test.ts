@@ -75,18 +75,34 @@ describe("per-wallet BSC receipt history", () => {
     expect(readHistory(wallet, local, tab)).toEqual(emptyHistory());
   });
   it("preserves the OpenFour receipt source alongside older Classic launch records", () => {
-    const local = storage(), tab = storage();
+    const local = storage(),
+      tab = storage();
     const classic: Activity = {
-      hash: toHex(4, { size: 32 }), action: "create", status: "confirmed", requestId: "7", time: 1, token,
+      hash: toHex(4, { size: 32 }),
+      action: "create",
+      status: "confirmed",
+      requestId: "7",
+      time: 1,
+      token,
     };
     const open: Activity = {
-      hash: toHex(5, { size: 32 }), action: "create", source: "OpenFour", status: "pending", requestId: "7", time: 2, token: "",
+      hash: toHex(5, { size: 32 }),
+      action: "create",
+      source: "OpenFour",
+      status: "pending",
+      requestId: "7",
+      time: 2,
+      token: "",
     };
     changeHistory(wallet, { ...emptyHistory(), rows: [classic, open] }, { type: "remember" }, local, tab);
     const reopened = readHistory(wallet, local, storage());
     expect(reopened.rows).toEqual([open, classic]);
-    const settled = { ...open, status: "confirmed" as const, token };
-    expect(changeHistory(wallet, reopened, { type: "settle", row: settled }, local, tab).rows).toEqual([settled, classic]);
+    const settled = { ...open, status: "confirmed" as const, token, fill: confirmed.fill };
+    expect(changeHistory(wallet, reopened, { type: "settle", row: settled }, local, tab).rows).toEqual([
+      settled,
+      classic,
+    ]);
+    expect(position(readHistory(wallet, local, storage()).rows, 42n)).toEqual({ cost: 65n, realized: 0n });
   });
   it("merges interleaved tabs by tx hash and cannot regress confirmed to pending", () => {
     const local = storage(),

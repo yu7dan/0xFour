@@ -11,6 +11,7 @@ import {
 } from "viem";
 import { abi, manager, helper } from "../src/lib/bsc.js";
 import {
+  approvalSnapshot,
   executeTrade,
   InsufficientOrderBnb,
   prepareOrder,
@@ -51,6 +52,19 @@ function setup() {
           return state.chain;
         case "eth_accounts":
           return [state.active];
+        case "eth_getTransactionByHash":
+          return {
+            from: account,
+            to: token,
+            hash,
+            blockNumber: "0x70",
+            value: "0x0",
+            input: encodeFunctionData({
+              abi: erc20Abi,
+              functionName: "approve",
+              args: [manager, parseEther("4")],
+            }),
+          };
         case "eth_getTransactionReceipt":
           return state.receipt();
         case "eth_getBlockByNumber":
@@ -195,6 +209,22 @@ describe("wallet-side mainnet orders", () => {
     const second = await prepareOrder(s, sell);
     expect(second).toMatchObject({ action: "sell", recipient: manager, output: 990n, minOut: 990n });
     expect(state.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the spender and current allowance from the original approval without resubmitting", async () => {
+    const { s, state } = setup();
+    state.allowance = parseEther("1");
+    const id = hash as `0x${string}`;
+    expect(await approvalSnapshot(s, token, id)).toMatchObject({
+      approved: parseEther("4"),
+      remaining: parseEther("1"),
+      venue: "Classic",
+      blockNumber: 255n,
+    });
+    await expect(approvalSnapshot(s, account, id)).rejects.toThrow("原授权");
+    state.active = token;
+    await expect(approvalSnapshot(s, token, id)).rejects.toThrow("已切换");
+    expect(state.send).not.toHaveBeenCalled();
   });
 
   it("never falls back to external transaction prompts", async () => {

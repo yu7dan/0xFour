@@ -1,6 +1,7 @@
 import {
   createPublicClient,
   custom,
+  decodeFunctionData,
   encodeFunctionData,
   erc20Abi,
   getAddress,
@@ -228,6 +229,45 @@ export async function balances(session: Session, token: Address) {
     c.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [session.account] }),
   ]);
   return { bnb, tokens };
+}
+
+// Recover the spender from the actual approval, including if the venue has migrated since then.
+export async function approvalSnapshot(s: Session, token: Address, hash: Hash) {
+  await checkAccount(s);
+  const c = reader(s);
+  const tx = await c.getTransaction({ hash });
+  const mismatch = "无法核对原授权，请先查看链上记录。";
+  requireThat(
+    tx.hash === hash &&
+      tx.to &&
+      isAddressEqual(tx.to, token) &&
+      isAddressEqual(tx.from, s.account) &&
+      tx.blockNumber != null &&
+      tx.value === 0n,
+    mismatch,
+  );
+  const call = decodeFunctionData({ abi: erc20Abi, data: tx.input });
+  requireThat(call.functionName === "approve", mismatch);
+  const [spender, approved] = call.args;
+  const venue = isAddressEqual(spender, manager)
+    ? "Classic"
+    : isAddressEqual(spender, core)
+      ? "OpenFour"
+      : isAddressEqual(spender, router)
+        ? "PCS V2"
+        : null;
+  requireThat(venue && approved > 0n, mismatch);
+  const blockNumber = await c.getBlockNumber();
+  requireThat(blockNumber >= tx.blockNumber, mismatch);
+  const remaining = await c.readContract({
+    address: token,
+    abi: erc20Abi,
+    functionName: "allowance",
+    args: [s.account, spender],
+    blockNumber,
+  });
+  await checkAccount(s);
+  return { venue, spender, approved, remaining, blockNumber };
 }
 
 async function simulate(c: Client, from: Address, to: Address, data: Hex, value: bigint, approval: boolean) {

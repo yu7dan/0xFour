@@ -15,6 +15,7 @@ import {
 import {
   historyKey,
   readPayments,
+  paymentGuidance,
   savePayment,
   stages,
   type Payment,
@@ -360,6 +361,8 @@ export default function PrivateFunds({
               <b>{amountText(review.order.value)}</b>
               <span>预估网络费</span>
               <b>{amountText(review.gas)}</b>
+              <span>预计总支出</span>
+              <b>{amountText(review.order.value + review.gas)}</b>
               <span>网络</span>
               <b>BSC 主网</b>
               <span>入池合约</span>
@@ -404,7 +407,7 @@ export default function PrivateFunds({
               </div>
               <small>
                 仅限 BSC 主网原生 BNB。{incoming ? "请用另一个地址的浏览器钱包付款。" : ""}
-                先签署会话和订单，核对费用后再付款。
+                会话与订单签名只用于获取报价。核对费用后，确认付款才会发送入池交易。
               </small>
             </>
           )}
@@ -453,27 +456,32 @@ export default function PrivateFunds({
                 <b>
                   {row.direction === "in" ? "充值" : "转出"} · {stages[row.stage]}
                 </b>
-                {payouts[row.id] ? (
+                {payouts[row.id] && (
                   <a href={"https://bscscan.com/tx/" + payouts[row.id]} target="_blank" rel="noreferrer">
                     查看出款 <Icon name="external-link" />
                   </a>
-                ) : (
-                  row.stage !== "failed" && (
-                    <button disabled={signing} onClick={() => void run(row)}>
-                      {row.stage === "completed"
-                        ? "查询出款"
-                        : validAccess(s, row.direction, row.id)
-                          ? "刷新"
-                          : "验证并查询"}
-                    </button>
-                  )
+                )}
+                {row.stage !== "failed" && !(row.stage === "completed" && payouts[row.id]) && (
+                  <button disabled={signing} onClick={() => void run(row)}>
+                    {row.stage === "completed"
+                      ? "查询出款"
+                      : validAccess(s, row.direction, row.id)
+                        ? "刷新"
+                        : "验证并查询"}
+                  </button>
                 )}
               </div>
               <small>{new Date(row.time).toLocaleString("zh-CN")}</small>
-              <code>{row.id}</code>
-              {row.stage === "failed" || row.stage === "unknown" ? (
-                <small>请先核对付款钱包记录，必要时凭订单号联系 Hinkal，不要重复付款。</small>
-              ) : null}
+              <small>{paymentGuidance(row)}</small>
+              {row.stage !== "failed" && !validAccess(s, row.direction, row.id) && !payouts[row.id] && (
+                <small>
+                  用{row.direction === "in" ? "原外部付款钱包" : "当前内置钱包"}签署查询会话，查询不会扣款。
+                </small>
+              )}
+              <details>
+                <summary>查看订单号</summary>
+                <code>{row.id}</code>
+              </details>
             </div>
           ))}
           {paused && waiting.length > 0 && <small>自动查询暂停。请手动更新进度。</small>}

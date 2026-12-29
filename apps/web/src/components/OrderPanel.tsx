@@ -58,6 +58,8 @@ function Connected({
   const [review, setReview] = useState<Review>();
   const [error, warn] = useState("");
   const [quoteError, failed] = useState<{ message: string; needsBnb: boolean }>();
+  const [revision, retry] = useState(0);
+  const [slow, setSlow] = useState(false);
   const op = useRef(false);
   const last = activities.find(
     (a) => a.token.toLowerCase() === token.toLowerCase() && a.action !== "transfer",
@@ -67,6 +69,7 @@ function Connected({
   const waiting = last?.status === "pending";
   const [now, tick] = useState(Date.now());
   useEffect(() => {
+    if (signing) return;
     let active = true;
     function refresh() {
       balances(session, token)
@@ -83,16 +86,24 @@ function Connected({
       active = false;
       clearInterval(id);
     };
-  }, [session, token, last?.status]);
+  }, [session, token, last?.status, signing]);
   // Prepare on input, never on click. The inline quote is the exact order
   // used for execution, so price limits cannot drift while waiting for approval.
   useEffect(() => {
     setReview(undefined);
     failed(undefined);
+    setSlow(false);
     if (!valid || waiting || signing || shortToken || shortBnb) return;
     let alive = true;
-    let timer: number;
+    let timer: number, watchdog: number;
     async function refresh() {
+      // Wallet reads can stall without rejecting. Allow an explicit new quote,
+      // and ignore the old result once this effect is disposed. Never retry a send.
+      watchdog = window.setTimeout(() => {
+        if (!alive) return;
+        setReview(undefined);
+        setSlow(true);
+      }, 16000);
       try {
         const next = await prepareOrder(session, { token, source, venue, buy, input, bps });
         if (alive) {
@@ -105,17 +116,37 @@ function Connected({
           setReview(undefined);
           failed({ message: describe(e, false), needsBnb: e instanceof InsufficientOrderBnb });
         }
+      } finally {
+        clearTimeout(watchdog);
+        if (alive) {
+          setSlow(false);
+          timer = window.setTimeout(refresh, 12000);
+        }
       }
-      if (alive) timer = window.setTimeout(refresh, 12000);
     }
     timer = window.setTimeout(refresh, 300);
     const clock = window.setInterval(() => tick(Date.now()), 1000);
     return () => {
       alive = false;
       clearTimeout(timer);
+      clearTimeout(watchdog);
       clearInterval(clock);
     };
-  }, [session, token, source, venue, buy, input, bps, valid, waiting, signing, shortToken, shortBnb]);
+  }, [
+    session,
+    token,
+    source,
+    venue,
+    buy,
+    input,
+    bps,
+    valid,
+    waiting,
+    signing,
+    shortToken,
+    shortBnb,
+    revision,
+  ]);
   useEffect(() => warn(""), [session, token, source, venue, buy, input, bps]);
   const ready =
     review &&
@@ -219,7 +250,9 @@ function Connected({
               预计费用已达到卖出所得，请调整数量。
             </small>
           )}
-          <small>当前内置钱包 · BSC 主网 · 点击即提交</small>
+          <small className="cat-live-order">
+            BSC 主网 · 点击即提交，直接使用内置钱包 {short(session.account)}
+          </small>
         </>
       )}
       {quoteError && (
@@ -231,6 +264,16 @@ function Connected({
         <small role="alert" className="cat-bad">
           {error}
         </small>
+      )}
+      {(slow || (quoteError && !quoteError.needsBnb)) && !waiting && !signing && (
+        <div className="cat-quote-retry">
+          <small role="status">
+            {slow ? "钱包节点响应较慢，仍在等待报价。" : "报价未完成。"}重新报价不会提交交易。
+          </small>
+          <button type="button" onClick={() => retry((v) => v + 1)}>
+            重新报价
+          </button>
+        </div>
       )}
       {(shortBnb || quoteError?.needsBnb) && !waiting && !shortToken ? (
         <>

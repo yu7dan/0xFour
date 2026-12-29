@@ -41,6 +41,11 @@ const fork = spawn(
     "--chain-id",
     "56",
     "--no-storage-caching",
+    "--timeout",
+    "12000",
+    "--retries",
+    "2",
+    ...(process.env.BSC_FORK_BY_NUMBER === "1" ? ["--fork-state-by-number"] : []),
     "--silent",
     "--accounts",
     "0",
@@ -71,7 +76,20 @@ async function rpc(method, params = []) {
       body.error.message?.slice(0, 120),
       body.error.data?.slice?.(0, 10),
     );
-  assert(!body.error, "Local RPC failed for " + method + " (" + body.error?.code + ")");
+  if (body.error) {
+    // Only log the error category. Upstream messages may contain RPC credentials.
+    const category = /429|rate limit/i.test(body.error.message)
+      ? "rate limit"
+      : /historical state|missing trie|archive|pruned/i.test(body.error.message)
+        ? "historical state unavailable"
+        : /timed? ?out|timeout/i.test(body.error.message)
+          ? "timeout"
+          : /403|unauthorized/i.test(body.error.message)
+            ? "access denied"
+            : "RPC error";
+    console.warn("Local RPC", method, body.error.code, category);
+    throw Error("Local RPC failed for " + method + " (" + body.error.code + ")");
+  }
   return body.result;
 }
 try {

@@ -732,6 +732,21 @@
 .cat-order .cat-bad {
   color: var(--bad);
 }
+.cat-order .cat-live-order {
+  color: var(--lime);
+  line-height: 1.6;
+}
+.cat-quote-retry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.cat-quote-retry button {
+  color: var(--lime);
+  min-height: 36px;
+  white-space: nowrap;
+}
 .cat-order .cat-cta {
   min-height: 44px;
   font-size: 15px;
@@ -1154,6 +1169,16 @@
   padding: 8px 12px;
   font-weight: 550;
   color: #c4c8d3;
+}
+.cat-draft-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.cat-draft-controls button {
+  min-height: 34px;
+  color: var(--lime);
+  font-size: 13px;
 }
 .cat-issue .issue-picks button[aria-pressed="true"] {
   background: #d4ff4e1a;

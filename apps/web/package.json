@@ -15,6 +15,7 @@
     "preview:review": "node scripts/serve-review.mjs",
     "preview": "vite preview --port 3000 --host 0.0.0.0",
     "typecheck": "tsc --noEmit",
+    "check:spot": "node --experimental-strip-types scripts/check-spot.mjs",
     "test:spot:fork": "node --experimental-strip-types scripts/test-spot-fork.mjs",
     "test": "vitest run"
   },

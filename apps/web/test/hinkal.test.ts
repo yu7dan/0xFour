@@ -11,7 +11,7 @@ import {
   status,
   type Access,
 } from "../src/lib/hinkal.ts";
-import { historyKey, readPayments, savePayment, type Payment } from "../src/lib/privateHistory.ts";
+import { historyKey, paymentGuidance, readPayments, savePayment, type Payment } from "../src/lib/privateHistory.ts";
 import { type Session } from "../src/lib/orders.ts";
 const account = "0x1111111111111111111111111111111111111027";
 const recipient = "0x2222222222222222222222222222222222221027";
@@ -162,6 +162,10 @@ describe("Hinkal BNB orders", () => {
     };
     const key = historyKey(account);
     const p: Payment = { id, time: Date.now(), direction: "in", stage: "unknown" };
+    expect(paymentGuidance(p)).toContain("不要重复付款");
+    expect(paymentGuidance({ ...p, stage: "scheduled" })).toContain("尚未到账");
+    expect(paymentGuidance({ ...p, stage: "sent_on_chain" })).toContain("等待链上确认");
+    expect(paymentGuidance({ ...p, stage: "completed" })).toContain("实际余额");
     const extra = { ...p, account, recipient, signature: hash, amount, hash };
     savePayment(storage, key, extra);
     expect(key).not.toContain(account.slice(2));

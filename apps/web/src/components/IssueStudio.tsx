@@ -18,6 +18,7 @@ import { useTradingAccount, stateLabel } from "./TradingAccount.js";
 import { Icon } from "./UI.js";
 
 import { IssueModes, TaxControls, SocialFields, ModeSummary } from "./IssueSettings.js";
+import { draftFields, draftKey, type IssueEngine } from "../lib/issueDraft.ts";
 import { taxProblem, taxPayload } from "../lib/launchSettings.js";
 const initial: Draft = {
   label: "Meme",
@@ -75,7 +76,18 @@ async function crop(file: File) {
 export function IssueStudio({ active }: { active: boolean }) {
   const { session, member, sign, withWallet, signing, activities, history } = useTradingAccount();
   const [draft, update] = useState(initial);
-  const [engine, chooseEngine] = useState<"Classic" | "OpenFour">("Classic");
+  const [engine, chooseEngine] = useState<IssueEngine>("Classic");
+  const storageKey = draftKey(session?.account);
+  const [hasCopy, setCopy] = useState(false);
+  const [copyNote, notifyCopy] = useState("");
+  useEffect(() => {
+    notifyCopy("");
+    try {
+      setCopy(!!sessionStorage.getItem(storageKey));
+    } catch {
+      setCopy(false);
+    }
+  }, [storageKey]);
   const [plan, setPlan] = useState<Terms | OpenIssueTerms>();
   const [termsError, setTermsError] = useState("");
   const [revision, reload] = useState(0);
@@ -87,6 +99,7 @@ export function IssueStudio({ active }: { active: boolean }) {
   const [now, clock] = useState(Date.now);
   const ttl = review ? Math.max(0, Math.ceil((review.created + 30000 - now) / 1000)) : 0;
   const [trackedHash, setTrackedHash] = useState("");
+  const [acknowledged, acknowledge] = useState<string[]>([]);
   const request = useRef<AbortController | null>(null);
   const logoId = useRef(0);
   const lastAccount = useRef(session?.account);
@@ -97,8 +110,13 @@ export function IssueStudio({ active }: { active: boolean }) {
   const createFee = openTerms ? parseEther(openTerms.createFee) : 0n;
   const taxError = selectedDraft.tax && taxProblem(selectedDraft.tax);
   const pendingCreate = activities.find((a) => a.action === "create" && a.status === "pending");
-  const receipt = activities.find((a) => a.action === "create" && a.hash === trackedHash) ?? pendingCreate;
-  const shownEngine = receipt ? receipt.source ?? "Classic" : engine;
+  const unresolved = activities.find(
+    (a) => a.action === "create" && a.status === "unverified" && !acknowledged.includes(a.hash),
+  );
+  const recent = activities.find((a) => a.action === "create" && a.status === "confirmed" && a.token);
+  const receipt =
+    pendingCreate ?? activities.find((a) => a.action === "create" && a.hash === trackedHash) ?? unresolved;
+  const shownEngine = receipt ? (receipt.source ?? "Classic") : engine;
   const funding = needsFunding(balance, draft.preSale, createFee);
   useEffect(() => {
     setBalance(undefined);
@@ -159,6 +177,7 @@ export function IssueStudio({ active }: { active: boolean }) {
     lastAccount.current = session?.account;
     setReview(undefined);
     setTrackedHash("");
+    acknowledge([]);
     warn("");
     return () => {
       request.current?.abort();
@@ -177,8 +196,36 @@ export function IssueStudio({ active }: { active: boolean }) {
       stage("");
     }
   }, [active, signing]);
+  function manageDraft(action: "save" | "restore" | "remove") {
+    if (locked || receipt) return;
+    try {
+      if (action === "remove") {
+        sessionStorage.removeItem(storageKey);
+        setCopy(false);
+        notifyCopy("已删除暂存副本，当前表单保持不变。");
+      } else if (action === "save") {
+        if (taxError) return notifyCopy(taxError);
+        sessionStorage.setItem(storageKey, JSON.stringify(draftFields(engine, selectedDraft)));
+        setCopy(true);
+        notifyCopy("已在此标签页暂存，刷新后可手动恢复。");
+      } else {
+        const raw = JSON.parse(sessionStorage.getItem(storageKey) ?? "null");
+        const saved = draftFields(raw.engine, raw.draft);
+        setPlan(undefined);
+        setLoading(true);
+        warn("");
+        chooseEngine(saved.engine);
+        update(saved.draft);
+        reload((v) => v + 1);
+        notifyCopy("草稿已恢复。请核对发行钱包、首购金额和最新模板，重新签名预览。");
+      }
+    } catch {
+      notifyCopy("无法处理暂存草稿，请检查浏览器存储空间或删除旧副本。");
+    }
+  }
   function patch(values: Partial<Draft>) {
     if (locked) return;
+    notifyCopy("");
     warn("");
     update((prev) => ({ ...prev, ...values }));
   }
@@ -210,7 +257,8 @@ export function IssueStudio({ active }: { active: boolean }) {
       const latest = await reader(session).getBalance({ address: session.account });
       signal.throwIfAborted();
       setBalance(latest);
-      if (needsFunding(latest, draft.preSale, createFee)) throw new OrderError("请为发行、首购和网络费预留 BNB。");
+      if (needsFunding(latest, draft.preSale, createFee))
+        throw new OrderError("请为发行、首购和网络费预留 BNB。");
       await checkAccount(session);
       const { nonce } = await api<{ nonce: string }>("/nonce", signal, { account: session.account });
       await checkAccount(session);
@@ -274,7 +322,20 @@ export function IssueStudio({ active }: { active: boolean }) {
     warn("");
     try {
       const hash = await sign(session, review, c.signal);
-      if (hash && !c.signal.aborted) setTrackedHash(hash);
+      if (hash && !c.signal.aborted) {
+        setTrackedHash(hash);
+        // Only clear the identical submitted copy. A different saved draft is independent.
+        try {
+          const copy = sessionStorage.getItem(storageKey);
+          if (copy === JSON.stringify(draftFields(engine, selectedDraft))) {
+            sessionStorage.removeItem(storageKey);
+            setCopy(false);
+            notifyCopy("");
+          }
+        } catch {
+          /* A storage error must not mask the transaction hash. */
+        }
+      }
     } catch (e) {
       if (!c.signal.aborted)
         warn(
@@ -307,17 +368,42 @@ export function IssueStudio({ active }: { active: boolean }) {
           {!reviewMode && (
             <div className="issue-block">
               <h2>发行引擎</h2>
+              <div className="cat-draft-controls">
+                <button type="button" onClick={() => manageDraft("save")}>
+                  {hasCopy ? "更新暂存" : "暂存草稿"}
+                </button>
+                {hasCopy && (
+                  <>
+                    <button type="button" onClick={() => manageDraft("restore")}>
+                      恢复草稿
+                    </button>
+                    <button type="button" onClick={() => manageDraft("remove")}>
+                      删除暂存
+                    </button>
+                  </>
+                )}
+              </div>
+              <small role="status">
+                {copyNote ||
+                  `仅在此标签页为${session ? "当前钱包" : "访客"}保存图片和表单，未加密。恢复将覆盖当前输入。`}
+              </small>
               <div className="issue-picks" role="group" aria-label="发行引擎">
                 {(["Classic", "OpenFour"] as const).map((mode) => (
-                  <button key={mode} type="button" aria-pressed={engine === mode} onClick={() => {
-                    if (mode !== engine) {
-                      setPlan(undefined);
-                      setTermsError("");
-                      setLoading(true);
-                      warn("");
-                      chooseEngine(mode);
-                    }
-                  }}>
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={engine === mode}
+                    onClick={() => {
+                      if (mode !== engine) {
+                        notifyCopy("");
+                        setPlan(undefined);
+                        setTermsError("");
+                        setLoading(true);
+                        warn("");
+                        chooseEngine(mode);
+                      }
+                    }}
+                  >
                     {mode}
                   </button>
                 ))}
@@ -333,7 +419,11 @@ export function IssueStudio({ active }: { active: boolean }) {
             />
           )}
           {selectedDraft.tax && (
-            <TaxControls tax={selectedDraft.tax} address={session?.account} update={(tax) => patch({ tax })} />
+            <TaxControls
+              tax={selectedDraft.tax}
+              address={session?.account}
+              update={(tax) => patch({ tax })}
+            />
           )}
           <div className="issue-block">
             <h2>代币资料</h2>
@@ -406,17 +496,24 @@ export function IssueStudio({ active }: { active: boolean }) {
         </fieldset>
         <aside className="cat-panel">
           <div className="cat-line">
-            <h2>发行预览</h2>
+            <h2>{receipt ? "发行进度" : "发行预览"}</h2>
             <small>BNB · {shownEngine}</small>
           </div>
-          <div className="cat-issue-preview">
-            {draft.logo ? <img src={draft.logo} alt="" /> : <Icon name="image" size={42} />}
-            <div>
-              <bdi>{draft.symbol || "代币简称"}</bdi>
-              <small>{draft.name || "代币名称"}</small>
+          {!receipt && recent && (
+            <a className="cat-resume" href={"#/bsc/" + recent.token}>
+              上次已确认发行 · {recent.token.slice(0, 6)}…{recent.token.slice(-4)} · 查看代币
+            </a>
+          )}
+          {!receipt && (
+            <div className="cat-issue-preview">
+              {draft.logo ? <img src={draft.logo} alt="" /> : <Icon name="image" size={42} />}
+              <div>
+                <bdi>{draft.symbol || "代币简称"}</bdi>
+                <small>{draft.name || "代币名称"}</small>
+              </div>
             </div>
-          </div>
-          {(!receipt || draft.name) && (
+          )}
+          {!receipt && (
             <>
               <div className="cat-line">
                 <span>总供应 / 内盘</span>
@@ -429,7 +526,9 @@ export function IssueStudio({ active }: { active: boolean }) {
               {!open && (
                 <div className="cat-line">
                   <span>平台基础买费 / 卖费</span>
-                  <b>{terms ? Number(terms.feeBuy) * 100 + "% / " + Number(terms.feeSell) * 100 + "%" : "—"}</b>
+                  <b>
+                    {terms ? Number(terms.feeBuy) * 100 + "% / " + Number(terms.feeSell) * 100 + "%" : "—"}
+                  </b>
                 </div>
               )}
               <div className="cat-line">
@@ -458,9 +557,18 @@ export function IssueStudio({ active }: { active: boolean }) {
               <a href={"https://bscscan.com/tx/" + receipt.hash} target="_blank" rel="noreferrer">
                 查看交易 <Icon name="arrow-up-right" />
               </a>
-              {receipt.status === "pending" && <small>可以离开页面，稍后在「钱包」查看确认进度。</small>}
+              {receipt.status === "pending" && (
+                <small role="status">
+                  发行交易已广播，正在等待 3 次区块确认。请勿重复发行。
+                  {history.saved
+                    ? "可在本浏览器登录同一钱包，继续查看进度。"
+                    : "记录仅在当前标签页。关闭前请先保存交易哈希或开启本机记录。"}
+                </small>
+              )}
               {receipt.status === "unverified" && (
-                <small role="alert">未匹配到发行事件。请先在 BscScan 确认代币是否已创建，避免重复发行。</small>
+                <small role="alert">
+                  未匹配到发行事件。请先在 BscScan 确认代币是否已创建，避免重复发行。
+                </small>
               )}
               {receipt.token && (
                 <a className="cat-cta" href={"#/bsc/" + receipt.token}>
@@ -469,7 +577,10 @@ export function IssueStudio({ active }: { active: boolean }) {
               )}
               {(receipt.status === "failed" || receipt.status === "unverified") && (
                 <button
-                  onClick={() => setTrackedHash("")}
+                  onClick={() => {
+                    if (receipt.status === "unverified") acknowledge((known) => [...known, receipt.hash]);
+                    setTrackedHash("");
+                  }}
                 >
                   {receipt.status === "unverified" ? "我已核对，返回编辑" : "返回编辑"}
                 </button>

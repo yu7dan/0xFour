@@ -27,6 +27,11 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     const errors = [];
     let p;
     let sends = 0;
+    const inflight = new Map();
+    const failures = new Set();
+    const receipts = new Map();
+    const recovery = process.argv.includes("--recovery");
+    let listing;
     const allowed = new Set([
       "eth_chainId",
       "eth_getBalance",
@@ -65,15 +70,44 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
       });
       p.on("pageerror", (e) => errors.push(e.name));
       p.setDefaultTimeout(60000);
+      if (recovery) {
+        // Hold display-only data fixed during fault injection. Reloading history
+        // on every route change competes with Anvil mining for archival RPC.
+        // Signed prices, balances, allowance and all trades still use the fork.
+        await p.route("**/api/spot/token/*", async (route) => {
+          if (!listing) {
+            const res = await route.fetch();
+            if (!res.ok()) return route.fulfill({ response: res });
+            const detail = await res.json();
+            assert.equal(detail.listing.address.toLowerCase(), token.toLowerCase());
+            assert.equal(detail.venue, "Classic");
+            listing = detail;
+          }
+          await route.fulfill({ json: listing });
+        });
+        await p.route("**/api/spot/dex", (route) =>
+          route.fulfill({ json: { listings: [], partial: true, fetched: Math.floor(Date.now() / 1000) } }),
+        );
+      }
       await p.exposeFunction("forkRpc", async ({ method, params }) => {
         if (["eth_accounts", "eth_requestAccounts"].includes(method)) return [account];
         assert(allowed.has(method));
+        if (method === "eth_getTransactionReceipt" && receipts.has(params[0])) return receipts.get(params[0]);
         if (method === "eth_sendTransaction") {
           assert.equal(params[0].from, account);
           assert.equal(params[0].chainId, 56);
           sends++;
         }
-        return rpc(method, params);
+        const request = Symbol();
+        inflight.set(request, method);
+        try {
+          return await rpc(method, params);
+        } catch (error) {
+          failures.add(method);
+          throw error;
+        } finally {
+          inflight.delete(request);
+        }
       });
       await p.addInitScript((account) => {
         window.forkAccount = account;
@@ -106,6 +140,10 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
       assert.equal(await p.evaluate(() => window.forkMethod), method);
     }
     const noOverflow = async () => assert(await p.evaluate(() => document.body.scrollWidth <= innerWidth));
+    if (recovery) {
+      await rpc("anvil_setBalance", [account, "0x0"]);
+      await p.setViewportSize({ width: 375, height: 812 });
+    }
     await p.goto(url + "/#/bsc/" + token);
     await click("编辑快捷金额");
     await p.getByLabel("快捷金额 1").fill("0.002");
@@ -113,6 +151,24 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await click("0.002");
     assert.equal(await p.getByLabel("支付数量").inputValue(), "0.002");
     await login();
+    if (recovery) {
+      await p.getByRole("link", { name: "去充值 BNB" }).click();
+      await p.getByText(/这个内置钱包还没有 BNB/).waitFor();
+      await click("普通收款");
+      await p.getByAltText("本钱包的 BSC 收款地址二维码").waitFor();
+      await noOverflow();
+      await click("隐私充值");
+      await click("签名并获取报价");
+      await p.getByText(/装有 BSC 钱包/).waitFor();
+      await click("取消");
+      await rpc("anvil_setBalance", [account, "0x4563918244f40000"]);
+      await click("刷新资产");
+      await p.locator(".cat-first-funds").waitFor({ state: "hidden" });
+      await p.getByRole("link", { name: /返回 .* 交易/ }).click();
+      assert.equal(await p.getByLabel("支付数量").inputValue(), "0.002");
+      assert.equal(sends, 0);
+      console.log("Zero-balance login, funding paths and return PASS");
+    }
     await p.getByLabel("支付数量").fill("100");
     await p.getByRole("link", { name: "去充值 BNB" }).click();
     await noOverflow();
@@ -122,6 +178,18 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await click("0.002");
     await click("2%");
     await p.locator(".cat-bar a[href='#/wallet']").click();
+    if (recovery) {
+      await p.evaluate(() => {
+        const original = window.forkProvider.request;
+        window.forkProvider.request = (request) => {
+          if (request.method !== "eth_getBlockByNumber") return original(request);
+          window.forkProvider.request = original;
+          return new Promise((_, reject) => {
+            window.rejectOldRead = () => reject(Error("late fork read"));
+          });
+        };
+      });
+    }
     await p.getByRole("link", { name: /返回 .* 交易/ }).click();
     assert.equal(await p.getByLabel("支付数量").inputValue(), "0.002");
     assert.equal(
@@ -133,7 +201,32 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
       await button.click();
       assert.equal(await p.locator("dialog[open]").count(), 0);
     };
-    await p.locator(".cat-order button.cat-cta").filter({ hasText: "买入" }).waitFor();
+    if (recovery) {
+      await p.getByText(/钱包节点响应较慢/).waitFor();
+      assert.equal(sends, 0);
+      await click("重新报价");
+    }
+    try {
+      await p.locator(".cat-order button.cat-cta").filter({ hasText: "买入" }).waitFor();
+    } catch (error) {
+      const panel = await p.locator(".cat-order").allTextContents();
+      console.warn("Buy preflight", {
+        panel: panel.join(" ").slice(0, 360),
+        pending: [...inflight.values()],
+        failed: [...failures],
+        sends,
+      });
+      throw error;
+    }
+    if (recovery) {
+      await p.evaluate(async () => {
+        window.rejectOldRead();
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+      });
+      assert(await p.locator(".cat-order button.cat-cta").filter({ hasText: "买入" }).isEnabled());
+      console.log("Slow quote retry and ignored stale response PASS");
+    }
     await noOverflow();
     await p.evaluate(() => window.forkProvider.notify("accountsChanged"));
     await p.locator(".cat-order").waitFor({ state: "hidden" });
@@ -189,7 +282,18 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     // Leave immediately, while the approval and swap are in flight.
     await p.locator(".cat-bar a[href='#/wallet']").click();
     const sale = p.locator(".cat-asset-row").filter({ hasText: "卖出 ·" });
-    await sale.getByText("确认中", { exact: true }).waitFor();
+    try {
+      await sale.getByText("确认中", { exact: true }).waitFor();
+    } catch (error) {
+      console.warn("Sale recovery", {
+        activity: await p.locator(".cat-activity-item").allTextContents(),
+        warning: await p.locator("[role=alert]:visible").allTextContents(),
+        pending: [...inflight.values()],
+        failed: [...failures],
+        sends,
+      });
+      throw error;
+    }
     assert.equal(sends, 3);
     await rpc("anvil_mine", ["0x3"]);
     await sale.getByText("已确认", { exact: true }).waitFor();
@@ -245,6 +349,20 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await p.locator(".cat-bar a[href='#/issue']").click();
     await p.getByPlaceholder("完整名称").fill("0xcat fork check");
     await p.getByPlaceholder("交易代码").fill("CAT");
+    if (recovery) {
+      await click("OpenFour");
+      await click("暂存草稿");
+      await p.reload();
+      await login("email");
+      await click("恢复草稿");
+      assert.equal(
+        await p.getByRole("button", { name: "OpenFour", exact: true }).getAttribute("aria-pressed"),
+        "true",
+      );
+      await click("删除暂存");
+      await p.getByText(/已删除暂存副本/).waitFor();
+      console.log("Wallet-scoped issuance draft restore and deletion PASS");
+    }
     await p.locator(".cat-bar a[href='#/wallet']").click();
     await p.getByRole("link", { name: "返回发币" }).click();
     assert.equal(await p.getByPlaceholder("完整名称").inputValue(), "0xcat fork check");
@@ -292,6 +410,21 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     );
     await noOverflow();
     assert.equal(sends, 4);
+    if (recovery) {
+      const { testRecovery } = await import("./spot-recovery.mjs");
+      await testRecovery({
+        p,
+        account,
+        token,
+        rpc,
+        click,
+        login,
+        trade,
+        noOverflow,
+        sends: () => sends,
+        receipts,
+      });
+    }
     assert.deepEqual(errors, []);
     console.log(
       "Local fork UI PASS: presets, funding return, wallet switch, buy, pending & confirmed restart, opt-in history, scoped removal, imported-token sell link, asset sale, approval, multi-wallet hide/restore, per-wallet export handoff, withdrawal, issuance draft",

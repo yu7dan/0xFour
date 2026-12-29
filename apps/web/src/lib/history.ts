@@ -66,9 +66,10 @@ function cleanRow(input: unknown): Activity | undefined {
   if (action === "buy" || action === "sell" || action === "approve") {
     if (source === "Classic" || source === "OpenFour") row.source = source;
     if (typeof tax === "number" && Number.isInteger(tax) && tax >= 0 && tax < 100) row.tax = tax;
+  }
+  if (action === "buy" || action === "sell" || action === "create") {
     if (
       status === "confirmed" &&
-      action !== "approve" &&
       fill &&
       uint(fill.quantity) &&
       uint(fill.bnb) &&

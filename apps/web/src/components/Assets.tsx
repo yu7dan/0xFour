@@ -3,8 +3,8 @@ import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "rea
 import { formatEther, formatUnits, getAddress, isAddress, zeroAddress, type Address } from "viem";
 import { defaults, prepareTransfer, readAsset, type Asset, type TransferReview } from "../lib/funds.ts";
 import { HISTORY_LIMIT, TOKEN_LIMIT } from "../lib/history.ts";
-import { displayBNB, position, valueAsset } from "../lib/portfolio.ts";
-import { OrderError, type Session } from "../lib/orders.ts";
+import { costMessage, displayBNB, position, valueAsset } from "../lib/portfolio.ts";
+import { approvalSnapshot, OrderError, type Session } from "../lib/orders.ts";
 import { actionLabel, stateLabel, useTradingAccount, type Activity } from "./TradingAccount.js";
 import { Icon } from "./UI.js";
 import "../assets.css";
@@ -232,7 +232,44 @@ function HistoryControl({ s }: { s: Session }) {
   );
 }
 
-function ActivityList({ rows }: { rows: Activity[] }) {
+function ApprovalDetails({ s, row, latest }: { s: Session; row: Activity; latest: boolean }) {
+  const [state, set] = useState<Awaited<ReturnType<typeof approvalSnapshot>> | "loading" | "failed">();
+  const { signing } = useTradingAccount();
+  if (row.status !== "confirmed" || !isAddress(row.token)) return null;
+  const token = row.token;
+  async function check() {
+    set("loading");
+    try {
+      set(await approvalSnapshot(s, token, row.hash));
+    } catch {
+      set("failed");
+    }
+  }
+  return (
+    <div className="cat-allowance">
+      {latest && !signing && <small>目前只查到授权。请先核对是否已有卖单，刷新不会自动卖出。</small>}
+      <button type="button" disabled={state === "loading" || signing} onClick={check}>
+        {state === "loading" ? "正在读取额度…" : "核对剩余额度"}
+      </button>
+      {state === "failed" && <small role="alert">授权读取失败，请查看 BscScan 或稍后重试。</small>}
+      {state && typeof state !== "string" && (
+        <div role="status">
+          <b>
+            {state.venue} · 剩余授权 {formatEther(state.remaining)} 枚
+          </b>
+          <small>
+            原授权 {formatEther(state.approved)} 枚 · 查询区块 #{String(state.blockNumber)}
+          </small>
+          <code>{state.spender}</code>
+          <small>额度可能被后续交易改变，成交请以卖出回执为准。</small>
+        </div>
+      )}
+      {latest && !signing && <a href={"#/bsc/" + token + "/sell"}>查看卖出报价</a>}
+    </div>
+  );
+}
+
+function ActivityList({ rows, s }: { rows: Activity[]; s: Session }) {
   const [limit, more] = useState(10);
   return (
     <section className="cat-panel">
@@ -244,25 +281,34 @@ function ActivityList({ rows }: { rows: Activity[] }) {
         条已结束记录及待确认交易。恢复记录只查询链上状态，不会重新提交。
       </p>
       {!rows.length && <small>暂无记录</small>}
-      {rows.slice(0, limit).map((a) => (
-        <div className="cat-line cat-asset-row" key={a.hash}>
-          <div>
-            {!a.token || a.token === zeroAddress ? (
-              <b>{a.token ? "转出 BNB" : "发行代币"}</b>
-            ) : (
-              <a href={"#/bsc/" + a.token}>
-                {actionLabel[a.action]} · {short(a.token)}
+      {rows.slice(0, limit).map((a, i) => (
+        <div key={a.hash} className="cat-activity-item">
+          <div className="cat-line cat-asset-row">
+            <div>
+              {!a.token || a.token === zeroAddress ? (
+                <b>{a.token ? "转出 BNB" : "发行代币"}</b>
+              ) : (
+                <a href={"#/bsc/" + a.token}>
+                  {actionLabel[a.action]} · {short(a.token)}
+                </a>
+              )}
+              <small>{new Date(a.time).toLocaleString("zh-CN")}</small>
+            </div>
+            <div>
+              <b className={a.status === "confirmed" ? "cat-good" : ""}>{stateLabel[a.status]}</b>
+              <a href={"https://bscscan.com/tx/" + a.hash} target="_blank" rel="noreferrer">
+                <small>BscScan</small>
+                <Icon name="external-link" size={13} />
               </a>
-            )}
-            <small>{new Date(a.time).toLocaleString("zh-CN")}</small>
+            </div>
           </div>
-          <div>
-            <b className={a.status === "confirmed" ? "cat-good" : ""}>{stateLabel[a.status]}</b>
-            <a href={"https://bscscan.com/tx/" + a.hash} target="_blank" rel="noreferrer">
-              <small>BscScan</small>
-              <Icon name="external-link" size={13} />
-            </a>
-          </div>
+          {a.action === "approve" && (
+            <ApprovalDetails
+              s={s}
+              row={a}
+              latest={!rows.slice(0, i).some((next) => next.token.toLowerCase() === a.token.toLowerCase())}
+            />
+          )}
         </div>
       ))}
       {limit < rows.length && (
@@ -307,6 +353,8 @@ function Holdings({ s }: { s: Session }) {
   ];
   const ids = tokens.join(",");
   useEffect(() => {
+    // Keep wallet RPC capacity for the time-limited approval → sale sequence.
+    if (signing) return;
     let alive = true,
       timer: number;
     async function load() {
@@ -345,7 +393,7 @@ function Holdings({ s }: { s: Session }) {
       alive = false;
       clearTimeout(timer);
     };
-  }, [s, ids, activities, version]);
+  }, [s, ids, activities, version, signing]);
   async function importToken() {
     if (!isAddress(query.trim())) return warn("请填写有效的 BSC 代币合约地址。");
     const token = getAddress(query.trim());
@@ -399,6 +447,12 @@ function Holdings({ s }: { s: Session }) {
           </div>
         </div>
         {missing > 0 && <small>{missing} 项资产暂时无法估值，未计入合计</small>}
+        {!reviewMode && native?.balance === 0n && (
+          <p className="cat-first-funds" role="status">
+            这个内置钱包还没有 BNB。登录用的外部钱包不会自动转入资产。请在 BSC 网络充值原生
+            BNB，买卖和发币都需要预留网络费。 普通收款会公开地址关联，也可以在下方选择隐私充值。
+          </p>
+        )}
         <div className="cat-line cat-address">
           <code>{s.account}</code>
           <CopyAddress address={s.account} />
@@ -409,7 +463,10 @@ function Holdings({ s }: { s: Session }) {
               <Icon name="arrow-down" />
               普通收款
             </button>
-            <button disabled={signing || adding || !native} onClick={() => show(native ?? undefined)}>
+            <button
+              disabled={signing || adding || !native?.balance}
+              onClick={() => show(native ?? undefined)}
+            >
               <Icon name="arrow-up-right" />
               转出 BNB
             </button>
@@ -491,11 +548,15 @@ function Holdings({ s }: { s: Session }) {
           const tradeable =
             traded || (!!asset && asset.balance > 0n && asset.value != null && !defaults.includes(t));
           const history = asset && position(rows, asset.balance);
-          const pending = rows.some((a) => a.status === "pending" && a.action !== "approve");
+          const hasTrade = rows.some(
+            (a) => a.status === "confirmed" && (a.action === "buy" || a.action === "sell"),
+          );
           return (
             <div key={t} className="cat-holding">
               <div
-                className={"cat-line cat-asset-row" + (tradeable || asset?.balance ? " cat-position-row" : "")}
+                className={
+                  "cat-line cat-asset-row" + (tradeable || asset?.balance ? " cat-position-row" : "")
+                }
               >
                 <div>
                   <b dir="auto">{asset?.symbol || "BEP-20"}</b>
@@ -547,18 +608,14 @@ function Holdings({ s }: { s: Session }) {
                 </div>
               ) : (
                 asset &&
-                (asset.balance > 0n || traded) &&
-                t !== defaults[1] && (
-                  <small className="cat-unknown">
-                    {pending ? "交易确认中，盈亏待更新" : "成本未知 · 缺少可核对的成交记录"}
-                  </small>
-                )
+                (asset.balance > 0n || hasTrade) &&
+                t !== defaults[1] && <small className="cat-unknown">{costMessage(rows)}</small>
               )}
             </div>
           );
         })}
       </section>
-      <ActivityList rows={activities} />
+      <ActivityList rows={activities} s={s} />
     </>
   );
 }

@@ -1,7 +1,7 @@
 import { reviewMode } from "../lib/review.js";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { isAddressEqual, type Hash } from "viem";
-import { parseFill } from "../lib/portfolio.ts";
+import { settledFill } from "../lib/portfolio.ts";
 import { issuedToken } from "../lib/issue.js";
 import { issuedOpenToken } from "../lib/openIssue.js";
 import {
@@ -36,7 +36,11 @@ type TradingContext = {
   editHistory: (s: Session, change: Change) => Promise<void>;
   signing: boolean;
   withWallet: <T>(s: Session, fn: () => Promise<T>) => Promise<T>;
-  sign: (s: Session, r: Review | CreationReview | TransferReview, signal: AbortSignal) => Promise<Hash | void>;
+  sign: (
+    s: Session,
+    r: Review | CreationReview | TransferReview,
+    signal: AbortSignal,
+  ) => Promise<Hash | void>;
 };
 const Context = createContext<TradingContext | null>(null);
 export function useTradingAccount() {
@@ -145,7 +149,9 @@ export function TradingAccount({ children }: { children: ReactNode }) {
     .map((a) => a.hash)
     .join(",");
   useEffect(() => {
-    if (!session || !waiting) return;
+    // executeTrade waits for its own approval receipt. Background history reads
+    // can wait until that one-click sequence releases the wallet.
+    if (!session || !waiting || signing) return;
     const c = reader(session);
     let stopped = false,
       timer: number;
@@ -174,8 +180,27 @@ export function TradingAccount({ children }: { children: ReactNode }) {
               const token = extract(receipt, session!.account, a.requestId ?? "");
               if (token) row.token = token;
               else row.status = "unverified";
-            } else if ((a.action === "buy" || a.action === "sell") && a.source) {
-              row.fill = parseFill(receipt, session!.account, a.token as `0x${string}`, a.action, a.tax);
+            }
+            if (
+              row.status === "confirmed" &&
+              row.token &&
+              (a.action === "create" || ((a.action === "buy" || a.action === "sell") && a.source))
+            ) {
+              // Optional historical reads must not prevent a valid receipt from settling.
+              let limit: number | undefined;
+              try {
+                row.fill = await Promise.race([
+                  settledFill(session!, receipt, row.token as `0x${string}`, a.action, a.tax).catch(
+                    () => undefined,
+                  ),
+                  new Promise<undefined>((resolve) => {
+                    limit = window.setTimeout(resolve, 8000);
+                  }),
+                ]);
+              } finally {
+                clearTimeout(limit);
+              }
+              if (stopped) return;
             }
             await editHistory(session!, { type: "settle", row });
           } catch {
@@ -191,7 +216,7 @@ export function TradingAccount({ children }: { children: ReactNode }) {
       stopped = true;
       clearTimeout(timer);
     };
-  }, [waiting, session, editHistory]);
+  }, [waiting, session, editHistory, signing]);
   async function withWallet<T>(s: Session, fn: () => Promise<T>): Promise<T> {
     if (reviewMode) throw Error("预览期间无法签名或发送交易");
     if (current.current !== s || inWallet.current) throw Error();
@@ -217,7 +242,8 @@ export function TradingAccount({ children }: { children: ReactNode }) {
       });
     }
     return withWallet(s, async () => {
-      const hash = r.action === "transfer" ? await sendTransfer(s, r, signal) : await sendReviewed(s, r, signal);
+      const hash =
+        r.action === "transfer" ? await sendTransfer(s, r, signal) : await sendReviewed(s, r, signal);
       await record(s, r, hash);
       return hash;
     });

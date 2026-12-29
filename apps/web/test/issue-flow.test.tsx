@@ -52,6 +52,8 @@ describe("IssueStudio pending and recovery flows", () => {
     mockState.history = { rows: [pendingCreate], tokens: [], saved: false };
     const html = renderToStaticMarkup(<IssueStudio active />);
     expect(html).toContain("确认中");
+    expect(html).toContain("发行交易已广播");
+    expect(html).toContain("记录仅在当前标签页");
     expect(html).toContain("https://bscscan.com/tx/" + pendingCreate.hash);
     expect(html).toContain("在我的资产开启本机记录");
     expect(html).toMatch(/<fieldset[^>]*disabled=""/);
@@ -66,6 +68,17 @@ describe("IssueStudio pending and recovery flows", () => {
     expect(html).not.toContain("在我的资产开启本机记录");
   });
 
+  it("keeps unverified OpenFour launches visible after reload until the wallet owner checks", () => {
+    const missing: Activity = { ...pendingCreate, source: "OpenFour", status: "unverified" };
+    mockState.activities = [missing];
+    mockState.history = { rows: [missing], tokens: [], saved: true };
+    const html = renderToStaticMarkup(<IssueStudio active />);
+    expect(html).toContain("未匹配到发行事件");
+    expect(html).toContain("我已核对，返回编辑");
+    expect(html).toContain("BNB · OpenFour");
+    expect(html).not.toContain("签名并预览费用");
+  });
+
   it("leaves the form unlocked when only prior confirmed creations exist on a fresh visit", () => {
     const prior: Activity = {
       ...pendingCreate,
@@ -75,6 +88,8 @@ describe("IssueStudio pending and recovery flows", () => {
     mockState.activities = [prior];
     mockState.history = { rows: [prior], tokens: [], saved: true };
     const html = renderToStaticMarkup(<IssueStudio active />);
+    expect(html).toContain("上次已确认发行");
+    expect(html).toContain("#/bsc/" + prior.token);
     expect(html).not.toContain("再发一枚");
     expect(html).not.toMatch(/<fieldset[^>]*disabled=""/);
   });
