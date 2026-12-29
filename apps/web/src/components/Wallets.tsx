@@ -94,9 +94,19 @@ function WalletList({ userId }: { userId: string }) {
     }
     if (auto.current || busy || !ready || !selected) return;
     let alive = true;
-    getSession(selected)
+    async function connectOnce() {
+      try {
+        return await getSession(selected!);
+      } catch {
+        // Freshly created Privy embedded wallets can briefly race right after OTP login.
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        if (!alive) return null;
+        return await getSession(selected!);
+      }
+    }
+    connectOnce()
       .then((next) => {
-        if (alive) {
+        if (alive && next) {
           auto.current = true;
           choose(next);
         }

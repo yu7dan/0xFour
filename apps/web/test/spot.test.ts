@@ -16,7 +16,7 @@ vi.mock("viem", async (original) => ({
   ...(await original<typeof import("viem")>()),
   createPublicClient: () => chain,
 }));
-import { estimate, feed } from "../server/market.ts";
+import { detail, estimate, feed } from "../server/market.ts";
 const addr = "0x1111111111111111111111111111111111111111";
 const pair = "0x2222222222222222222222222222222222222222";
 const manager = "0x5c952063c7fc8610FFDB798152D69F0B9550762b";
@@ -175,6 +175,53 @@ describe("0xcat mainnet adapter", () => {
       { time: 105, open: 2, close: 2, high: 2, low: 2, volume: 1 },
     ]);
     expect(items[0]?.time).toBe(105);
+  });
+  it("falls back to chain tip for a newly launched token detail and quote when head - 3 returns 404", async () => {
+    const freshToken = "0x3333333333333333333333333333333333333333";
+    const missingToken = "0x4444444444444444444444444444444444444444";
+    chain.getLogs.mockImplementation(async ({ fromBlock, toBlock }: { fromBlock: bigint; toBlock: bigint }) => {
+      if (fromBlock <= 1999n && toBlock >= 1999n) {
+        return [
+          { eventName: "TokenCreate", args: { token: freshToken }, blockNumber: 1999n },
+          {
+            eventName: "TokenPurchase",
+            args: { token: freshToken, cost: parseEther("0.5"), amount: parseEther("1000") },
+            blockNumber: 1999n,
+            blockTimestamp: 15006n,
+            logIndex: 1,
+            transactionHash: "0x" + "a".repeat(64),
+          },
+        ];
+      }
+      return [];
+    });
+    chain.multicall.mockImplementation(async ({ contracts, blockNumber }: { contracts: any[]; blockNumber: bigint }) => {
+      const target = contracts[0]?.args?.[0]?.toLowerCase();
+      if (target === freshToken.toLowerCase() && blockNumber >= 1999n) return classic(false);
+      return [{ status: "success", result: [0n, zeroAddress, zeroAddress, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, false] }];
+    });
+    chain.readContract.mockImplementation(async ({ functionName }: { functionName: string }) => {
+      if (functionName === "tokens")
+        return [0, zeroAddress, 0n, zeroAddress, "", "", 0n, 0n, 0n, zeroAddress, zeroAddress, 0, 0, 0, 0, 0, 0n, false, false];
+      if (functionName === "tryBuy")
+        return [manager, zeroAddress, parseEther("50"), 0n, parseEther("0.001"), parseEther("0.01")];
+      if (functionName === "_tokenInfos") return [freshToken, zeroAddress, 0n];
+      throw Error("unexpected readContract " + functionName);
+    });
+
+    const info = await detail(freshToken);
+    expect(info).toMatchObject({
+      to: 2000,
+      venue: "Classic",
+      listing: { address: freshToken, created: true, trades: 1, volume: "0.5" },
+    });
+    expect(info.history).toHaveLength(1);
+
+    const quote = await estimate(freshToken, true, "0.01");
+    expect(quote).toMatchObject({ venue: "Classic", block: 2000, output: "50", input: "0.01" });
+
+    await expect(detail(missingToken)).rejects.toMatchObject({ status: 404 });
+    await expect(estimate(missingToken, true, "0.01")).rejects.toMatchObject({ status: 404 });
   });
 });
 describe("wallet display preferences", () => {

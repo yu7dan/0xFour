@@ -4,7 +4,7 @@ import { createPublicClient, http, decodeFunctionData, parseAbi, formatEther, is
 import { manager } from "../src/lib/bsc.ts";
 import { creationCall, issuedToken } from "../src/lib/issue.ts";
 import { prepareCreation, sendReviewed, reader } from "../src/lib/orders.ts";
-export async function testIssue(rpc, readUrl, standard) {
+export async function testIssue(rpc, readUrl, standard, localUrl) {
   const tx = await createPublicClient({ transport: http(readUrl) }).getTransaction({
     hash: standard
       ? "0x3ba7b6326f0119afed58de99cc418ee1764463e853d01efee26d87697337d536"
@@ -111,6 +111,21 @@ export async function testIssue(rpc, readUrl, standard) {
   }
   assert.equal(issuedToken(receipt, account, "0"), undefined);
   console.log("Isolated Four.meme creation PASS", token, receipt.gasUsed);
+  if (localUrl) {
+    // Verify immediate post-launch detail & quote while head - 3 is still before creation.
+    process.env.BSC_MARKET_RPC = localUrl;
+    const { detail, estimate } = await import("../server/market.ts");
+    const info = await detail(token);
+    assert.equal(info.listing.address.toLowerCase(), token.toLowerCase());
+    assert.equal(info.venue, "Classic");
+    assert(Number(info.listing.price) > 0, "expected positive launch price");
+    assert(info.history.length >= 1, "expected pre-sale trade in launch history");
+    const q = await estimate(token, true, "0.01");
+    assert.equal(q.venue, "Classic");
+    assert(Number(q.output) > 0, "expected positive immediate buy quote");
+    assert.equal(q.tax, standard ? undefined : 2);
+    console.log("Immediate post-launch detail & quote PASS", token, "trades=" + info.history.length, "tax=" + q.tax);
+  }
   if (process.argv.includes("--roundtrip")) await testNewMarket(rpc, token);
 }
 

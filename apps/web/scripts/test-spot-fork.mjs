@@ -88,7 +88,7 @@ try {
     await testPrivateSend(rpc);
   } else if (issuance) {
     const { testIssue } = await import("./issue-fork.mjs");
-    await testIssue(rpc, readUrl, standard);
+    await testIssue(rpc, readUrl, standard, "http://" + host + ":" + port);
   } else {
     const account = getAddress("0x1111111111111111111111111111111111111027");
     await rpc("anvil_impersonateAccount", [account]);

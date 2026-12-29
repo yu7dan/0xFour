@@ -99,6 +99,12 @@ async function head() {
   const { timestamp } = await rpc.getBlock({ blockNumber });
   return { to: Number(blockNumber), timestamp: Number(timestamp) };
 }
+async function latestBlock() {
+  if ((await rpc.getChainId()) !== 56) throw new Error("chain");
+  const blockNumber = await rpc.getBlockNumber({ cacheTime: 0 });
+  const { timestamp } = await rpc.getBlock({ blockNumber });
+  return { to: Number(blockNumber), timestamp: Number(timestamp) };
+}
 const windowSize = 1500;
 async function rangedLogs<T>(
   start: number,
@@ -315,50 +321,113 @@ async function resolve(address: Address, f: Frame) {
   return { listing, venue: "Unavailable" as const };
 }
 
+async function loadDetail(
+  address: Address,
+  f: Frame,
+  tipLogStart?: number,
+): Promise<Detail> {
+  const { from, to, timestamp } = f;
+  const result = await resolve(address, f);
+  const market: Entry = { address, block: 0, created: false, source: result.listing.source, ticks: [] };
+  if (result.pair) {
+    const pairAddress = result.pair;
+    const swaps = await rangedLogs(from, to, (fromBlock, toBlock) =>
+      rpc.getLogs({ address: pairAddress, events: swapEvents, fromBlock, toBlock, strict: true }),
+    );
+    const first = BigInt(address) < BigInt(wbnb);
+    for (const l of swaps) {
+      const { amount0In, amount0Out, amount1In, amount1Out } = l.args;
+      const base = first ? amount0Out - amount0In : amount1Out - amount1In;
+      const quote = first ? amount1In - amount1Out : amount0In - amount0Out;
+      const buy = base > 0n;
+      record(market, l, buy, buy ? quote : -quote, buy ? base : -base);
+    }
+    Object.assign(result.listing, stats(market));
+  } else if (tipLogStart !== undefined) {
+    const start = Math.max(from, tipLogStart, to - windowSize + 1);
+    if (result.listing.source === "Classic") {
+      const logs = await rangedLogs(start, to, (fromBlock, toBlock) =>
+        rpc.getLogs({ address: manager, events: classicEvents, fromBlock, toBlock, strict: true }),
+      );
+      for (const l of logs) {
+        if (l.args.token.toLowerCase() !== address.toLowerCase()) continue;
+        if (l.eventName === "TokenCreate") {
+          market.created = true;
+          market.block = Number(l.blockNumber);
+        } else {
+          record(market, l, l.eventName === "TokenPurchase", l.args.cost, l.args.amount);
+        }
+      }
+    } else {
+      const logs = await rangedLogs(start, to, (fromBlock, toBlock) =>
+        rpc.getLogs({ address: core, events: openEvents, fromBlock, toBlock, strict: true }),
+      );
+      for (const l of logs) {
+        if (l.args.token.toLowerCase() !== address.toLowerCase() || l.args.quoteAsset !== wbnb) continue;
+        if (l.eventName === "TokenCreated") {
+          market.created = true;
+          market.block = Number(l.blockNumber);
+        } else {
+          record(market, l, l.args.isBuy, l.args.curveQuoteAmount, l.args.tokenAmount);
+        }
+      }
+    }
+    const lastTick = market.ticks.at(-1);
+    Object.assign(result.listing, {
+      ...(market.created ? { created: true, block: market.block } : {}),
+      ...(result.listing.source === "OpenFour" && !result.listing.graduated && lastTick
+        ? { price: priceOf(lastTick.cost, lastTick.amount) }
+        : {}),
+      ...stats(market),
+    });
+  } else {
+    market.ticks = f.entries.get(address)?.ticks ?? [];
+  }
+  const trades = history(market);
+  // Some BSC endpoints omit blockTimestamp from eth_getLogs.
+  const missing = [...new Set(trades.filter((t) => !t.time).map((t) => t.block))];
+  for (let i = 0; i < missing.length; i += 6) {
+    await Promise.all(
+      missing.slice(i, i + 6).map(async (n) => {
+        const block = await rpc.getBlock({ blockNumber: BigInt(n) });
+        for (const t of trades) if (t.block === n) t.time = Number(block.timestamp);
+      }),
+    );
+  }
+  return { ...result, from, to, timestamp, history: trades.reverse() };
+}
+
 export async function detail(address: Address) {
   const f = await frame();
-  const { from, to, timestamp } = f;
-  return cached(to + address, async (): Promise<Detail> => {
-    const result = await resolve(address, f);
-    const market: Entry = { address, block: 0, created: false, source: result.listing.source, ticks: [] };
-    if (result.pair) {
-      const pairAddress = result.pair;
-      const swaps = await rangedLogs(from, to, (fromBlock, toBlock) =>
-        rpc.getLogs({ address: pairAddress, events: swapEvents, fromBlock, toBlock, strict: true }),
-      );
-      const first = BigInt(address) < BigInt(wbnb);
-      for (const l of swaps) {
-        const { amount0In, amount0Out, amount1In, amount1Out } = l.args;
-        const base = first ? amount0Out - amount0In : amount1Out - amount1In;
-        const quote = first ? amount1In - amount1Out : amount0In - amount0Out;
-        const buy = base > 0n;
-        record(market, l, buy, buy ? quote : -quote, buy ? base : -base);
-      }
-      Object.assign(result.listing, stats(market));
-    } else {
-      market.ticks = f.entries.get(address)?.ticks ?? [];
-    }
-    const trades = history(market);
-    // Some BSC endpoints omit blockTimestamp from eth_getLogs.
-    const missing = [...new Set(trades.filter((t) => !t.time).map((t) => t.block))];
-    for (let i = 0; i < missing.length; i += 6) {
-      await Promise.all(
-        missing.slice(i, i + 6).map(async (n) => {
-          const block = await rpc.getBlock({ blockNumber: BigInt(n) });
-          for (const t of trades) if (t.block === n) t.time = Number(block.timestamp);
-        }),
-      );
-    }
-    return { ...result, from, to, timestamp, history: trades.reverse() };
-  });
+  try {
+    return await cached(f.to + address, () => loadDetail(address, f));
+  } catch (err) {
+    // Newly launched tokens confirm before the rolling head - 3 board catches up.
+    if (!(err instanceof MarketError) || err.status !== 404) throw err;
+    const tip = await latestBlock();
+    if (tip.to <= f.to) throw err;
+    const tipFrame: Frame = { from: f.from, to: tip.to, timestamp: tip.timestamp, entries: new Map() };
+    return cached(tip.to + address, () => loadDetail(address, tipFrame, f.to + 1));
+  }
 }
 
 export async function estimate(address: Address, buy: boolean, input: string): Promise<Estimate> {
   if (!validAmount(input)) throw new MarketError(400, "invalid_amount");
   const amount = parseEther(input);
-  const { to, timestamp } = await head();
+  let { to, timestamp } = await head();
+  let resolved: Awaited<ReturnType<typeof resolve>>;
+  try {
+    resolved = await resolve(address, { from: to, to, timestamp, entries: new Map() });
+  } catch (err) {
+    if (!(err instanceof MarketError) || err.status !== 404) throw err;
+    const tip = await latestBlock();
+    if (tip.to <= to) throw err;
+    to = tip.to;
+    timestamp = tip.timestamp;
+    resolved = await resolve(address, { from: to, to, timestamp, entries: new Map() });
+  }
   const blockNumber = BigInt(to);
-  const { venue, listing } = await resolve(address, { from: to, to, timestamp, entries: new Map() });
+  const { venue, listing } = resolved;
   if (venue === "Unavailable") throw new MarketError(422, "unavailable");
   let out: bigint,
     fee: bigint | undefined,

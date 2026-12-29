@@ -72,7 +72,7 @@ async function crop(file: File) {
   }
 }
 export function IssueStudio({ active }: { active: boolean }) {
-  const { session, member, sign, withWallet, signing, activities } = useTradingAccount();
+  const { session, member, sign, withWallet, signing, activities, history } = useTradingAccount();
   const [draft, update] = useState(initial);
   const [terms, setTerms] = useState<Terms>();
   const [revision, reload] = useState(0);
@@ -84,11 +84,18 @@ export function IssueStudio({ active }: { active: boolean }) {
   const [now, clock] = useState(Date.now);
   const ttl = review ? Math.max(0, Math.ceil((review.created + 30000 - now) / 1000)) : 0;
   const [submitted, track] = useState("");
+  const [trackedHash, setTrackedHash] = useState("");
   const request = useRef<AbortController | null>(null);
   const logoId = useRef(0);
   const lastAccount = useRef(session?.account);
   const taxError = draft.tax && taxProblem(draft.tax);
-  const receipt = activities.find((a) => a.action === "create" && a.requestId === submitted);
+  const pendingCreate = activities.find((a) => a.action === "create" && a.status === "pending");
+  const receipt =
+    activities.find(
+      (a) =>
+        a.action === "create" &&
+        ((submitted && a.requestId === submitted) || (trackedHash && a.hash === trackedHash)),
+    ) ?? pendingCreate;
   const funding = needsFunding(balance, draft.preSale);
   useEffect(() => {
     setBalance(undefined);
@@ -143,12 +150,18 @@ export function IssueStudio({ active }: { active: boolean }) {
     lastAccount.current = session?.account;
     setReview(undefined);
     track("");
+    setTrackedHash("");
     warn("");
     return () => {
       request.current?.abort();
       logoId.current++;
     };
   }, [session]);
+  useEffect(() => {
+    if (pendingCreate && pendingCreate.hash !== trackedHash) {
+      setTrackedHash(pendingCreate.hash);
+    }
+  }, [pendingCreate, trackedHash]);
   useEffect(() => {
     if (!active && !signing) {
       request.current?.abort();
@@ -401,22 +414,41 @@ export function IssueStudio({ active }: { active: boolean }) {
                 查看交易 <Icon name="arrow-up-right" />
               </a>
               {receipt.status === "pending" && <small>可以离开页面，稍后在「钱包」查看确认进度。</small>}
+              {receipt.status === "unverified" && (
+                <small role="alert">未匹配到发行事件。请先在 BscScan 确认代币是否已创建，避免重复发行。</small>
+              )}
               {receipt.token && (
                 <a className="cat-cta" href={"#/bsc/" + receipt.token}>
                   进入交易页
                 </a>
               )}
-              {receipt.status === "failed" && <button onClick={() => track("")}>返回编辑</button>}
+              {(receipt.status === "failed" || receipt.status === "unverified") && (
+                <button
+                  onClick={() => {
+                    track("");
+                    setTrackedHash("");
+                  }}
+                >
+                  {receipt.status === "unverified" ? "我已核对，返回编辑" : "返回编辑"}
+                </button>
+              )}
               {receipt.status === "confirmed" && (
                 <button
                   onClick={() => {
                     track("");
+                    setTrackedHash("");
                     update(initial);
                   }}
                 >
                   再发一枚
                 </button>
               )}
+              {!history.saved && (
+                <a className="cat-resume" href="#/wallet">
+                  在我的资产开启本机记录 <Icon name="arrow-right" />
+                </a>
+              )}
+              {history.warning && <small role="alert">{history.warning}</small>}
             </>
           ) : (
             <>

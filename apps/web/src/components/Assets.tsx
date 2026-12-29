@@ -488,12 +488,14 @@ function Holdings({ s }: { s: Session }) {
           const asset = assets[t];
           const rows = activities.filter((a) => a.token.toLowerCase() === t.toLowerCase());
           const traded = rows.some((a) => a.status === "confirmed" && a.action !== "transfer");
+          const tradeable =
+            traded || (!!asset && asset.balance > 0n && asset.value != null && !defaults.includes(t));
           const history = asset && position(rows, asset.balance);
           const pending = rows.some((a) => a.status === "pending" && a.action !== "approve");
           return (
             <div key={t} className="cat-holding">
               <div
-                className={"cat-line cat-asset-row" + (traded || asset?.balance ? " cat-position-row" : "")}
+                className={"cat-line cat-asset-row" + (tradeable || asset?.balance ? " cat-position-row" : "")}
               >
                 <div>
                   <b dir="auto">{asset?.symbol || "BEP-20"}</b>
@@ -514,7 +516,7 @@ function Holdings({ s }: { s: Session }) {
                     </small>
                   )}
                 </span>
-                {traded && (
+                {tradeable && (
                   <a className="cat-trade-asset" href={"#/bsc/" + t + (asset?.balance ? "/sell" : "")}>
                     {reviewMode ? "报价" : asset?.balance ? "卖出" : "交易"}
                   </a>

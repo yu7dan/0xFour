@@ -269,9 +269,32 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
       0,
     );
     assert.equal(sends, 3);
+    // An imported held token with zero local trade history must still offer a direct Sell link.
+    await p.goto(url + "/#/bsc/" + token);
+    await click("0.002");
+    await trade("买入");
+    await p.locator(".cat-receipt").waitFor();
+    await rpc("anvil_mine", ["0x3"]);
+    await p.locator(".cat-bar a[href='#/wallet']").click();
+    await p.getByText("已确认", { exact: true }).waitFor();
+    await click("清除记录");
+    await click("确认清除");
+    await p.getByText("暂无记录", { exact: true }).waitFor();
+    await click("添加代币");
+    await p.getByPlaceholder("0x…").fill(token);
+    await p.locator(".cat-fund-form").getByRole("button", { name: "添加代币", exact: true }).click();
+    const importedSell = p.locator(".cat-holding").getByRole("link", { name: "卖出", exact: true });
+    await importedSell.waitFor();
+    await importedSell.click();
+    assert.equal(
+      await p.getByRole("button", { name: "卖出", exact: true }).getAttribute("aria-pressed"),
+      "true",
+    );
+    await noOverflow();
+    assert.equal(sends, 4);
     assert.deepEqual(errors, []);
     console.log(
-      "Local fork UI PASS: presets, funding return, wallet switch, buy, pending & confirmed restart, opt-in history, scoped removal, asset sale, approval, multi-wallet hide/restore, per-wallet export handoff, withdrawal, issuance draft",
+      "Local fork UI PASS: presets, funding return, wallet switch, buy, pending & confirmed restart, opt-in history, scoped removal, imported-token sell link, asset sale, approval, multi-wallet hide/restore, per-wallet export handoff, withdrawal, issuance draft",
     );
   } finally {
     await browser?.close();
