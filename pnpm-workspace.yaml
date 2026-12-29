@@ -5,3 +5,4 @@ packages:
 allowBuilds:
   esbuild: true
   blake-hash: false
+  "@reown/appkit": false
