@@ -74,6 +74,20 @@ describe("per-wallet BSC receipt history", () => {
     expect(local.getItem(historyKey(wallet))).toBeNull();
     expect(readHistory(wallet, local, tab)).toEqual(emptyHistory());
   });
+  it("preserves the OpenFour receipt source alongside older Classic launch records", () => {
+    const local = storage(), tab = storage();
+    const classic: Activity = {
+      hash: toHex(4, { size: 32 }), action: "create", status: "confirmed", requestId: "7", time: 1, token,
+    };
+    const open: Activity = {
+      hash: toHex(5, { size: 32 }), action: "create", source: "OpenFour", status: "pending", requestId: "7", time: 2, token: "",
+    };
+    changeHistory(wallet, { ...emptyHistory(), rows: [classic, open] }, { type: "remember" }, local, tab);
+    const reopened = readHistory(wallet, local, storage());
+    expect(reopened.rows).toEqual([open, classic]);
+    const settled = { ...open, status: "confirmed" as const, token };
+    expect(changeHistory(wallet, reopened, { type: "settle", row: settled }, local, tab).rows).toEqual([settled, classic]);
+  });
   it("merges interleaved tabs by tx hash and cannot regress confirmed to pending", () => {
     const local = storage(),
       tab = storage(),
