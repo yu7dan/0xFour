@@ -1,5 +1,78 @@
 # Privacy Model, Threat Model & Honest Boundaries
 
+> **Product Scope Notice:** This repository hosts the current **0xcat** BSC Mainnet product (Chain 56 — embedded trading identities, Four.meme Classic V2 / OpenFour / PancakeSwap V2 trading & launch, and experimental Hinkal Private Send for BNB) alongside the retained **0xFour V3** BSC Testnet legacy architecture and partner kit (`/#/legacy`). Both threat models are documented separately below so claims are never mixed across chains or products.
+
+---
+
+## Part A · 0xcat (BSC Mainnet, Chain 56)
+
+**Positioning:** Participate in public Four.meme / OpenFour / PancakeSwap V2 meme markets from an isolated embedded BSC trading wallet, with optional private native-BNB funding and withdrawal paths via Hinkal Private Send.
+
+### A.1 What Reduces Linkage vs. What Stays Public
+
+- **Optional funding separation (experimental, native BNB on Chain 56 only):**
+  - Users can keep ordinary public funding/transfers separate from **Hinkal Private Send** (`隐私充值` from a distinct external BSC wallet into the selected embedded wallet, or `隐私提现` / `隐私转出` from the selected embedded wallet to a different BSC address).
+  - Ordinary public transfers are never used as an automatic fallback if Hinkal is unavailable or fails verification.
+  - Before any private order quote or deposit transaction, the browser verifies the Google Confidential Space RS256 attestation JWT against Google's JWK set, checks the pinned production enclave image digest (`sha256:e703a513ef84260ac5fb95cab8d2f4fda1375aad1f1d334324e5f71c01fe8c21`), verifies the attested P-256 signature over each authenticated response, and checks the nonce, native value, and pinned Hinkal pool address (`0x7cb60446d7635C68EDf1c568cac74A1f98c1Cfa4`).
+  - Browser storage keeps only minimal per-account order references (`id`, `direction`, `time`, `stage`) under a `keccak256(account)`-derived key — never session signing material, signatures, or sender-recipient pairs.
+- **What stays public on BSC Mainnet:**
+  - All token launches (Four.meme Classic V2 no-tax / TaxToken9, OpenFour Creator Incentives), swaps, ERC-20 approvals, ordinary BNB/BEP-20 transfers, and contract interactions are **fully public on BSC**.
+  - TaxToken9 royalty recipient addresses, uploaded token logos, names, symbols, descriptions, and social links are public metadata.
+  - All activity performed by a given embedded wallet can be linked together on-chain over time.
+
+### A.2 Explicit Non-Goals (What 0xcat Does NOT Promise)
+
+- **Not a shielded DEX or private orderbook:** Buying, selling, approving, and launching tokens do not hide trader address, token, amount, or timing on-chain.
+- **Not network-layer anonymity:** RPC endpoints, Privy, Hinkal, Four.meme, DEX Screener, and the 0xcat BFF can still observe IP addresses, request timing, origins, and user-agent metadata.
+- **No cryptographic anonymity against login or funding providers:** Switching or hiding embedded wallets in the UI only organizes local display preferences — hiding does not destroy keys or unlink accounts at Privy. Hinkal processes both sender and recipient addresses to execute payouts; attestation checks do not verify the full software supply chain or guarantee payout timing.
+- **No retroactive deletion of uploaded launch metadata:** If a user uploads a logo and requests Four.meme creation parameters (`签名并预览费用`) and later cancels before broadcasting, the uploaded assets and metadata have already been sent to Four.meme.
+- **Not independently audited:** Engineering tests, fork checks, and mainnet spot checks are not a substitute for an independent third-party security audit.
+
+### A.3 Observer × Visibility Matrix (0xcat Mainnet)
+
+| Observer | Visible Information | Controls & Honest Boundaries |
+| --- | --- | --- |
+| **Public Chain Observer** | Token launches, swaps, approvals, ordinary transfers, Hinkal pool deposits/payouts, timestamps, amounts, TaxToken9 recipient addresses | Embedded wallets isolate trading activity from an external login wallet, and Hinkal removes the direct on-chain edge between funding and trading addresses. Timing, amounts, and post-funding behavior can still correlate addresses. |
+| **Privy (Auth & Embedded Wallets)** | Login identity (email or external wallet), linked embedded HD wallets, wallet RPC/signing session metadata | External login wallets never silently become the 0xcat trading address. Private key export is explicit, per-wallet, and disabled in read-only preview builds. |
+| **Hinkal (Private Send)** | Sender address, recipient address, BNB amount, order ID, session/order signatures | Browser checks attestation, pinned image digest, signed replies, nonce, value, and pool destination before deposit. Treat Hinkal availability, contracts, and payout execution as explicit trust dependencies. |
+| **0xcat BFF & Four.meme** | During launch preparation only: login signature, temporary Four.meme access token (handled in memory by BFF, never persisted), logo PNG, token metadata/links, template parameters | Same-origin & JSON checks enforced; BFF concurrency capped (`5` concurrent issuance requests, `24` concurrent market/quote reads); request bodies, auth headers, and query strings must stay out of server logs. |
+| **BSC RPC & DEX Screener** | Market snapshots, token/quote reads, wallet RPC calls, broadcast transactions, IP/timing | Display-only market and DEX prices never enter order construction. Quotes, venues, taxes, allowances, and simulations are verified through the wallet provider before submission. |
+| **Shared Device / Local Browser** | Watchlists, quick-buy presets, wallet display names/hidden flags, opt-in local trade history (`<= 200` finished txs + pending + `<= 20` imported tokens), Hinkal order references, explicit tab-scoped `sessionStorage` issuance draft checkpoints | All browser storage is **unencrypted** and scoped to browser + origin. Trade history stays in the current tab by default unless explicitly opted in (`记住记录 → 开启本机保存`). Clearing ordinary history does not erase separate Hinkal order references. Draft checkpoints exclude signatures, nonces, and reviews. Do not enable persistent storage on shared devices. |
+
+### A.4 Execution Safety & Interruption Recovery
+
+- **Display vs. execution isolation:** Market board and DEX Screener numbers are display-only. Signed-in trades re-read chain ID (`56`), active embedded account, venue (`Classic` / `OpenFour` / `PCS V2`), tax rate, quote, simulation, and gas via the wallet provider. Orders expire after `30s` (PCS V2 swaps also carry a `180s` block-timestamp deadline).
+- **Exact approval & no silent replay:** A sell that needs approval submits an exact-amount approval (budgeting `250,000` gas for the subsequent swap before signing), then re-checks account, venue, allowance, tax, quote, and gas while preserving the original price floor and expiry. Reloading or closing the tab never auto-resumes a trade or repeats a payment. Users can inspect remaining allowance read-only (`核对剩余额度`) against the original approval transaction before deciding whether to quote a new sale.
+- **Receipt-based accounting (fail-closed):** Pending hashes poll for 3 confirmations while connected. Taxed Classic fills and issuance first buys enter cost basis (`settledFill`) only when the market event and ERC-20 transfer quantity match the wallet's exact block-to-block BNB delta after removing gas; unsupported historical reads, unrelated cash flows, or mismatches leave cost explicitly marked unknown (`costMessage`) rather than guessing P&L.
+- **Interrupted launches & private orders:** Pending or unverified token launches recover on `#/issue` with explicit storage warnings and require manual confirmation (`我已核对，返回编辑`) before unlocking the form when no creation event matched. Hinkal orders display stage-specific non-duplication guidance (`paymentGuidance`) and require re-authenticating with the original paying wallet to query status after reload.
+
+### A.5 Verification Status, Known Limitations & Prior Work (0xcat)
+
+- **Verified on BSC Mainnet (real funds):**
+  - Untaxed Four.meme Classic launch (`0XCATQA`, zero presale, zero deploy fee), buy (`0.002 BNB`), exact approval, full sale, zero remaining token balance & allowance, receipt recovery.
+  - One Hinkal outbound private payout (`0.001 BNB` received) with post-reload re-authenticated status verification.
+- **Verified via authenticated official signing + read-only BSC simulation (no broadcast, zero BNB spent):**
+  - Taxed Classic (`TaxToken9`, 2% buy / 3% sell) and OpenFour Creator Incentives (`presetId = 1778027615724`) through creation, buy, exact approval, full sale, and zero ending balance/allowance.
+- **Verified on isolated local BSC forks & automated suites:**
+  - `17` unit/component test suites (`111` tests), TypeScript typecheck, full spot & read-only review builds.
+  - `9` fork venue checks (Classic, OpenFour, PCS V2 × buy / approve / sell), `--browser-only --recovery` (zero-balance onboarding, slow-quote retry, wallet-scoped draft checkpoints, forced approval interruption + allowance check + manual sale, fixture Classic/OpenFour/missing launch recovery, fixture pending Hinkal recovery), `--funds` (BNB & WBNB transfer checks), `--standard --roundtrip`, `--issue --roundtrip`, and `--hinkal` (live Hinkal quote/attestation + local fork deposit).
+  - Live deployment read-only smoke probe (`check:spot`, 7 GET endpoints).
+- **Still unverified on BSC Mainnet (explicitly disclosed):**
+  - Mainnet broadcast and live settlement of taxed Classic and OpenFour Creator Incentives launches (including post-migration fee distribution).
+  - Mainnet end-to-end receipt of external-wallet Hinkal **inbound** funding (`隐私充值`).
+  - Independent real-device mobile matrix (iOS Safari, Android Chrome, in-app wallet browsers) and external security audit.
+- **Misuse risks & mitigations:**
+  - *Duplicate spending on uncertain UI state*: Mitigated by disabling auto-retry/auto-resume across reloads, locking launch forms during pending/unverified states, and providing explicit read-only verification entry points (`BscScan`, `核对剩余额度`, Hinkal status re-query).
+  - *Browsing/API abuse*: Mitigated by strict same-origin + JSON checks on issuance POSTs, bounded server concurrency (`5` issuance / `24` market), read-only preview mode (`REVIEW_ONLY=1` / `build:review` returning HTTP 405 on writes), and HMAC-signed icon proxy URLs.
+  - *Shared-device leakage*: Mitigated by tab-only default trade history, explicit opt-in consent before writing to `localStorage`, and hashed storage keys.
+- **Prior work vs. new work:**
+  - *Reused ecosystem & prior work*: Four.meme Classic V2 & TaxToken8/9 contracts/APIs, OpenFour Core/Registry/Tools & Creator Incentives preset, PancakeSwap V2 Router/Factory, Privy embedded/HD wallets, Hinkal Private Send & Confidential Space attestation, DEX Screener sampled market API, `viem`, `lightweight-charts`, and the earlier `0xFour V3` testnet contracts/circuits/SDK retained under `/#/legacy`.
+  - *New in 0xcat*: Unified BSC mainnet market/detail/quote app & standalone Node BFF (`apps/web/server/*`), multi-venue wallet-side quoting/simulation/exact-approval execution (`orders.ts`, `classicQuote.ts`), dual-engine Classic + OpenFour launch studio with strict calldata/template/event verification (`issue.ts`, `openIssue.ts`, `launchSettings.ts`, `issueDraft.ts`), receipt-based reconciled portfolio accounting (`portfolio.ts`, `history.ts`), attested browser-side Hinkal integration (`hinkal.ts`, `privateHistory.ts`), recovery UX, and isolated Anvil fork & release-check tooling.
+
+---
+
+## Part B · 0xFour V3 (Legacy Testnet & Partner Kit · `/#/legacy`)
+
 ## 1. What Stays Private vs. What Stays Public
 
 0xFour V3 is a **Launch-Only Private Fair Launch** layer. We make only mathematically verifiable, on-chain auditable claims:

@@ -1,4 +1,93 @@
-# 0xFour V3 — Deployment & Live Verification Runbook
+# Deployment & Live Verification Runbook
+
+> **Two Deployment Targets:** Use **Part A** for the current **0xcat** BSC Mainnet web app and same-origin `/api/spot/` BFF (Railway standalone container or protected Vercel read-only preview). Use **Part B** only for the retained **0xFour V3** BSC Testnet legacy service and partner kit (`/#/legacy`).
+
+---
+
+## Part A · 0xcat (BSC Mainnet, Chain 56)
+
+### A.1 Architecture
+
+0xcat runs as a single standalone Node 24 container (`Dockerfile` + `railway.json`) that serves both the built SPA (`apps/web/dist`) and the same-origin `/api/spot/` BFF (`apps/web/server/start.ts` + `app.ts`):
+
+- **No database, keeper, relayer key, or transaction signer key is required.** All trades, transfers, and launches are signed client-side in the user's selected embedded wallet (or external paying wallet for Hinkal inbound funding).
+- **Issuance region note:** During testing, Four.meme's `public/config` returned HTTP 403 to a US-East Vercel serverless function while succeeding from a **Southeast Asia (Singapore)** Railway instance. Always verify `/api/spot/issue` and `/api/spot/issue/openfour` from the target hosting region before enabling writes.
+
+### A.2 Full Standalone Deployment (Docker / Railway)
+
+`Dockerfile` builds `@0xfour/sdk`, `@0xfour/openfour-widget`, and `@0xfour/web` (`build:spot`, skipping legacy Circom circuits), then starts `pnpm --filter @0xfour/web serve` with `SERVE_STATIC=1` on port `8790` (or Railway's injected `PORT`).
+
+| Variable | Required | Scope | Notes |
+| --- | --- | --- | --- |
+| `VITE_PRIVY_APP_ID` | Yes (build arg & env) | Public (browser) | Configure the exact deployment origin in the Privy dashboard. Enable email + external EVM wallet sign-in and automatic EVM embedded wallet creation. |
+| `BSC_MARKET_RPC` | Optional | Server only | Primary BSC mainnet RPC URL; falls back to public BSC endpoints (`publicnode`, `thirdweb`). |
+| `CAT_ICON_SIGNING_KEY` | Recommended (multi-instance) | Server only (32-byte random secret) | HMAC key for `/api/spot/icon/*` proxy URLs. Never prefix with `VITE_`. |
+| `PORT` / `HOST` | Auto (`8790` / `0.0.0.0`) | Server only | Set automatically by Railway (`railway.json` checks `/api/spot/health`). |
+| `SERVE_STATIC` | `1` (set in Dockerfile) | Server only | Serves `apps/web/dist` alongside `/api/spot/` (`no-cache` for `index.html`, immutable cache for `/assets/*`). |
+| `REVIEW_ONLY` | Optional (`1` for read-only) | Server only | Routes `/api/spot/` through `server/review.ts`, rejecting write endpoints with HTTP 405. |
+
+**Operational safeguards (when running behind a reverse proxy):**
+- Preserve original `Host` and `Origin` headers (issuance POST routes enforce strict same-origin checks).
+- Keep request bodies, auth headers, and query strings out of access/application logs.
+- Built-in in-process concurrency limits return HTTP `429` above `5` concurrent issuance requests or `24` concurrent market/quote reads.
+- Keep prior hashed `/assets/*` available during rolling deploys and serve `index.html` with `no-cache` revalidation.
+
+### A.3 Post-Deploy Verification (`check:spot`) & Rollback
+
+Wait until the hosting dashboard shows the expected commit as `ACTIVE`, then run the read-only 7-endpoint verification script:
+
+```bash
+pnpm --filter @0xfour/web check:spot https://0xfour-production.up.railway.app
+```
+
+- Uses **only public GET requests** (no login, signature, wallet, or transaction).
+- Checks: `/api/spot/health`, `/api/spot/markets` freshness, `/api/spot/dex` completeness & freshness, `/api/spot/issue` (Classic BNB terms), `/api/spot/issue/openfour` (Creator Incentives preset `1778027615724`), `/api/spot/token/<sample>`, and `/api/spot/quote/<sample>?side=buy&amount=0.002`.
+- Each failed probe retries once after `1.5s` and sets a non-zero exit code if it still fails. Pass an optional second argument to check another supported BSC token address.
+
+**Rollback discipline:**
+1. If `check:spot` fails after a release, compare the failing upstream dependency (BSC RPC, Four.meme, DEX Screener) against the previous release before rolling back.
+2. Restore the last known working deployment while **keeping the exact same hostname and Privy allowed origins** so users do not lose origin-scoped local records or Hinkal order references.
+3. Re-run `check:spot` and verify a read-only wallet session after rollback. Never replay a user's transaction to test recovery.
+
+### A.4 Protected Read-Only Preview (Vercel `0xcat-stage-a`)
+
+For read-only demos with all writes, orders, transfers, issuance POSTs, key export, and legacy routes disabled:
+
+```bash
+stage=$(mktemp -d)
+vercel link --cwd "$stage" --project 0xcat-stage-a --yes
+pnpm --filter @0xfour/web build:review "$stage"
+vercel deploy --cwd "$stage" --prebuilt --environment preview --yes
+```
+
+Verify after deploy:
+- Keep Vercel Authentication enabled (anonymous `/` and `/api/spot/markets` must require auth).
+- Set `CAT_ICON_SIGNING_KEY` only in Preview server env (never `VITE_`).
+- Confirm `POST /api/spot/issue/nonce` and `POST /api/spot/issue/prepare` return HTTP `405`.
+
+### A.5 Local Development & Isolated Verification
+
+```bash
+pnpm install --frozen-lockfile
+pnpm --filter @0xfour/sdk build
+pnpm --filter @0xfour/openfour-widget build
+pnpm --filter @0xfour/web exec vite --host 127.0.0.1 --port 3100
+```
+
+Use a distinct explicit `--port` for each concurrent Vite dev server (dependency caches isolate by port). Before pushing releases, run:
+
+```bash
+pnpm --filter @0xfour/web typecheck
+pnpm --filter @0xfour/web test
+pnpm --filter @0xfour/web build:spot
+pnpm --filter @0xfour/web build:review
+pnpm --filter @0xfour/web test:spot:fork --browser
+pnpm --filter @0xfour/web test:spot:fork --browser-only --recovery
+```
+
+---
+
+## Part B · 0xFour V3 (Legacy Testnet & Partner Kit · `/#/legacy`)
 
 Two deployable pieces:
 

@@ -59,7 +59,7 @@ pnpm --filter @0xfour/web exec vite --host 127.0.0.1 --port 3100
 
 Run `pnpm --filter @0xfour/web check:spot https://0xfour-production.up.railway.app` after the hosting dashboard shows the expected commit as active. Replace the origin for a different full deployment. An optional second argument selects another supported BSC token. The check uses only public GET requests. It checks server health, freshness of the market and DEX samples, Classic and OpenFour configurations, token details and a sample buy quote. A failed probe retries once and sets a nonzero exit status if it still fails. No login, signature or transaction is requested.
 
-If a check fails after a release, compare the failing dependency against the previous release before restoring a known working deployment. Keep the same hostname and allowed origins so users can recover local records. Check a wallet session and the seven reads again after rollback. Never replay a user's transaction to test recovery.
+If a check fails after a release, compare the failing dependency against the previous release before restoring a known working deployment. Keep the same hostname and allowed origins so users can recover local records. Check a wallet session and the seven reads again after rollback. Never replay a user's transaction to test recovery. See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for the full 0xcat deployment runbook and [docs/PRIVACY_AND_THREAT_MODEL.md](./docs/PRIVACY_AND_THREAT_MODEL.md) for the 0xcat mainnet privacy and threat model.
 
 ### Serving the login flow
 
