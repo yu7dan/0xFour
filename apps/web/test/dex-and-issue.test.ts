@@ -7,7 +7,7 @@ import { createBoard, matchPoints, parsePoint, getIcon } from "../server/dex.ts"
 import { marketApi } from "../server/market.ts";
 import {
   needsFunding,
-  sameTerms,
+  sameFees,
   creationCall,
   validateDraft,
   publishedPlan,
@@ -213,15 +213,16 @@ function withTemplate(word: string) {
 }
 const taxedReply = withTemplate(addr.slice(2) + "004150028550020100002400");
 describe("Classic template and tax rules", () => {
-  it("requires BNB for gas before requesting authentication and detects target-only changes", () => {
+  it("requires BNB for gas and distinguishes fee changes from graduation target updates", () => {
     expect(needsFunding(undefined, "0")).toBe(false);
     expect(needsFunding(0n, "0")).toBe(true);
     expect(needsFunding(parseEther("0.01"), "0.01")).toBe(true);
     expect(needsFunding(parseEther("0.02"), "0.01")).toBe(false);
     expect(needsFunding(0n, "invalid")).toBe(false);
-    expect(sameTerms(undefined, terms)).toBe(false);
-    expect(sameTerms(terms, { ...terms, target: "99" })).toBe(false);
-    expect(sameTerms(terms, { ...terms })).toBe(true);
+    expect(sameFees(undefined, terms)).toBe(false);
+    expect(sameFees(terms, { ...terms, target: "99" })).toBe(true);
+    expect(sameFees(terms, { ...terms, feeBuy: "0.02" })).toBe(false);
+    expect(() => creationCall(draft, { ...terms, target: "99" }, reply)).toThrow();
   });
   it("checks the creator type, anti-sniper, founder, thresholds and both rates before signing", () => {
     expect(creationCall(taxable, terms, taxedReply).requestId).toBe("55");
@@ -334,6 +335,23 @@ describe("Four.meme issuance", () => {
       const upstream = vi.fn(async (url: string, init: RequestInit) => {
         expect(url.startsWith("https://four.meme/meme-api/v1/")).toBe(true);
         expect(init.redirect).toBe("error");
+        expect(new Headers(init.headers).get("meme-network-code")).toBe("0");
+        if (url.endsWith("/nonce/generate")) {
+          expect(JSON.parse(String(init.body))).toEqual({
+            accountAddress: account.address,
+            networkCode: 0,
+            verifyType: "LOGIN",
+          });
+          return Response.json({ code: 0, data: nonce });
+        }
+        if (url.endsWith("/login/dex")) {
+          expect(JSON.parse(String(init.body)).verifyInfo).toEqual({
+            address: account.address,
+            networkCode: 0,
+            signature,
+            verifyType: "LOGIN",
+          });
+        }
         if (url.endsWith("/create")) {
           const body = JSON.parse(String(init.body));
           expect(body.raisedToken).toEqual(plan);
@@ -374,14 +392,21 @@ describe("Four.meme issuance", () => {
             headers: { "Content-Type": "application/json", origin: from },
             body: JSON.stringify({ account, nonce, signature, draft: selected, terms: selectedTerms }),
           });
+        const requested = await remote(origin + "/api/spot/issue/nonce", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", origin },
+          body: JSON.stringify({ account: account.address }),
+        });
+        expect(await requested.json()).toEqual({ nonce });
+        upstream.mockClear();
         expect((await send(account.address, "https://foreign.invalid")).status).toBe(403);
         expect((await send(account.address, "null")).status).toBe(403);
         expect((await send(addr)).status).toBe(422);
         expect(upstream).not.toHaveBeenCalled();
-        expect((await send(account.address, origin, { ...terms, target: "99" })).status).toBe(422);
+        expect((await send(account.address, origin, { ...terms, feeBuy: "0.02" })).status).toBe(422);
         expect(upstream).toHaveBeenCalledTimes(1);
         upstream.mockClear();
-        const r = await send(account.address);
+        const r = await send(account.address, origin, { ...terms, target: "99" });
         expect(await r.json()).toEqual({ ...expected, terms });
         expect(upstream).toHaveBeenCalledTimes(4);
       } finally {

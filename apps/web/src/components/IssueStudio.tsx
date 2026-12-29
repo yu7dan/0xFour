@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { formatEther, toHex, type Hex } from "viem";
 import { reader, checkAccount, prepareCreation, OrderError, type CreationReview } from "../lib/orders.js";
 import {
-  sameTerms,
+  sameFees,
   previewTerms,
   needsFunding,
   creationCall,
@@ -203,14 +203,6 @@ export function IssueStudio({ active }: { active: boolean }) {
       signal.throwIfAborted();
       setBalance(latest);
       if (needsFunding(latest, draft.preSale)) throw new OrderError("请为首购和网络费预留 BNB。");
-      stage("正在核对发行模板…");
-      const current = await api<Terms>("", signal);
-      signal.throwIfAborted();
-      if (!sameTerms(current, terms)) {
-        setTerms(current);
-        throw new IssueError("Four.meme 已更新发行条件，请核对新的毕业目标和费率。");
-      }
-      stage("正在获取 Four.meme 验证消息…");
       await checkAccount(session);
       const { nonce } = await api<{ nonce: string }>("/nonce", signal, { account: session.account });
       await checkAccount(session);
@@ -234,10 +226,7 @@ export function IssueStudio({ active }: { active: boolean }) {
         terms,
       });
       signal.throwIfAborted();
-      if (!sameTerms(reply.terms, terms)) {
-        reload((n) => n + 1);
-        throw new IssueError("费率或毕业目标有变化，请核对最新模板。");
-      }
+      if (!sameFees(reply.terms, terms)) throw new IssueError("官方费率已更新，请重新核对。");
       setTerms(reply.terms);
       stage("正在模拟发行并估算网络费…");
       const ready = await prepareCreation(session, creationCall(draft, reply.terms, reply));
@@ -245,7 +234,7 @@ export function IssueStudio({ active }: { active: boolean }) {
       clock(Date.now());
       setReview(ready);
     } catch (e) {
-      if (!signal.aborted && e instanceof IssueError && e.message.includes("毕业目标已更新"))
+      if (!signal.aborted && e instanceof IssueError && e.message.includes("官方费率已更新"))
         reload((n) => n + 1);
       if (!signal.aborted)
         warn(

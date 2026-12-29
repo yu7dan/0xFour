@@ -29,8 +29,8 @@ export type Draft = LaunchSettings & {
 };
 export type Terms = { target: string; feeBuy: string; feeSell: string };
 export class IssueError extends Error {}
-export function sameTerms(a: Terms | undefined, b: Terms | undefined) {
-  return !!a && !!b && a.target === b.target && a.feeBuy === b.feeBuy && a.feeSell === b.feeSell;
+export function sameFees(a: Terms | undefined, b: Terms | undefined) {
+  return !!a && !!b && a.feeBuy === b.feeBuy && a.feeSell === b.feeSell;
 }
 export function needsFunding(balance: bigint | undefined, firstBuy: string) {
   if (balance === undefined || !/^(0|[1-9]\d{0,2})(\.\d{1,18})?$/.test(firstBuy)) return false;
@@ -94,7 +94,7 @@ export function publishedPlan(data: unknown) {
     (r) =>
       r?.symbol === "BNB" &&
       r.nativeSymbol === "BNB" &&
-      r.networkCode === "BSC" &&
+      (r.networkCode === "BSC" || r.networkCode === 0 || r.networkCode === "0") &&
       r.status === "PUBLISH" &&
       r.platform === "MEME" &&
       r.symbolAddress?.toLowerCase() === wbnb.toLowerCase() &&

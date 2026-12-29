@@ -2,7 +2,7 @@ import { isAddress, verifyMessage, type Hex } from "viem";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   publishedPlan,
-  sameTerms,
+  sameFees,
   loginMessage,
   validateDraft,
   IssueError,
@@ -12,27 +12,35 @@ import {
 
 import { taxPayload } from "../src/lib/launchSettings.ts";
 const base = "https://four.meme/meme-api/v1/";
-async function official(path: string, body?: object, token?: string) {
+const bscNetworkCode = 0;
+const steps = {
+  "public/config": "读取发行模板",
+  "private/user/nonce/generate": "获取钱包验证消息",
+  "private/user/login/dex": "钱包登录",
+  "private/token/upload": "上传图片",
+  "private/token/create": "签发代币参数",
+};
+async function official(path: keyof typeof steps, body?: object, token?: string) {
   const form = body instanceof FormData;
   const response = await fetch(base + path, {
     method: body ? "POST" : "GET",
     redirect: "error",
     signal: AbortSignal.timeout(12000),
     headers: {
+      Accept: "application/json",
+      "meme-network-code": String(bscNetworkCode),
       ...(body && !form ? { "Content-Type": "application/json" } : {}),
       ...(token ? { "meme-web-access": token } : {}),
     },
     body: form ? body : body ? JSON.stringify(body) : undefined,
   });
   if (!response.ok)
-    throw new IssueError("Four.meme 暂时未接受请求（HTTP " + response.status + "）。请稍后再试。");
+    throw new IssueError(`Four.meme ${steps[path]}失败（HTTP ${response.status}）。`);
   const json = await response.json();
-  if (String(json?.code) !== "0" || !json.data)
-    throw new IssueError(
-      "Four.meme 未接受" +
-        (path.endsWith("create") ? "发行资料" : form ? "图片" : "登录请求") +
-        "，请重新检查。",
-    );
+  if (String(json?.code) !== "0" || !json.data) {
+    const code = /^-?\d{1,8}$/.test(String(json?.code)) ? `（代码 ${json.code}）` : "";
+    throw new IssueError(`Four.meme ${steps[path]}失败${code}。`);
+  }
   return json.data;
 }
 async function read(req: IncomingMessage) {
@@ -85,7 +93,7 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
       const nonce = await official("private/user/nonce/generate", {
         accountAddress: account,
         verifyType: "LOGIN",
-        networkCode: "BSC",
+        networkCode: bscNetworkCode,
       });
       loginMessage(nonce);
       return send(200, { nonce });
@@ -100,14 +108,12 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
     )
       throw new IssueError("钱包登录签名与当前地址不符。");
     const { plan, terms } = publishedPlan(await official("public/config"));
-    if (!sameTerms(data.terms, terms)) throw new IssueError("官方费率或毕业目标已更新，请刷新模板。");
+    if (!sameFees(data.terms, terms)) throw new IssueError("官方费率已更新，请重新核对。");
     const access = await official("private/user/login/dex", {
-      region: "WEB",
+      region: "OTHER",
       langType: "EN",
-      loginIp: "",
-      inviteCode: "",
-      verifyInfo: { address: account, networkCode: "BSC", signature, verifyType: "LOGIN" },
-      walletName: data.embedded ? "Privy" : "MetaMask",
+      verifyInfo: { address: account, networkCode: bscNetworkCode, signature, verifyType: "LOGIN" },
+      walletName: data.embedded ? "Privy" : "injected",
     });
     if (typeof access !== "string") throw new IssueError("无法完成 Four.meme 登录。");
     const image = new FormData();
