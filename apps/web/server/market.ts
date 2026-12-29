@@ -500,7 +500,7 @@ export async function marketApi(req: IncomingMessage, res: ServerResponse, next:
     res.statusCode = code;
     res.end(JSON.stringify(value));
   }
-  if (req.url.startsWith("/api/spot/issue")) return issueApi(req, res, req.url);
+  if (req.url.startsWith("/api/spot/issue")) return issueApi(req, res, req.url, rpc);
   if (req.method !== "GET") return send(405, { error: "method" });
   const { pathname, searchParams } = new URL(req.url, "http://localhost");
   if (pathname === "/api/spot/health") return send(200, { ok: true });

@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { isAddressEqual, type Hash } from "viem";
 import { parseFill } from "../lib/portfolio.ts";
 import { issuedToken } from "../lib/issue.js";
+import { issuedOpenToken } from "../lib/openIssue.js";
 import {
   executeTrade,
   reader,
@@ -35,7 +36,7 @@ type TradingContext = {
   editHistory: (s: Session, change: Change) => Promise<void>;
   signing: boolean;
   withWallet: <T>(s: Session, fn: () => Promise<T>) => Promise<T>;
-  sign: (s: Session, r: Review | CreationReview | TransferReview, signal: AbortSignal) => Promise<void>;
+  sign: (s: Session, r: Review | CreationReview | TransferReview, signal: AbortSignal) => Promise<Hash | void>;
 };
 const Context = createContext<TradingContext | null>(null);
 export function useTradingAccount() {
@@ -111,7 +112,7 @@ export function TradingAccount({ children }: { children: ReactNode }) {
         hash,
         action: r.action,
         token: r.action === "create" ? "" : r.token,
-        source: "venue" in r ? r.source : undefined,
+        source: r.action === "create" ? r.engine : "venue" in r ? r.source : undefined,
         tax: "venue" in r ? r.tax : undefined,
         intent: r.action === "transfer" ? transferId(r) : undefined,
         requestId: r.action === "create" ? r.requestId : undefined,
@@ -169,7 +170,8 @@ export function TradingAccount({ children }: { children: ReactNode }) {
             if (receipt.status !== "success") row.status = "failed";
             else if (!verified) row.status = "unverified";
             else if (a.action === "create") {
-              const token = issuedToken(receipt, session!.account, a.requestId ?? "");
+              const extract = a.source === "OpenFour" ? issuedOpenToken : issuedToken;
+              const token = extract(receipt, session!.account, a.requestId ?? "");
               if (token) row.token = token;
               else row.status = "unverified";
             } else if ((a.action === "buy" || a.action === "sell") && a.source) {
@@ -214,13 +216,11 @@ export function TradingAccount({ children }: { children: ReactNode }) {
         }
       });
     }
-    return withWallet(s, async () =>
-      record(
-        s,
-        r,
-        r.action === "transfer" ? await sendTransfer(s, r, signal) : await sendReviewed(s, r, signal),
-      ),
-    );
+    return withWallet(s, async () => {
+      const hash = r.action === "transfer" ? await sendTransfer(s, r, signal) : await sendReviewed(s, r, signal);
+      await record(s, r, hash);
+      return hash;
+    });
   }
   return (
     <Context.Provider

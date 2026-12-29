@@ -58,8 +58,10 @@ function cleanRow(input: unknown): Activity | undefined {
   )
     return;
   const row: Activity = { hash: id, action, token, time, status };
-  if (action === "create" && typeof requestId === "string" && /^\d{1,78}$/.test(requestId))
-    row.requestId = requestId;
+  if (action === "create") {
+    if (typeof requestId === "string" && /^\d{1,78}$/.test(requestId)) row.requestId = requestId;
+    if (source === "OpenFour") row.source = source;
+  }
   if (action === "transfer" && hash(intent)) row.intent = intent;
   if (action === "buy" || action === "sell" || action === "approve") {
     if (source === "Classic" || source === "OpenFour") row.source = source;

@@ -62,6 +62,7 @@ export interface Review extends Intent {
 }
 
 export class OrderError extends Error {}
+export class InsufficientOrderBnb extends OrderError {}
 function requireThat(ok: unknown, message: string): asserts ok {
   if (!ok) throw new OrderError(message);
 }
@@ -238,7 +239,7 @@ async function simulate(c: Client, from: Address, to: Address, data: Hex, value:
     c.getBalance({ address: from }),
   ]);
   if (approval) requireThat(answer && BigInt(answer) === 1n, "代币未确认授权。");
-  requireThat(balance >= value + gas * price, "BNB 余额不足以支付订单和预估 Gas。");
+  if (balance < value + gas * price) throw new InsufficientOrderBnb("BNB 余额不足以支付订单和预估 Gas。");
   return gas * price;
 }
 export async function prepareOrder(s: Session, o: Intent): Promise<Review> {
@@ -279,11 +280,8 @@ export async function prepareOrder(s: Session, o: Intent): Promise<Review> {
   // A sale cannot be simulated on the wallet RPC before allowance exists.
   // Use a disclosed reserve for preflight, then estimate the real sale after approval.
   const saleGasReserve = approval ? 250000n * (await client.getGasPrice()) : 0n;
-  if (approval)
-    requireThat(
-      (await client.getBalance({ address: account })) >= gasEstimate + saleGasReserve,
-      "BNB 不足以支付授权和预留的卖出网络费。",
-    );
+  if (approval && (await client.getBalance({ address: account })) < gasEstimate + saleGasReserve)
+    throw new InsufficientOrderBnb("BNB 不足以支付授权和预留的卖出网络费。");
   await checkAccount(s);
   return {
     ...o,
@@ -303,26 +301,28 @@ export async function prepareOrder(s: Session, o: Intent): Promise<Review> {
 // Creation retains an independent, explicit review.
 export interface CreationReview {
   action: "create";
+  engine?: "OpenFour";
   requestId: string;
   value: bigint;
   data: Hex;
   created: number;
   account: Address;
-  recipient: typeof manager;
+  recipient: typeof manager | typeof core;
   gasEstimate: bigint;
 }
 export async function prepareCreation(
   s: Session,
-  call: Pick<CreationReview, "requestId" | "value" | "data">,
+  call: Pick<CreationReview, "requestId" | "value" | "data" | "engine">,
 ): Promise<CreationReview> {
   await checkAccount(s);
-  const gasEstimate = await simulate(reader(s), s.account, manager, call.data, call.value, false);
+  const recipient = call.engine === "OpenFour" ? core : manager;
+  const gasEstimate = await simulate(reader(s), s.account, recipient, call.data, call.value, false);
   await checkAccount(s);
   return {
     ...call,
     action: "create",
     account: s.account,
-    recipient: manager,
+    recipient,
     created: Date.now(),
     gasEstimate,
   };
@@ -342,7 +342,8 @@ export async function sendReviewed(
   assertFresh();
   await checkAccount(s);
   const client = reader(s);
-  if (r.action === "create") requireThat(r.recipient === manager, "建币合约不匹配。");
+  if (r.action === "create")
+    requireThat(r.recipient === (r.engine === "OpenFour" ? core : manager), "建币合约不匹配。");
   else await checkVenue(client, r, await client.getBlockNumber());
   await simulate(client, s.account, r.recipient, r.data, r.value, r.action === "approve");
   await checkAccount(s);

@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { formatEther, parseEther } from "viem";
-import { balances, OrderError, prepareOrder, type Intent, type Review, type Session } from "../lib/orders.js";
+import {
+  balances,
+  InsufficientOrderBnb,
+  OrderError,
+  prepareOrder,
+  type Intent,
+  type Review,
+  type Session,
+} from "../lib/orders.js";
 import { actionLabel, stateLabel, useTradingAccount } from "./TradingAccount.js";
 import { Icon } from "./UI.js";
 
@@ -49,7 +57,7 @@ function Connected({
   const [funds, setFunds] = useState<Awaited<ReturnType<typeof balances>>>();
   const [review, setReview] = useState<Review>();
   const [error, warn] = useState("");
-  const [quoteError, failed] = useState("");
+  const [quoteError, failed] = useState<{ message: string; needsBnb: boolean }>();
   const op = useRef(false);
   const last = activities.find(
     (a) => a.token.toLowerCase() === token.toLowerCase() && a.action !== "transfer",
@@ -80,7 +88,7 @@ function Connected({
   // used for execution, so price limits cannot drift while waiting for approval.
   useEffect(() => {
     setReview(undefined);
-    failed("");
+    failed(undefined);
     if (!valid || waiting || signing || shortToken || shortBnb) return;
     let alive = true;
     let timer: number;
@@ -90,12 +98,12 @@ function Connected({
         if (alive) {
           setReview(next);
           tick(Date.now());
-          failed("");
+          failed(undefined);
         }
       } catch (e) {
         if (alive) {
           setReview(undefined);
-          failed(describe(e, false));
+          failed({ message: describe(e, false), needsBnb: e instanceof InsufficientOrderBnb });
         }
       }
       if (alive) timer = window.setTimeout(refresh, 12000);
@@ -216,7 +224,7 @@ function Connected({
       )}
       {quoteError && (
         <small role="alert" className="cat-bad">
-          {quoteError}
+          {quoteError.message}
         </small>
       )}
       {error && (
@@ -224,12 +232,12 @@ function Connected({
           {error}
         </small>
       )}
-      {shortBnb && !waiting && !shortToken ? (
+      {(shortBnb || quoteError?.needsBnb) && !waiting && !shortToken ? (
         <>
-          <small>
-            {buy ? "余额不足以支付买入金额并预留网络费。" : "授权与卖出需要 BNB 支付网络费。"}{" "}
-            公开充值可能关联地址。
-          </small>
+          {shortBnb && !quoteError?.needsBnb && (
+            <small>{buy ? "余额不足以支付买入金额并预留网络费。" : "授权与卖出需要 BNB 支付网络费。"}</small>
+          )}
+          <small>公开充值可能关联地址。</small>
           <a className="cat-cta" href="#/wallet">
             去充值 BNB <Icon name="arrow-right" />
           </a>

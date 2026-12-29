@@ -32,9 +32,9 @@ export class IssueError extends Error {}
 export function sameFees(a: Terms | undefined, b: Terms | undefined) {
   return !!a && !!b && a.feeBuy === b.feeBuy && a.feeSell === b.feeSell;
 }
-export function needsFunding(balance: bigint | undefined, firstBuy: string) {
+export function needsFunding(balance: bigint | undefined, firstBuy: string, fee = 0n) {
   if (balance === undefined || !/^(0|[1-9]\d{0,2})(\.\d{1,18})?$/.test(firstBuy)) return false;
-  return balance <= parseEther(firstBuy);
+  return balance <= parseEther(firstBuy) + fee;
 }
 const validLink = (link: string, hosts?: string[]) => {
   if (!link) return true;

@@ -1,4 +1,4 @@
-import { isAddress, verifyMessage, type Hex } from "viem";
+import { isAddress, parseAbi, verifyMessage, type Abi, type Hex, type PublicClient } from "viem";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   publishedPlan,
@@ -9,7 +9,16 @@ import {
   creationCall,
   type Draft,
 } from "../src/lib/issue.ts";
-
+import { core, tools } from "../src/lib/bsc.ts";
+import {
+  emptyModuleParams,
+  openCreationCall,
+  openIssueTerms,
+  sameOpenTerms,
+  standardPreset,
+  standardTags,
+  type OpenIssueTerms,
+} from "../src/lib/openIssue.ts";
 import { taxPayload } from "../src/lib/launchSettings.ts";
 const base = "https://four.meme/meme-api/v1/";
 const bscNetworkCode = 0;
@@ -19,10 +28,25 @@ const steps = {
   "private/user/login/dex": "钱包登录",
   "private/token/upload": "上传图片",
   "private/token/create": "签发代币参数",
+  "public/token_template/search": "读取 OpenFour 模板目录",
+  "public/token_template/config": "读取 OpenFour 募集设置",
+  "private/token_template/token/create": "签发 OpenFour 代币参数",
 };
+const descriptor = "(string name,string abiType,uint8 decimals,bool optional,string title,string defaultValue,string hint,string minValue,string maxValue)";
+const schema = `(string kind,uint8 version,${descriptor}[] params)` as const;
+const openAbi = parseAbi([
+  "function registry() view returns (address)",
+  "function isPresetCreateEnabled(uint256 presetId) view returns (bool)",
+  "function encodePresetTags(uint256 presetId) view returns (bytes)",
+]);
+const schemaAbi = parseAbi([
+  `function getPresetEncodeSchemas(uint256 presetId) view returns (${schema}, ${schema}, ${schema}, ${schema}, ${schema}, ${schema})`,
+] as readonly string[]) as Abi;
 async function official(path: keyof typeof steps, body?: object, token?: string) {
   const form = body instanceof FormData;
-  const response = await fetch(base + path, {
+  const endpoint = new URL(path, base);
+  if (path === "public/token_template/config") endpoint.searchParams.set("templateId", String(standardPreset));
+  const response = await fetch(endpoint.href, {
     method: body ? "POST" : "GET",
     redirect: "error",
     signal: AbortSignal.timeout(12000),
@@ -43,6 +67,27 @@ async function official(path: keyof typeof steps, body?: object, token?: string)
   }
   return json.data;
 }
+
+type Chain = Pick<PublicClient, "readContract">;
+async function standardOpenPlan(chain: Chain) {
+  const args = [BigInt(standardPreset)] as const;
+  const [catalog, config, registry, schemas, tags] = await Promise.all([
+    official("public/token_template/search", { sort: "LAST" }),
+    official("public/token_template/config"),
+    chain.readContract({ address: core, abi: openAbi, functionName: "registry" }),
+    chain.readContract({ address: tools, abi: schemaAbi, functionName: "getPresetEncodeSchemas", args }),
+    chain.readContract({ address: tools, abi: openAbi, functionName: "encodePresetTags", args }),
+  ]);
+  if (
+    tags !== standardTags ||
+    !Array.isArray(schemas) || schemas.length !== 6 ||
+    !schemas.every((part) => Array.isArray(part?.params) && part.params.length === 0) ||
+    !(await chain.readContract({ address: registry, abi: openAbi, functionName: "isPresetCreateEnabled", args }))
+  )
+    throw new IssueError("OpenFour 标准模板的链上配置已变更，暂无法发行。");
+  return openIssueTerms(catalog, config);
+}
+
 async function read(req: IncomingMessage) {
   const bytes: Buffer[] = [];
   let n = 0;
@@ -66,7 +111,7 @@ function sameOrigin(origin: string | undefined, host: string | undefined) {
   }
 }
 let active = 0;
-export async function issueApi(req: IncomingMessage, res: ServerResponse, path: string) {
+export async function issueApi(req: IncomingMessage, res: ServerResponse, path: string, chain: Chain) {
   function send(status: number, data: unknown) {
     res.statusCode = status;
     res.end(JSON.stringify(data));
@@ -79,11 +124,13 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
       const { terms } = publishedPlan(await official("public/config"));
       return send(200, terms);
     }
+    if (path === "/api/spot/issue/openfour" && req.method === "GET")
+      return send(200, await standardOpenPlan(chain));
     if (
       req.method !== "POST" ||
       !sameOrigin(req.headers.origin, req.headers.host) ||
       !req.headers["content-type"]?.startsWith("application/json") ||
-      !["/api/spot/issue/nonce", "/api/spot/issue/prepare"].includes(path)
+      !["/api/spot/issue/nonce", "/api/spot/issue/prepare", "/api/spot/issue/openfour/prepare"].includes(path)
     )
       return send(403, { error: "请从本站发起请求。" });
     const data = await read(req);
@@ -107,8 +154,13 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
       !(await verifyMessage({ address: account, message: loginMessage(data.nonce), signature }))
     )
       throw new IssueError("钱包登录签名与当前地址不符。");
-    const { plan, terms } = publishedPlan(await official("public/config"));
-    if (!sameFees(data.terms, terms)) throw new IssueError("官方费率已更新，请重新核对。");
+    const open = path === "/api/spot/issue/openfour/prepare";
+    const classic = open ? undefined : publishedPlan(await official("public/config"));
+    const openTerms = open ? await standardOpenPlan(chain) : undefined;
+    if (classic && !sameFees(data.terms, classic.terms)) throw new IssueError("官方费率已更新，请重新核对。");
+    if (openTerms && !sameOpenTerms(data.terms as OpenIssueTerms, openTerms))
+      throw new IssueError("OpenFour 模板参数已更新，请重新核对。");
+    if (open && draft.tax !== null) throw new IssueError("此 OpenFour 模板为无项目税发行。");
     const access = await official("private/user/login/dex", {
       region: "OTHER",
       langType: "EN",
@@ -125,20 +177,41 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
     const imgUrl = await official("private/token/upload", image, access);
     if (typeof imgUrl !== "string" || !/^https:\/\/(static\.)?four\.meme\//.test(imgUrl))
       throw new IssueError("官方图片上传失败。");
+    const profile = {
+      name,
+      shortName: symbol,
+      desc,
+      imgUrl,
+      ...(webUrl ? { webUrl } : {}),
+      ...(twitterUrl ? { twitterUrl } : {}),
+      ...(telegramUrl ? { telegramUrl } : {}),
+      ...(draft.deboxUrl ? { deboxUrl: draft.deboxUrl } : {}),
+      label: draft.label,
+      feePlan: draft.feePlan,
+    };
+    if (openTerms) {
+      const signed = await official("private/token_template/token/create", {
+        ...profile,
+        templateId: openTerms.presetId,
+        symbol: "BNB",
+        raisedAmount: openTerms.target,
+        totalSupply: openTerms.supply,
+        saleAmount: openTerms.sale,
+        presaleQuote: preSale,
+        initParams: emptyModuleParams,
+      }, access);
+      const reply = Array.isArray(signed) && signed.length === 1 ? signed[0] : undefined;
+      openCreationCall(draft, openTerms, reply);
+      return send(200, { createArg: reply.createArg, signature: reply.signature, terms: openTerms });
+    }
+    if (!classic) throw Error();
+    const { plan, terms } = classic;
     const reply = await official(
       "private/token/create",
       {
-        name,
-        shortName: symbol,
-        desc,
-        imgUrl,
-        ...(webUrl ? { webUrl } : {}),
-        ...(twitterUrl ? { twitterUrl } : {}),
-        ...(telegramUrl ? { telegramUrl } : {}),
-        ...(draft.deboxUrl ? { deboxUrl: draft.deboxUrl } : {}),
+        ...profile,
         preSale,
         launchTime: Date.now(),
-        label: draft.label,
         symbol: plan.symbol,
         raisedAmount: Number(terms.target),
         totalSupply: Number(plan.totalAmount),
@@ -150,7 +223,6 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
         clickFun: false,
         rushMode: false,
         onlyMPC: false,
-        feePlan: draft.feePlan,
         ...(draft.tax ? { tokenTaxInfo: taxPayload(draft.tax) } : {}),
         raisedToken: plan,
       },

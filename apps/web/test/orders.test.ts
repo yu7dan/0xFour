@@ -5,12 +5,14 @@ import {
   encodeFunctionData,
   erc20Abi,
   parseEther,
+  toHex,
   zeroAddress,
   type EIP1193Provider,
 } from "viem";
 import { abi, manager, helper } from "../src/lib/bsc.js";
 import {
   executeTrade,
+  InsufficientOrderBnb,
   prepareOrder,
   sendReviewed,
   withSlippage,
@@ -40,6 +42,7 @@ function setup() {
     revert: false,
     send: vi.fn(() => hash),
     cost: parseEther("0.01"),
+    bnb: parseEther("1"),
   };
   const provider = {
     request: async ({ method, params }: { method: string; params: any[] }) => {
@@ -57,7 +60,7 @@ function setup() {
         case "eth_gasPrice":
           return "0x3b9aca00";
         case "eth_getBalance":
-          return "0xde0b6b3a7640000";
+          return toHex(state.bnb);
         case "eth_estimateGas":
           if (state.revert) throw Error("reverted");
           return "0x186a0";
@@ -147,6 +150,14 @@ describe("wallet-side mainnet orders", () => {
     expect(state.send).not.toHaveBeenCalled();
     await expect(sendReviewed(s, r, new AbortController().signal)).resolves.toBe(hash);
     expect(state.send).toHaveBeenCalledTimes(1);
+  });
+  it("identifies BNB needed for gas even when the order value itself fits in the wallet", async () => {
+    const { s, state } = setup();
+    state.bnb = state.cost + 1n;
+    await expect(prepareOrder(s, intent)).rejects.toBeInstanceOf(InsufficientOrderBnb);
+    state.bnb = 100000n * 1000000000n;
+    await expect(prepareOrder(s, { ...intent, buy: false })).rejects.toBeInstanceOf(InsufficientOrderBnb);
+    expect(state.send).not.toHaveBeenCalled();
   });
   it("does not sign after cancellation, quote expiry, account or venue change or failed simulation", async () => {
     const { s, state } = setup();

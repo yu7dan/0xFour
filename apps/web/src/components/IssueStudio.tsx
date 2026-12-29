@@ -1,6 +1,6 @@
 import { reviewMode } from "../lib/review.js";
 import { useEffect, useRef, useState } from "react";
-import { formatEther, toHex, type Hex } from "viem";
+import { formatEther, parseEther, toHex, type Hex } from "viem";
 import { reader, checkAccount, prepareCreation, OrderError, type CreationReview } from "../lib/orders.js";
 import {
   sameFees,
@@ -13,6 +13,7 @@ import {
   type Draft,
   type Terms,
 } from "../lib/issue.js";
+import { openCreationCall, sameOpenTerms, type OpenIssueTerms } from "../lib/openIssue.js";
 import { useTradingAccount, stateLabel } from "./TradingAccount.js";
 import { Icon } from "./UI.js";
 
@@ -74,7 +75,9 @@ async function crop(file: File) {
 export function IssueStudio({ active }: { active: boolean }) {
   const { session, member, sign, withWallet, signing, activities, history } = useTradingAccount();
   const [draft, update] = useState(initial);
-  const [terms, setTerms] = useState<Terms>();
+  const [engine, chooseEngine] = useState<"Classic" | "OpenFour">("Classic");
+  const [plan, setPlan] = useState<Terms | OpenIssueTerms>();
+  const [termsError, setTermsError] = useState("");
   const [revision, reload] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busy, stage] = useState("");
@@ -83,20 +86,20 @@ export function IssueStudio({ active }: { active: boolean }) {
   const [balance, setBalance] = useState<bigint>();
   const [now, clock] = useState(Date.now);
   const ttl = review ? Math.max(0, Math.ceil((review.created + 30000 - now) / 1000)) : 0;
-  const [submitted, track] = useState("");
   const [trackedHash, setTrackedHash] = useState("");
   const request = useRef<AbortController | null>(null);
   const logoId = useRef(0);
   const lastAccount = useRef(session?.account);
-  const taxError = draft.tax && taxProblem(draft.tax);
+  const open = engine === "OpenFour";
+  const selectedDraft = open ? { ...draft, tax: null } : draft;
+  const terms = plan && !("presetId" in plan) ? plan : undefined;
+  const openTerms = plan && "presetId" in plan ? plan : undefined;
+  const createFee = openTerms ? parseEther(openTerms.createFee) : 0n;
+  const taxError = selectedDraft.tax && taxProblem(selectedDraft.tax);
   const pendingCreate = activities.find((a) => a.action === "create" && a.status === "pending");
-  const receipt =
-    activities.find(
-      (a) =>
-        a.action === "create" &&
-        ((submitted && a.requestId === submitted) || (trackedHash && a.hash === trackedHash)),
-    ) ?? pendingCreate;
-  const funding = needsFunding(balance, draft.preSale);
+  const receipt = activities.find((a) => a.action === "create" && a.hash === trackedHash) ?? pendingCreate;
+  const shownEngine = receipt ? receipt.source ?? "Classic" : engine;
+  const funding = needsFunding(balance, draft.preSale, createFee);
   useEffect(() => {
     setBalance(undefined);
     if (!active || !session) return;
@@ -127,18 +130,24 @@ export function IssueStudio({ active }: { active: boolean }) {
   useEffect(() => {
     const ctrl = new AbortController();
     setLoading(true);
-    setTerms(undefined);
-    const termsRequest = reviewMode ? previewTerms(ctrl.signal) : api<Terms>("", ctrl.signal);
+    setPlan(undefined);
+    setTermsError("");
+    const termsRequest = reviewMode
+      ? previewTerms(ctrl.signal)
+      : api<Terms | OpenIssueTerms>(open ? "/openfour" : "", ctrl.signal);
     termsRequest
       .then((data) => {
-        if (!ctrl.signal.aborted) setTerms(data);
+        if (!ctrl.signal.aborted) setPlan(data);
       })
-      .catch(() => {})
+      .catch((error: unknown) => {
+        if (!ctrl.signal.aborted)
+          setTermsError(error instanceof IssueError ? error.message : "暂时无法读取发行模板。");
+      })
       .finally(() => {
         if (!ctrl.signal.aborted) setLoading(false);
       });
     return () => ctrl.abort();
-  }, [revision]);
+  }, [revision, open]);
   useEffect(() => {
     stage("");
     // Preserve a manually entered recipient on first login. Never carry it between accounts.
@@ -149,7 +158,6 @@ export function IssueStudio({ active }: { active: boolean }) {
     }
     lastAccount.current = session?.account;
     setReview(undefined);
-    track("");
     setTrackedHash("");
     warn("");
     return () => {
@@ -191,18 +199,18 @@ export function IssueStudio({ active }: { active: boolean }) {
     }
   }
   async function prepare() {
-    if (reviewMode || !session || !terms || locked || signing) return;
+    if (reviewMode || !session || !plan || locked || signing) return;
     const c = (request.current = new AbortController()),
       signal = c.signal;
     warn("");
     try {
-      validateDraft(draft);
+      validateDraft(selectedDraft);
       stage("正在核对 BNB 余额…");
       await checkAccount(session);
       const latest = await reader(session).getBalance({ address: session.account });
       signal.throwIfAborted();
       setBalance(latest);
-      if (needsFunding(latest, draft.preSale)) throw new OrderError("请为首购和网络费预留 BNB。");
+      if (needsFunding(latest, draft.preSale, createFee)) throw new OrderError("请为发行、首购和网络费预留 BNB。");
       await checkAccount(session);
       const { nonce } = await api<{ nonce: string }>("/nonce", signal, { account: session.account });
       await checkAccount(session);
@@ -217,30 +225,43 @@ export function IssueStudio({ active }: { active: boolean }) {
       await checkAccount(session);
       signal.throwIfAborted();
       stage("正在上传图片并获取发行参数…");
-      const reply = await api<{ createArg: Hex; signature: Hex; terms: Terms }>("/prepare", signal, {
-        nonce,
-        account: session.account,
-        embedded: session.kind === "embedded",
-        signature,
-        draft: { ...draft, tax: draft.tax ? taxPayload(draft.tax) : null },
-        terms,
-      });
+      const reply = await api<{ createArg: Hex; signature: Hex; terms: Terms | OpenIssueTerms }>(
+        open ? "/openfour/prepare" : "/prepare",
+        signal,
+        {
+          nonce,
+          account: session.account,
+          embedded: session.kind === "embedded",
+          signature,
+          draft: { ...selectedDraft, tax: selectedDraft.tax ? taxPayload(selectedDraft.tax) : null },
+          terms: plan,
+        },
+      );
       signal.throwIfAborted();
-      if (!sameFees(reply.terms, terms)) throw new IssueError("官方费率已更新，请重新核对。");
-      setTerms(reply.terms);
+      let call;
+      if (open && "presetId" in reply.terms && sameOpenTerms(openTerms, reply.terms)) {
+        call = openCreationCall(selectedDraft, reply.terms, reply);
+      } else if (!open && !("presetId" in reply.terms) && sameFees(terms, reply.terms)) {
+        call = creationCall(selectedDraft, reply.terms, reply);
+      } else {
+        throw new IssueError("官方模板参数已更新，请重新核对。");
+      }
+      setPlan(reply.terms);
       stage("正在模拟发行并估算网络费…");
-      const ready = await prepareCreation(session, creationCall(draft, reply.terms, reply));
+      const ready = await prepareCreation(session, call);
       signal.throwIfAborted();
       clock(Date.now());
       setReview(ready);
     } catch (e) {
-      if (!signal.aborted && e instanceof IssueError && e.message.includes("官方费率已更新"))
+      if (!signal.aborted && e instanceof IssueError && e.message.includes("已更新，请重新核对"))
         reload((n) => n + 1);
       if (!signal.aborted)
         warn(
           e instanceof OrderError || e instanceof IssueError
             ? e.message
-            : "签名验证未完成或链上模拟失败。尚未发送交易，可重试。",
+            : (e as { code?: number })?.code === 4001
+              ? "已取消钱包签名。发行资料已保留。"
+              : "签名验证未完成或链上模拟失败。尚未发送交易，可重试。",
         );
     } finally {
       if (!signal.aborted) stage("");
@@ -252,11 +273,17 @@ export function IssueStudio({ active }: { active: boolean }) {
     stage("请在钱包确认发行交易…");
     warn("");
     try {
-      await sign(session, review, c.signal);
-      if (!c.signal.aborted) track(review.requestId);
+      const hash = await sign(session, review, c.signal);
+      if (hash && !c.signal.aborted) setTrackedHash(hash);
     } catch (e) {
       if (!c.signal.aborted)
-        warn(e instanceof OrderError ? e.message : "未收到交易哈希。请先核对钱包活动，避免重复发行。");
+        warn(
+          e instanceof OrderError
+            ? e.message
+            : (e as { code?: number })?.code === 4001
+              ? "已取消发行交易。发行资料已保留。"
+              : "未收到交易哈希。请先核对钱包活动，避免重复发行。",
+        );
     } finally {
       if (!c.signal.aborted) {
         setReview(undefined);
@@ -269,7 +296,7 @@ export function IssueStudio({ active }: { active: boolean }) {
       <div className="cat-heading">
         <div>
           <h1>发行代币</h1>
-          <small>Four.meme Classic · BSC 主网</small>
+          <small>Four.meme · BSC 主网</small>
         </div>
         <a href="https://four.meme/en/create-token" target="_blank" rel="noreferrer">
           更多币种与 Open Mode <Icon name="arrow-up-right" />
@@ -277,13 +304,36 @@ export function IssueStudio({ active }: { active: boolean }) {
       </div>
       <div className="cat-issue-layout">
         <fieldset className="cat-panel" disabled={locked || !!receipt}>
-          <IssueModes
-            key={(receipt?.hash ?? "draft") + (session?.account ?? "")}
-            draft={draft}
-            change={patch}
-          />
-          {draft.tax && (
-            <TaxControls tax={draft.tax} address={session?.account} update={(tax) => patch({ tax })} />
+          {!reviewMode && (
+            <div className="issue-block">
+              <h2>发行引擎</h2>
+              <div className="issue-picks" role="group" aria-label="发行引擎">
+                {(["Classic", "OpenFour"] as const).map((mode) => (
+                  <button key={mode} type="button" aria-pressed={engine === mode} onClick={() => {
+                    if (mode !== engine) {
+                      setPlan(undefined);
+                      setTermsError("");
+                      setLoading(true);
+                      warn("");
+                      chooseEngine(mode);
+                    }
+                  }}>
+                    {mode}
+                  </button>
+                ))}
+              </div>
+              {open && <small>标准 BNB 内盘模板 · 无项目税</small>}
+            </div>
+          )}
+          {!open && (
+            <IssueModes
+              key={(receipt?.hash ?? "draft") + (session?.account ?? "")}
+              draft={draft}
+              change={patch}
+            />
+          )}
+          {selectedDraft.tax && (
+            <TaxControls tax={selectedDraft.tax} address={session?.account} update={(tax) => patch({ tax })} />
           )}
           <div className="issue-block">
             <h2>代币资料</h2>
@@ -357,7 +407,7 @@ export function IssueStudio({ active }: { active: boolean }) {
         <aside className="cat-panel">
           <div className="cat-line">
             <h2>发行预览</h2>
-            <small>BNB · Classic</small>
+            <small>BNB · {shownEngine}</small>
           </div>
           <div className="cat-issue-preview">
             {draft.logo ? <img src={draft.logo} alt="" /> : <Icon name="image" size={42} />}
@@ -366,23 +416,29 @@ export function IssueStudio({ active }: { active: boolean }) {
               <small>{draft.name || "代币名称"}</small>
             </div>
           </div>
-          <div className="cat-line">
-            <span>总供应 / 内盘</span>
-            <b>10 亿 / 80%</b>
-          </div>
-          <div className="cat-line">
-            <span>毕业目标</span>
-            <b>{terms ? terms.target + " BNB" : "—"}</b>
-          </div>
-          <div className="cat-line">
-            <span>平台基础买费 / 卖费</span>
-            <b>{terms ? Number(terms.feeBuy) * 100 + "% / " + Number(terms.feeSell) * 100 + "%" : "—"}</b>
-          </div>
-          <div className="cat-line">
-            <span>发行费</span>
-            <b>{terms ? "0 BNB" : "—"}</b>
-          </div>
-          <ModeSummary draft={draft} />
+          {(!receipt || draft.name) && (
+            <>
+              <div className="cat-line">
+                <span>总供应 / 内盘</span>
+                <b>{open ? (openTerms ? `${openTerms.supply} / ${openTerms.sale}` : "—") : "10 亿 / 80%"}</b>
+              </div>
+              <div className="cat-line">
+                <span>毕业目标</span>
+                <b>{plan ? plan.target + " BNB" : "—"}</b>
+              </div>
+              {!open && (
+                <div className="cat-line">
+                  <span>平台基础买费 / 卖费</span>
+                  <b>{terms ? Number(terms.feeBuy) * 100 + "% / " + Number(terms.feeSell) * 100 + "%" : "—"}</b>
+                </div>
+              )}
+              <div className="cat-line">
+                <span>发行费</span>
+                <b>{plan ? (openTerms?.createFee ?? "0") + " BNB" : "—"}</b>
+              </div>
+              <ModeSummary draft={selectedDraft} />
+            </>
+          )}
           {session && (
             <small className="cat-addr">
               公开发行地址
@@ -413,10 +469,7 @@ export function IssueStudio({ active }: { active: boolean }) {
               )}
               {(receipt.status === "failed" || receipt.status === "unverified") && (
                 <button
-                  onClick={() => {
-                    track("");
-                    setTrackedHash("");
-                  }}
+                  onClick={() => setTrackedHash("")}
                 >
                   {receipt.status === "unverified" ? "我已核对，返回编辑" : "返回编辑"}
                 </button>
@@ -424,7 +477,6 @@ export function IssueStudio({ active }: { active: boolean }) {
               {receipt.status === "confirmed" && (
                 <button
                   onClick={() => {
-                    track("");
                     setTrackedHash("");
                     update(initial);
                   }}
@@ -465,8 +517,11 @@ export function IssueStudio({ active }: { active: boolean }) {
                 </>
               ) : (
                 <>
-                  {!terms && !loading && (
-                    <button onClick={() => reload((n) => n + 1)}>模板暂不可用 · 重新获取</button>
+                  {!plan && !loading && (
+                    <div>
+                      {termsError && <small role="alert">{termsError}</small>}
+                      <button onClick={() => reload((n) => n + 1)}>重新获取模板</button>
+                    </div>
                   )}
                   {reviewMode ? (
                     <small>
@@ -484,7 +539,7 @@ export function IssueStudio({ active }: { active: boolean }) {
                     )
                   ) : funding ? (
                     <>
-                      <small>钱包余额不足。请预留首购金额和网络费，离开本页会保留草稿。</small>
+                      <small>钱包余额不足。请预留发行、首购金额和网络费，离开本页会保留草稿。</small>
                       <a className="cat-cta" href="#/wallet">
                         去充值 BNB <Icon name="arrow-right" />
                       </a>
@@ -497,7 +552,7 @@ export function IssueStudio({ active }: { active: boolean }) {
                       </small>
                       <button
                         className="cat-cta"
-                        disabled={!terms || !!busy || signing || !!taxError}
+                        disabled={!plan || !!busy || signing || !!taxError}
                         onClick={prepare}
                       >
                         {busy || (loading ? "读取官方模板…" : "签名并预览费用")}
