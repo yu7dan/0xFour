@@ -355,6 +355,15 @@ describe("Four.meme issuance", () => {
         if (url.endsWith("/create")) {
           const body = JSON.parse(String(init.body));
           expect(body.raisedToken).toEqual(plan);
+          expect(body).toMatchObject({
+            symbol: "BNB",
+            raisedAmount: Number(terms.target),
+            totalSupply: 1000000000,
+            saleRate: 0.8,
+            reserveRate: 0,
+            dexType: "PANCAKE_SWAP",
+            lpTradingFee: 0.0025,
+          });
           expect(body.imgUrl).toBe("https://static.four.meme/market/a.png");
           expect(body.feePlan).toBe(taxed);
           expect(body.label).toBe(selected.label);
