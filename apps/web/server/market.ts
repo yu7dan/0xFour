@@ -502,10 +502,11 @@ export async function marketApi(req: IncomingMessage, res: ServerResponse, next:
   }
   if (req.url.startsWith("/api/spot/issue")) return issueApi(req, res, req.url);
   if (req.method !== "GET") return send(405, { error: "method" });
+  const { pathname, searchParams } = new URL(req.url, "http://localhost");
+  if (pathname === "/api/spot/health") return send(200, { ok: true });
   if (pending >= 24) return send(429, { error: "busy" });
   pending++;
   try {
-    const { pathname, searchParams } = new URL(req.url, "http://localhost");
     const key = pathname.match(/^\/api\/spot\/icon\/([a-zA-Z0-9_-]{8,100})$/)?.[1];
     if (key) {
       const icon = await getIcon(key, searchParams.get("sig"));

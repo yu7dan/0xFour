@@ -98,6 +98,7 @@ function zeroXFourCircuitsPlugin(): Plugin {
       server.middlewares.use(serveCircuitsMiddleware(true));
     },
     closeBundle() {
+      if (process.env.SKIP_LEGACY_CIRCUITS === "1") return;
       mkdirSync(DIST_CIRCUITS_DIR, { recursive: true });
       const manifestSpec = CIRCUIT_ARTIFACTS[0]!;
       if (!existsSync(manifestSpec.srcPath)) {

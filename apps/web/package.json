@@ -6,9 +6,11 @@
   "license": "MIT",
   "scripts": {
     "market": "node --experimental-strip-types server/start.ts",
+    "serve": "SERVE_STATIC=1 node --experimental-strip-types server/start.ts",
     "dev": "vite --port 3000 --host 0.0.0.0",
     "prebuild": "(node -e \"const fs=require('node:fs');if(!fs.existsSync('../../packages/circuits/build/claim_js/claim.wasm')||!fs.existsSync('../../packages/circuits/build/claim_final.zkey'))process.exit(1)\" || pnpm --filter @0xfour/circuits build) && pnpm --filter @0xfour/sdk build && pnpm --filter @0xfour/openfour-widget build",
     "build": "vite build",
+    "build:spot": "SKIP_LEGACY_CIRCUITS=1 vite build",
     "build:review": "node scripts/build-review.mjs",
     "preview:review": "node scripts/serve-review.mjs",
     "preview": "vite preview --port 3000 --host 0.0.0.0",

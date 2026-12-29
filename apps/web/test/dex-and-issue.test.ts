@@ -344,7 +344,11 @@ describe("Four.meme issuance", () => {
             expect(body.tokenTaxInfo).toEqual({ ...taxable.tax, binanceCharityRate: 0 });
             for (const k of ["twitterUrl", "telegramUrl", "webUrl", "deboxUrl"] as const)
               expect(body[k]).toBe(selected[k]);
-          } else expect(body).not.toHaveProperty("tokenTaxInfo");
+          } else {
+            expect(body).not.toHaveProperty("tokenTaxInfo");
+            for (const k of ["twitterUrl", "telegramUrl", "webUrl", "deboxUrl"] as const)
+              expect(body).not.toHaveProperty(k);
+          }
           expect(body.preSale).toBe("0");
         }
         if (url.endsWith("/upload")) {
@@ -371,6 +375,7 @@ describe("Four.meme issuance", () => {
             body: JSON.stringify({ account, nonce, signature, draft: selected, terms: selectedTerms }),
           });
         expect((await send(account.address, "https://foreign.invalid")).status).toBe(403);
+        expect((await send(account.address, "null")).status).toBe(403);
         expect((await send(addr)).status).toBe(422);
         expect(upstream).not.toHaveBeenCalled();
         expect((await send(account.address, origin, { ...terms, target: "99" })).status).toBe(422);

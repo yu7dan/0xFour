@@ -49,6 +49,14 @@ async function read(req: IncomingMessage) {
     throw new IssueError("无法读取发行资料。");
   }
 }
+function sameOrigin(origin: string | undefined, host: string | undefined) {
+  if (!origin || !host) return false;
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
 let active = 0;
 export async function issueApi(req: IncomingMessage, res: ServerResponse, path: string) {
   function send(status: number, data: unknown) {
@@ -65,8 +73,7 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
     }
     if (
       req.method !== "POST" ||
-      !req.headers.origin ||
-      new URL(req.headers.origin).host !== req.headers.host ||
+      !sameOrigin(req.headers.origin, req.headers.host) ||
       !req.headers["content-type"]?.startsWith("application/json") ||
       !["/api/spot/issue/nonce", "/api/spot/issue/prepare"].includes(path)
     )
@@ -119,13 +126,13 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
         shortName: symbol,
         desc,
         imgUrl,
-        webUrl,
-        twitterUrl,
-        telegramUrl,
+        ...(webUrl ? { webUrl } : {}),
+        ...(twitterUrl ? { twitterUrl } : {}),
+        ...(telegramUrl ? { telegramUrl } : {}),
+        ...(draft.deboxUrl ? { deboxUrl: draft.deboxUrl } : {}),
         preSale,
         launchTime: Date.now(),
         label: draft.label,
-        ...(draft.deboxUrl ? { deboxUrl: draft.deboxUrl } : {}),
         lpTradingFee: 0.0025,
         feePlan: draft.feePlan,
         ...(draft.tax ? { tokenTaxInfo: taxPayload(draft.tax) } : {}),
