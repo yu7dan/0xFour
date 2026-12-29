@@ -16,12 +16,12 @@ import { issueApi } from "../server/issue.ts";
 import { core, openEvents, tools, wbnb } from "../src/lib/bsc.ts";
 import { loginMessage, type Draft } from "../src/lib/issue.ts";
 import {
+  creatorPreset,
+  creatorTags,
   emptyModuleParams,
   issuedOpenToken,
   openCreationCall,
   openIssueTerms,
-  standardPreset,
-  standardTags,
 } from "../src/lib/openIssue.ts";
 
 const owner = privateKeyToAccount(generatePrivateKey());
@@ -40,7 +40,7 @@ const draft: Draft = {
   twitterUrl: "",
   telegramUrl: "",
 };
-const catalog = [{ id: standardPreset, status: "PUBLISHED" }];
+const catalog = [{ id: creatorPreset, status: "PUBLISHED" }];
 const config = [{
   symbol: "BNB", symbolAddress: wbnb, decimals: 18,
   totalSupply: "1000000000", saleAmount: "800000000", raisedAmount: "18", createFee: "0.001",
@@ -53,13 +53,13 @@ const init = [
   draft.name, draft.symbol, "", parseEther(terms.supply), parseEther(terms.sale), parseEther(terms.target),
   wbnb, `0x${"00".repeat(32)}` as Hex, "0x", "0x", "0x", "0x", "0x", "0x",
 ] as const;
-const args = [7n, BigInt(standardPreset), 1800000000n, parseEther(terms.createFee), parseEther(draft.preSale), false, zeroAddress, init] as const;
+const args = [7n, BigInt(creatorPreset), 1800000000n, parseEther(terms.createFee), parseEther(draft.preSale), false, zeroAddress, init] as const;
 const signature: Hex = `0x${"11".repeat(65)}`;
 const reply = { createArg: encodeAbiParameters(layout, [args]), signature };
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe("OpenFour standard BNB launch", () => {
+describe("OpenFour Creator Incentives BNB launch", () => {
   it("accepts the published BNB config and exact signed contract parameters", () => {
     expect(openCreationCall(draft, terms, reply)).toMatchObject({
       engine: "OpenFour", requestId: "7", value: parseEther("0.011"),
@@ -81,10 +81,10 @@ describe("OpenFour standard BNB launch", () => {
     const event = openEvents[0];
     const data = encodeAbiParameters(event.inputs.filter((p) => !("indexed" in p && p.indexed)), [
       7n, draft.name, draft.symbol, parseEther(terms.supply), parseEther(terms.sale), parseEther(terms.target),
-      1n, wbnb, token, token, token, token, zeroAddress, zeroAddress, "", 0n, standardTags,
+      1n, wbnb, token, token, token, token, zeroAddress, zeroAddress, "", 0n, creatorTags,
     ]);
     const topics = encodeEventTopics({ abi: openEvents, eventName: "TokenCreated", args: {
-      creator: owner.address, presetId: BigInt(standardPreset), token,
+      creator: owner.address, presetId: BigInt(creatorPreset), token,
     } });
     const receipt = { status: "success", from: owner.address, to: core, logs: [{ address: core, topics, data }] } as unknown as TransactionReceipt;
     expect(issuedOpenToken(receipt, owner.address, "7")).toBe(token);
@@ -95,7 +95,7 @@ describe("OpenFour standard BNB launch", () => {
   it("rechecks the published template before wallet login and signs only the verified OpenFour payload", async () => {
     const readContract = vi.fn(async ({ functionName }: { functionName: string }) => {
       if (functionName === "registry") return core;
-      if (functionName === "encodePresetTags") return standardTags;
+      if (functionName === "encodePresetTags") return creatorTags;
       if (functionName === "getPresetEncodeSchemas") return Array.from({ length: 6 }, () => ({ params: [] }));
       if (functionName === "isPresetCreateEnabled") return true;
       throw Error(functionName);
@@ -111,7 +111,7 @@ describe("OpenFour standard BNB launch", () => {
       expect(path).toBe("/meme-api/v1/private/token_template/token/create");
       expect(new Headers(init.headers).get("meme-web-access")).toBe("access-fixture");
       expect(JSON.parse(String(init.body))).toMatchObject({
-        templateId: standardPreset, symbol: "BNB", totalSupply: terms.supply, raisedAmount: terms.target,
+        templateId: creatorPreset, symbol: "BNB", totalSupply: terms.supply, raisedAmount: terms.target,
         presaleQuote: draft.preSale, shortName: draft.symbol, initParams: emptyModuleParams,
       });
       return response([reply]);
@@ -132,9 +132,9 @@ describe("OpenFour standard BNB launch", () => {
         method: "POST", headers: { "content-type": "application/json", origin },
         body: JSON.stringify({ account: owner.address, signature: proof, nonce, draft, terms: expected }),
       });
-      expect((await request({ ...terms, target: "19" })).status).toBe(422);
+      expect((await request({ ...terms, createFee: "0" })).status).toBe(422);
       expect(upstream.mock.calls.some(([url]) => url.endsWith("/dex"))).toBe(false);
-      expect(await (await request(terms)).json()).toEqual({ ...reply, terms });
+      expect(await (await request({ ...terms, target: "19" })).json()).toEqual({ ...reply, terms });
     } finally {
       server.closeAllConnections();
       server.close();

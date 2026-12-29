@@ -11,12 +11,12 @@ import {
 } from "../src/lib/issue.ts";
 import { core, tools } from "../src/lib/bsc.ts";
 import {
+  creatorPreset,
+  creatorTags,
   emptyModuleParams,
   openCreationCall,
   openIssueTerms,
-  sameOpenTerms,
-  standardPreset,
-  standardTags,
+  sameOpenSettings,
   type OpenIssueTerms,
 } from "../src/lib/openIssue.ts";
 import { taxPayload } from "../src/lib/launchSettings.ts";
@@ -45,7 +45,7 @@ const schemaAbi = parseAbi([
 async function official(path: keyof typeof steps, body?: object, token?: string) {
   const form = body instanceof FormData;
   const endpoint = new URL(path, base);
-  if (path === "public/token_template/config") endpoint.searchParams.set("templateId", String(standardPreset));
+  if (path === "public/token_template/config") endpoint.searchParams.set("templateId", String(creatorPreset));
   const response = await fetch(endpoint.href, {
     method: body ? "POST" : "GET",
     redirect: "error",
@@ -69,8 +69,8 @@ async function official(path: keyof typeof steps, body?: object, token?: string)
 }
 
 type Chain = Pick<PublicClient, "readContract">;
-async function standardOpenPlan(chain: Chain) {
-  const args = [BigInt(standardPreset)] as const;
+async function openBnbPlan(chain: Chain) {
+  const args = [BigInt(creatorPreset)] as const;
   const [catalog, config, registry, schemas, tags] = await Promise.all([
     official("public/token_template/search", { sort: "LAST" }),
     official("public/token_template/config"),
@@ -79,12 +79,12 @@ async function standardOpenPlan(chain: Chain) {
     chain.readContract({ address: tools, abi: openAbi, functionName: "encodePresetTags", args }),
   ]);
   if (
-    tags !== standardTags ||
+    tags !== creatorTags ||
     !Array.isArray(schemas) || schemas.length !== 6 ||
     !schemas.every((part) => Array.isArray(part?.params) && part.params.length === 0) ||
     !(await chain.readContract({ address: registry, abi: openAbi, functionName: "isPresetCreateEnabled", args }))
   )
-    throw new IssueError("OpenFour 标准模板的链上配置已变更，暂无法发行。");
+    throw new IssueError("OpenFour 创作者激励模板的链上配置已变更，暂无法发行。");
   return openIssueTerms(catalog, config);
 }
 
@@ -125,7 +125,7 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
       return send(200, terms);
     }
     if (path === "/api/spot/issue/openfour" && req.method === "GET")
-      return send(200, await standardOpenPlan(chain));
+      return send(200, await openBnbPlan(chain));
     if (
       req.method !== "POST" ||
       !sameOrigin(req.headers.origin, req.headers.host) ||
@@ -156,11 +156,11 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
       throw new IssueError("钱包登录签名与当前地址不符。");
     const open = path === "/api/spot/issue/openfour/prepare";
     const classic = open ? undefined : publishedPlan(await official("public/config"));
-    const openTerms = open ? await standardOpenPlan(chain) : undefined;
+    const openTerms = open ? await openBnbPlan(chain) : undefined;
     if (classic && !sameFees(data.terms, classic.terms)) throw new IssueError("官方费率已更新，请重新核对。");
-    if (openTerms && !sameOpenTerms(data.terms as OpenIssueTerms, openTerms))
+    if (openTerms && !sameOpenSettings(data.terms as OpenIssueTerms, openTerms))
       throw new IssueError("OpenFour 模板参数已更新，请重新核对。");
-    if (open && draft.tax !== null) throw new IssueError("此 OpenFour 模板为无项目税发行。");
+    if (open && draft.tax !== null) throw new IssueError("OpenFour 创作者激励模板不接受自定义项目税。");
     const access = await official("private/user/login/dex", {
       region: "OTHER",
       langType: "EN",

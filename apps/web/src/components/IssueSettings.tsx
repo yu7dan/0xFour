@@ -294,7 +294,7 @@ export function SocialFields({ draft, change }: SettingsProps) {
     </>
   );
 }
-export function ModeSummary({ draft }: { draft: Draft }) {
+export function ModeSummary({ draft, creatorIncentives = false }: { draft: Draft; creatorIncentives?: boolean }) {
   const t = draft.tax;
   return (
     <>
@@ -319,11 +319,11 @@ export function ModeSummary({ draft }: { draft: Draft }) {
       <div className="cat-line">
         <span>发行方式</span>
         <b>
-          {t ? "有税" : "无税"} · {draft.label}
+          {creatorIncentives ? "创作者激励" : t ? "有税" : "无税"} · {draft.label}
         </b>
       </div>
       <div className="cat-line">
-        <span>项目买税 / 卖税</span>
+        <span>{creatorIncentives ? "内盘项目买税 / 卖税" : "项目买税 / 卖税"}</span>
         <b>
           {t
             ? [t.feeRate, t.feeRateSell].map((n) => (Number.isFinite(n) ? n + "%" : "—")).join(" / ")

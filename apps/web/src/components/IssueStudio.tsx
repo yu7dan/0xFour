@@ -13,7 +13,7 @@ import {
   type Draft,
   type Terms,
 } from "../lib/issue.js";
-import { openCreationCall, sameOpenTerms, type OpenIssueTerms } from "../lib/openIssue.js";
+import { openCreationCall, sameOpenSettings, type OpenIssueTerms } from "../lib/openIssue.js";
 import { useTradingAccount, stateLabel } from "./TradingAccount.js";
 import { Icon } from "./UI.js";
 
@@ -239,7 +239,7 @@ export function IssueStudio({ active }: { active: boolean }) {
       );
       signal.throwIfAborted();
       let call;
-      if (open && "presetId" in reply.terms && sameOpenTerms(openTerms, reply.terms)) {
+      if (open && "presetId" in reply.terms && sameOpenSettings(openTerms, reply.terms)) {
         call = openCreationCall(selectedDraft, reply.terms, reply);
       } else if (!open && !("presetId" in reply.terms) && sameFees(terms, reply.terms)) {
         call = creationCall(selectedDraft, reply.terms, reply);
@@ -322,7 +322,7 @@ export function IssueStudio({ active }: { active: boolean }) {
                   </button>
                 ))}
               </div>
-              {open && <small>标准 BNB 内盘模板 · 无项目税</small>}
+              {open && <small>创作者激励 · BNB 内盘，毕业后适用 Four.meme 的创作者与平台费率</small>}
             </div>
           )}
           {!open && (
@@ -436,7 +436,7 @@ export function IssueStudio({ active }: { active: boolean }) {
                 <span>发行费</span>
                 <b>{plan ? (openTerms?.createFee ?? "0") + " BNB" : "—"}</b>
               </div>
-              <ModeSummary draft={selectedDraft} />
+              <ModeSummary draft={selectedDraft} creatorIncentives={open} />
             </>
           )}
           {session && (
