@@ -68,30 +68,34 @@ export function openCreationCall(
   terms: OpenIssueTerms,
   reply: { createArg: Hex; signature: Hex },
 ) {
+  const { createArg, signature } = reply;
+  let args;
   try {
-    const { createArg, signature } = reply;
     if (!/^0x[\da-f]{130}$/i.test(signature) || !/^0x(?:[\da-f]{2}){1,4096}$/i.test(createArg)) throw Error();
-    const [a] = decodeAbiParameters(shape, createArg);
-    const { initParams: p } = a;
-    if (
-      encodeAbiParameters(shape, [a]) !== createArg.toLowerCase() ||
-      !a.requestId || !a.validTimestamp || terms.presetId !== creatorPreset || a.presetId !== BigInt(creatorPreset) ||
-      a.createFee !== parseEther(terms.createFee) || a.presaleQuote !== parseEther(draft.preSale) ||
-      a.antiSniperEnabled !== draft.feePlan || a.partner !== zeroAddress || draft.tax !== null ||
-      p.name !== draft.name || p.symbol !== draft.symbol || !isAddressEqual(p.quoteAsset, wbnb) ||
-      p.maxSupply !== parseEther(terms.supply) || p.saleAmount !== parseEther(terms.sale) ||
-      p.raiseAmount !== parseEther(terms.target) ||
-      (Object.keys(emptyModuleParams) as (keyof typeof emptyModuleParams)[]).some((key) => p[key] !== "0x")
-    ) throw Error();
-    return {
-      engine: "OpenFour" as const,
-      requestId: String(a.requestId),
-      data: encodeFunctionData({ abi, functionName: "createToken", args: [createArg, signature] }),
-      value: a.createFee + a.presaleQuote,
-    };
+    [args] = decodeAbiParameters(shape, createArg);
+    if (encodeAbiParameters(shape, [args]) !== createArg.toLowerCase()) throw Error();
   } catch {
-    throw new IssueError("OpenFour 签发结果与所选模板、供应量或支付设置不匹配，已停止提交。");
+    throw new IssueError("OpenFour 签发参数的格式无效。");
   }
+  const p = args.initParams;
+  if (!args.requestId || !args.validTimestamp || terms.presetId !== creatorPreset || args.presetId !== BigInt(creatorPreset))
+    throw new IssueError("OpenFour 签发的模板或请求标识不匹配。");
+  if (args.createFee !== parseEther(terms.createFee) || args.presaleQuote !== parseEther(draft.preSale))
+    throw new IssueError("OpenFour 签发的发行费或首购预算不匹配。");
+  if (p.raiseAmount !== parseEther(terms.target))
+    throw new IssueError("OpenFour 毕业目标已更新，请重新核对。");
+  if (p.name !== draft.name || p.symbol !== draft.symbol || p.maxSupply !== parseEther(terms.supply) || p.saleAmount !== parseEther(terms.sale))
+    throw new IssueError("OpenFour 签发的名称、简称或供应量不匹配。");
+  if (!isAddressEqual(p.quoteAsset, wbnb) || args.antiSniperEnabled !== draft.feePlan || args.partner !== zeroAddress || draft.tax !== null)
+    throw new IssueError("OpenFour 签发的募集币种、防狙击或合作方设置不匹配。");
+  if ((Object.keys(emptyModuleParams) as (keyof typeof emptyModuleParams)[]).some((key) => p[key] !== "0x"))
+    throw new IssueError("OpenFour 签发的模块参数不匹配。");
+  return {
+    engine: "OpenFour" as const,
+    requestId: String(args.requestId),
+    data: encodeFunctionData({ abi, functionName: "createToken", args: [createArg, signature] }),
+    value: args.createFee + args.presaleQuote,
+  };
 }
 
 export function issuedOpenToken(receipt: TransactionReceipt, account: Address, requestId: string) {

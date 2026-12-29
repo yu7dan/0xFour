@@ -101,6 +101,7 @@ describe("OpenFour Creator Incentives BNB launch", () => {
       throw Error(functionName);
     });
     const chain = { readContract } as unknown as Pick<PublicClient, "readContract">;
+    let arrayReply = false;
     const upstream = vi.fn(async (url: string, init: RequestInit) => {
       const path = new URL(url).pathname;
       const response = (data: unknown) => Response.json({ code: 0, data });
@@ -114,7 +115,7 @@ describe("OpenFour Creator Incentives BNB launch", () => {
         templateId: creatorPreset, symbol: "BNB", totalSupply: terms.supply, raisedAmount: terms.target,
         presaleQuote: draft.preSale, shortName: draft.symbol, initParams: emptyModuleParams,
       });
-      return response([reply]);
+      return response(arrayReply ? [reply] : reply);
     });
     const remote = fetch;
     vi.stubGlobal("fetch", upstream);
@@ -135,6 +136,8 @@ describe("OpenFour Creator Incentives BNB launch", () => {
       expect((await request({ ...terms, createFee: "0" })).status).toBe(422);
       expect(upstream.mock.calls.some(([url]) => url.endsWith("/dex"))).toBe(false);
       expect(await (await request({ ...terms, target: "19" })).json()).toEqual({ ...reply, terms });
+      arrayReply = true;
+      expect(await (await request(terms)).json()).toEqual({ ...reply, terms });
     } finally {
       server.closeAllConnections();
       server.close();

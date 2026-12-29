@@ -200,7 +200,8 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
         presaleQuote: preSale,
         initParams: emptyModuleParams,
       }, access);
-      const reply = Array.isArray(signed) && signed.length === 1 ? signed[0] : undefined;
+      const reply = Array.isArray(signed) ? (signed.length === 1 ? signed[0] : undefined) : signed;
+      if (!reply || typeof reply !== "object") throw new IssueError("OpenFour 签发响应缺少代币参数。");
       openCreationCall(draft, openTerms, reply);
       return send(200, { createArg: reply.createArg, signature: reply.signature, terms: openTerms });
     }
