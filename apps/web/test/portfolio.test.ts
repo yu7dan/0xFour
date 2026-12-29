@@ -36,7 +36,7 @@ describe("current wallet in-tab trading P&L", () => {
     expect(position([sold, buy, trade("sell", 3, 5, 4)], 0n)).toBeUndefined();
     for (const row of [
       { ...next, action: "transfer" },
-      { ...next, action: "create" },
+      { ...next, action: "create", status: "unverified" },
       { ...next, status: "unverified" },
       { ...next, status: "pending" },
       { ...next, fill: undefined },
@@ -44,6 +44,13 @@ describe("current wallet in-tab trading P&L", () => {
     ]) {
       expect(position([buy, row], 8n)).toBeUndefined();
     }
+  });
+  it("calculates verified trades for a launched token when the fills reconcile to the wallet balance", () => {
+    const launch = { ...next, action: "create", fill: undefined };
+    expect(position([launch], 0n)).toBeUndefined();
+    expect(position([launch, buy], 6n)).toEqual({ cost: 10n, realized: 0n });
+    expect(position([launch, buy, sold], 2n)).toEqual({ cost: 4n, realized: 11n });
+    expect(position([launch, buy], 7n)).toBeUndefined();
   });
   it("ignores reverted trades and approvals", () => {
     expect(position([buy, { ...next, status: "failed" }, { ...sold, action: "approve" }], 6n)).toEqual({

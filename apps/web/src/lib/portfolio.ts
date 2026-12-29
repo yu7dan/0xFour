@@ -90,7 +90,11 @@ export function parseFill(
 type Row = { hash: string; action: string; status: string; fill?: Fill };
 const positive = (n: string) => typeof n === "string" && /^[1-9]\d{0,77}$/.test(n);
 export function position(rows: Row[], balance: bigint) {
-  const trades = rows.filter((r) => r.action !== "approve" && r.status !== "failed");
+  // A confirmed launch identifies the token. Only independently recorded fills contribute to P&L.
+  // The balance check below still rejects positions with untracked tokens from a presale.
+  const trades = rows.filter(
+    (r) => r.action !== "approve" && r.status !== "failed" && !(r.action === "create" && r.status === "confirmed"),
+  );
   if (!trades.length || new Set(trades.map((t) => t.hash.toLowerCase())).size !== trades.length) return;
   for (const { status, action, fill: f } of trades) {
     if (
