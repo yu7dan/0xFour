@@ -44,7 +44,7 @@ function Connected({
   slip,
   session,
 }: Props & { session: Session }) {
-  const { activities, sign, signing } = useTradingAccount();
+  const { activities, sign, signing, history } = useTradingAccount();
 
   const [funds, setFunds] = useState<Awaited<ReturnType<typeof balances>>>();
   const [review, setReview] = useState<Review>();
@@ -278,6 +278,12 @@ function Connected({
         </a>
       )}
       {waiting && <small>可离开此页，钱包页会继续跟踪。请勿重复下单。</small>}
+      {last && !history.saved && (
+        <a className="cat-resume" href="#/wallet">
+          在我的资产开启本机记录 <Icon name="arrow-right" size={14} />
+        </a>
+      )}
+      {history.warning && <small role="alert">{history.warning}</small>}
     </div>
   );
 }

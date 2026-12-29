@@ -1,16 +1,8 @@
 import { reviewMode } from "../lib/review.js";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
-import {
-  formatEther,
-  formatUnits,
-  getAddress,
-  isAddress,
-  keccak256,
-  toBytes,
-  zeroAddress,
-  type Address,
-} from "viem";
+import { formatEther, formatUnits, getAddress, isAddress, zeroAddress, type Address } from "viem";
 import { defaults, prepareTransfer, readAsset, type Asset, type TransferReview } from "../lib/funds.ts";
+import { HISTORY_LIMIT, TOKEN_LIMIT } from "../lib/history.ts";
 import { displayBNB, position, valueAsset } from "../lib/portfolio.ts";
 import { OrderError, type Session } from "../lib/orders.ts";
 import { actionLabel, stateLabel, useTradingAccount, type Activity } from "./TradingAccount.js";
@@ -174,15 +166,85 @@ function Send({ s, asset, close }: { s: Session; asset: Asset; close: () => void
   );
 }
 
+function HistoryControl({ s }: { s: Session }) {
+  const { history, editHistory, signing } = useTradingAccount();
+  const [confirm, ask] = useState<"clear" | "remember">();
+  const [busy, wait] = useState(false);
+  const { saved, warning, rows, tokens } = history;
+  async function apply() {
+    if (!confirm || busy || signing) return;
+    wait(true);
+    try {
+      await editHistory(s, { type: confirm });
+      ask(undefined);
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <div className="cat-history-control">
+      <div className="cat-line">
+        <small>
+          <Icon name="history" size={14} /> {saved ? "交易记录已在本机保存" : "交易记录仅在本标签页保存"}
+        </small>
+        {!confirm && (
+          <div>
+            {!saved && (
+              <button disabled={signing} onClick={() => ask("remember")}>
+                记住记录
+              </button>
+            )}
+            {(saved || rows.length > 0 || tokens.length > 0) && (
+              <button disabled={signing} onClick={() => ask("clear")}>
+                清除记录
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {confirm && (
+        <div className="cat-history-note">
+          <b>{confirm === "remember" ? "在此浏览器记住当前钱包？" : "清除当前钱包的记录？"}</b>
+          <p>
+            {confirm === "remember"
+              ? "在此站点保存交易哈希、成交明细和手动添加的代币，退出后仍保留。下次登录同一钱包可恢复持仓成本。记录在本机未加密，共用设备请勿开启。"
+              : "将清除当前钱包的交易记录和手动添加的代币，关闭本机保存。持仓成本可能无法恢复。链上资产、钱包和隐私转账订单不受影响。"}
+          </p>
+          {confirm === "clear" && rows.some((r) => r.status === "pending") && (
+            <p role="alert">仍有交易在确认中，清除会停止跟踪，请先保留交易哈希。</p>
+          )}
+          <div className="cat-line">
+            <button disabled={busy} onClick={() => ask(undefined)}>
+              取消
+            </button>
+            <button
+              className={confirm === "clear" ? "cat-bad" : "cat-cta"}
+              disabled={busy || signing}
+              onClick={apply}
+            >
+              {confirm === "clear" ? "确认清除" : "开启本机保存"}
+            </button>
+          </div>
+        </div>
+      )}
+      {warning && <p role="alert">{warning}</p>}
+    </div>
+  );
+}
+
 function ActivityList({ rows }: { rows: Activity[] }) {
+  const [limit, more] = useState(10);
   return (
     <section className="cat-panel">
       <h2>
         <Icon name="history" /> 交易活动
       </h2>
-      <p>仅显示当前标签页提交的交易。可以离开此页，回来后连接同一地址继续查看。</p>
+      <p>
+        显示当前钱包在此提交的最近 {HISTORY_LIMIT}{" "}
+        条已结束记录及待确认交易。恢复记录只查询链上状态，不会重新提交。
+      </p>
       {!rows.length && <small>暂无记录</small>}
-      {rows.map((a) => (
+      {rows.slice(0, limit).map((a) => (
         <div className="cat-line cat-asset-row" key={a.hash}>
           <div>
             {!a.token || a.token === zeroAddress ? (
@@ -203,6 +265,11 @@ function ActivityList({ rows }: { rows: Activity[] }) {
           </div>
         </div>
       ))}
+      {limit < rows.length && (
+        <button className="cat-more-activity" onClick={() => more((n) => n + 10)}>
+          查看更多 · 还剩 {rows.length - limit} 条
+        </button>
+      )}
     </section>
   );
 }
@@ -220,16 +287,8 @@ function Profit({ label, value }: { label: string; value: bigint | null }) {
 }
 
 function Holdings({ s }: { s: Session }) {
-  const { activities, signing } = useTradingAccount();
-  const key = "0xcat.tokens." + keccak256(toBytes(s.account.toLowerCase()));
-  const [extra, setExtra] = useState<Address[]>(() => {
-    try {
-      const tokens = JSON.parse(sessionStorage.getItem(key) ?? "[]");
-      return tokens.filter((t: string) => isAddress(t)).slice(0, 20);
-    } catch {
-      return [];
-    }
-  });
+  const { activities, signing, history, editHistory } = useTradingAccount();
+  const extra = history.tokens;
   const [assets, set] = useState<Record<string, (Asset & { value?: bigint | null }) | null>>({});
   const [panel, show] = useState<"receive" | "import" | "private" | Asset>();
   const [query, change] = useState("");
@@ -291,18 +350,12 @@ function Holdings({ s }: { s: Session }) {
     if (!isAddress(query.trim())) return warn("请填写有效的 BSC 代币合约地址。");
     const token = getAddress(query.trim());
     if (tokens.includes(token)) return warn("该资产已在列表中。");
-    if (extra.length >= 20) return warn("当前标签页最多手动添加 20 种代币。");
+    if (extra.length >= TOKEN_LIMIT) return warn("当前钱包最多手动添加 " + TOKEN_LIMIT + " 种代币。");
     add(true);
     try {
       const asset = await readAsset(s, token);
-      const next = [token, ...extra];
+      await editHistory(s, { type: "import", token });
       set((old) => ({ ...old, [token]: asset }));
-      setExtra(next);
-      try {
-        sessionStorage.setItem(key, JSON.stringify(next));
-      } catch {
-        /* memory only */
-      }
       show(undefined);
       change("");
     } catch {
@@ -366,6 +419,7 @@ function Holdings({ s }: { s: Session }) {
           </div>
         )}
         <small>链上公开转账 · 地址与资金往来可查询</small>
+        <HistoryControl s={s} />
       </section>
       {!reviewMode && (
         <Suspense fallback={<p>正在加载隐私转账…</p>}>
@@ -429,7 +483,7 @@ function Holdings({ s }: { s: Session }) {
             添加代币
           </button>
         </div>
-        <p>按当前持仓的卖出报价估值。盈亏仅统计本标签页最近 40 条记录中可核对的成交，不含网络费。</p>
+        <p>按当前持仓的卖出报价估值。盈亏仅统计当前钱包已保留记录中可核对的成交，不含网络费。</p>
         {holdings.map((t) => {
           const asset = assets[t];
           const rows = activities.filter((a) => a.token.toLowerCase() === t.toLowerCase());

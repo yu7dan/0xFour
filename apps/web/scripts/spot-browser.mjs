@@ -23,33 +23,9 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
   let browser;
   try {
     const url = "http://127.0.0.1:" + server.httpServer.address().port;
-    browser = await chromium.launch({
-      headless: true,
-      slowMo: process.env.CAT_FORK_VIDEO_DIR ? 180 : 0,
-      executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
-    });
     const dir = process.env.CAT_FORK_VIDEO_DIR;
-    const p = await browser.newPage({
-      viewport: { width: 1366, height: 850 },
-      recordVideo: dir ? { dir, size: { width: 1366, height: 850 } } : undefined,
-    });
-    if (dir)
-      await p.addInitScript(() =>
-        window.addEventListener("DOMContentLoaded", () => {
-          const label = document.createElement("span");
-          label.textContent = "0xcat · 本地分叉 / 测试钱包";
-          label.style.cssText =
-            "position:fixed;bottom:3px;right:4px;font:12px sans-serif;padding:3px;color:white;background:#25105edb;z-index:99999;pointer-events:none";
-          document.body.append(label);
-        }),
-      );
     const errors = [];
-    p.on("pageerror", (e) => console.warn(e.message.slice(0, 120)));
-    p.on("requestfailed", (r) => {
-      if (r.failure()?.errorText !== "net::ERR_ABORTED") console.warn(new URL(r.url()).pathname.slice(0, 90));
-    });
-    p.on("pageerror", (e) => errors.push(e.name));
-    p.setDefaultTimeout(60000);
+    let p;
     let sends = 0;
     const allowed = new Set([
       "eth_chainId",
@@ -63,26 +39,60 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
       "eth_getTransactionByHash",
       "eth_sendTransaction",
     ]);
-    await p.exposeFunction("forkRpc", async ({ method, params }) => {
-      if (["eth_accounts", "eth_requestAccounts"].includes(method)) return [account];
-      assert(allowed.has(method));
-      if (method === "eth_sendTransaction") {
-        assert.equal(params[0].from, account);
-        assert.equal(params[0].chainId, 56);
-        sends++;
-      }
-      return rpc(method, params);
-    });
-    await p.addInitScript((account) => {
-      window.forkAccount = account;
-      const listeners = new Map();
-      window.forkProvider = {
-        request: window.forkRpc,
-        on: (event, fn) => listeners.set(event, fn),
-        removeListener: (event) => listeners.delete(event),
-        notify: (event) => listeners.get(event)?.([]),
-      };
-    }, account);
+    async function start() {
+      browser = await chromium.launchPersistentContext(join(cacheDir, "isolated-profile"), {
+        headless: true,
+        slowMo: dir ? 160 : 0,
+        executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
+        viewport: { width: 1366, height: 850 },
+        recordVideo: dir ? { dir, size: { width: 1366, height: 850 } } : undefined,
+      });
+      p = browser.pages()[0] ?? (await browser.newPage());
+      if (dir)
+        await p.addInitScript(() =>
+          window.addEventListener("DOMContentLoaded", () => {
+            const label = document.createElement("span");
+            label.textContent = "0xcat · 本地分叉 / 测试钱包";
+            label.style.cssText =
+              "position:fixed;bottom:3px;right:4px;font:12px sans-serif;padding:3px;color:white;background:#25105edb;z-index:99999;pointer-events:none";
+            document.body.append(label);
+          }),
+        );
+      p.on("pageerror", (e) => console.warn(e.message.slice(0, 120)));
+      p.on("requestfailed", (r) => {
+        if (r.failure()?.errorText !== "net::ERR_ABORTED")
+          console.warn(new URL(r.url()).pathname.slice(0, 90));
+      });
+      p.on("pageerror", (e) => errors.push(e.name));
+      p.setDefaultTimeout(60000);
+      await p.exposeFunction("forkRpc", async ({ method, params }) => {
+        if (["eth_accounts", "eth_requestAccounts"].includes(method)) return [account];
+        assert(allowed.has(method));
+        if (method === "eth_sendTransaction") {
+          assert.equal(params[0].from, account);
+          assert.equal(params[0].chainId, 56);
+          sends++;
+        }
+        return rpc(method, params);
+      });
+      await p.addInitScript((account) => {
+        window.forkAccount = account;
+        const listeners = new Map();
+        window.forkProvider = {
+          request: window.forkRpc,
+          on: (event, fn) => listeners.set(event, fn),
+          removeListener: (event) => listeners.delete(event),
+          notify: (event) => listeners.get(event)?.([]),
+        };
+      }, account);
+    }
+    await start();
+    async function reopen() {
+      await browser.close();
+      await start();
+      await p.goto(url + "/#/wallet");
+      await login("email");
+    }
     const click = (name) => p.getByRole("button", { name, exact: true }).click();
     async function login(method = "wallet") {
       const trigger = p.getByRole("button", { name: "登录", exact: true });
@@ -136,11 +146,22 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     assert.equal(sends, 1);
     await p.locator(".cat-bar a[href='#/wallet']").click();
     await p.getByText("确认中", { exact: true }).waitFor();
+    assert.equal(
+      await p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("0xcat.history.")).length),
+      0,
+    );
+    await click("记住记录");
+    if (dir) await p.screenshot({ path: join(dir, "consent.png"), fullPage: true });
+    await click("开启本机保存");
+    await p.getByText("交易记录已在本机保存").waitFor();
+    await reopen();
+    await p.getByText("确认中", { exact: true }).waitFor();
+    assert.equal(sends, 1);
     await rpc("anvil_mine", ["0x3"]);
     await p.getByText("已确认", { exact: true }).waitFor();
-    await p.reload();
-    await login();
+    await reopen();
     await p.getByText("已确认", { exact: true }).waitFor();
+    assert.equal(sends, 1);
     const position = p.locator(".cat-position");
     await position.getByText("持仓成本").waitFor();
     await position.getByText("浮动盈亏").waitFor();
@@ -190,6 +211,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     assert.match(await p.locator(".cat-address code").innerText(), /0002$/);
     assert.equal(await sale.count(), 0);
     assert.equal(await position.count(), 0);
+    await p.getByText("交易记录仅在本标签页保存").waitFor();
     await noOverflow();
     await second.getByText("隐藏", { exact: true }).click();
     await p.getByText("选择交易钱包", { exact: true }).waitFor();
@@ -229,10 +251,27 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     assert.equal(await p.getByPlaceholder("交易代码").inputValue(), "CAT");
     await noOverflow();
     assert.equal(sends, 3);
+    await reopen();
+    await p.locator(".cat-position").getByText("已实现盈亏").waitFor();
+    await click("清除记录");
+    await click("取消");
+    assert.equal(await p.locator(".cat-position").count(), 1);
+    await click("清除记录");
+    if (dir) await p.screenshot({ path: join(dir, "remove.png"), fullPage: true });
+    await click("确认清除");
+    await p.getByText("暂无记录", { exact: true }).waitFor();
+    await reopen();
+    await p.getByText("暂无记录", { exact: true }).waitFor();
+    if (dir) await p.screenshot({ path: join(dir, "cleared.png"), fullPage: true });
+    assert.equal(await p.locator(".cat-position").count(), 0);
+    assert.equal(
+      await p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("0xcat.history.")).length),
+      0,
+    );
+    assert.equal(sends, 3);
     assert.deepEqual(errors, []);
-    await p.context().close();
     console.log(
-      "Local fork UI PASS: presets, funding return, wallet switch, buy, reload, asset sale, approval, multi-wallet hide/restore, per-wallet export handoff, withdrawal, issuance draft",
+      "Local fork UI PASS: presets, funding return, wallet switch, buy, pending & confirmed restart, opt-in history, scoped removal, asset sale, approval, multi-wallet hide/restore, per-wallet export handoff, withdrawal, issuance draft",
     );
   } finally {
     await browser?.close();

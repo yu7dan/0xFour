@@ -1,7 +1,7 @@
 import { reviewMode } from "../lib/review.js";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { isAddressEqual, keccak256, toBytes, type Hash } from "viem";
-import { parseFill, type Fill } from "../lib/portfolio.ts";
+import { isAddressEqual, type Hash } from "viem";
+import { parseFill } from "../lib/portfolio.ts";
 import { issuedToken } from "../lib/issue.js";
 import {
   executeTrade,
@@ -13,54 +13,17 @@ import {
 } from "../lib/orders.js";
 import { sendTransfer, transferId, verifiedTransfer, type TransferReview } from "../lib/funds.js";
 
-export interface Activity {
-  hash: Hash;
-  action: (Review | CreationReview | TransferReview)["action"];
-  requestId?: string;
-  source?: Review["source"];
-  tax?: number;
-  fill?: Fill;
-  intent?: Hash;
-  status: "pending" | "confirmed" | "failed" | "unverified";
-  token: string;
-  time: number;
-}
-export const actionLabel = { transfer: "转出", create: "发行", buy: "买入", sell: "卖出", approve: "授权" };
-export const stateLabel = {
-  unverified: "请核对链上记录",
-  pending: "确认中",
-  confirmed: "已确认",
-  failed: "已回退",
-};
-const sessionKey = (s: Session) => "0xcat.activity." + keccak256(toBytes(s.account.toLowerCase()));
-function readActivities(s: Session): Activity[] {
-  try {
-    const arr = JSON.parse(sessionStorage.getItem(sessionKey(s)) ?? "[]");
-    return Array.isArray(arr)
-      ? arr
-          .filter(
-            (a) =>
-              a &&
-              /^0x[0-9a-f]{64}$/i.test(a.hash) &&
-              (/^0x[0-9a-f]{40}$/i.test(a.token) ||
-                (a.action === "create" && a.token === "" && /^\d+$/.test(a.requestId))) &&
-              Object.hasOwn(actionLabel, a.action) &&
-              Object.hasOwn(stateLabel, a.status) &&
-              Number.isFinite(a.time),
-          )
-          .slice(0, 40)
-      : [];
-  } catch {
-    return [];
-  }
-}
-function persist(s: Session, rows: Activity[]) {
-  try {
-    sessionStorage.setItem(sessionKey(s), JSON.stringify(rows));
-  } catch {
-    /* memory only */
-  }
-}
+import {
+  changeHistory,
+  readHistory,
+  emptyHistory,
+  historyKey,
+  type Activity,
+  type Change,
+  type History,
+} from "../lib/history.ts";
+export { actionLabel, stateLabel, type Activity } from "../lib/history.ts";
+
 type TradingContext = {
   session: Session | null;
   choose: (s: Session | null) => void;
@@ -68,6 +31,8 @@ type TradingContext = {
   setMember: (value: boolean) => void;
   message: string;
   activities: Activity[];
+  history: History;
+  editHistory: (s: Session, change: Change) => Promise<void>;
   signing: boolean;
   withWallet: <T>(s: Session, fn: () => Promise<T>) => Promise<T>;
   sign: (s: Session, r: Review | CreationReview | TransferReview, signal: AbortSignal) => Promise<void>;
@@ -87,27 +52,59 @@ export function TradingAccount({ children }: { children: ReactNode }) {
   const sessionAbort = useRef(new AbortController());
   useEffect(() => () => sessionAbort.current.abort(), []);
   const [message, warn] = useState("");
-  const [activities, list] = useState<Activity[]>([]);
-  const rows = useRef<Activity[]>([]);
-  const choose = useCallback((next: Session | null) => {
-    if (next && next.kind !== "embedded") throw new Error("只能使用内置交易钱包。");
-    sessionAbort.current.abort();
-    sessionAbort.current = new AbortController();
-    current.current = next;
-    set(next);
-    warn("");
-    rows.current = next ? readActivities(next) : [];
-    list(rows.current);
+  const [history, list] = useState(emptyHistory);
+  const activities = history.rows;
+  const latest = useRef(history);
+  const display = useCallback((next: History) => {
+    latest.current = next;
+    list(next);
   }, []);
-  const update = useCallback((s: Session, fn: (items: Activity[]) => Activity[]) => {
-    const same = current.current?.account === s.account;
-    const items = fn(same ? rows.current : readActivities(s));
-    persist(s, items);
-    if (same) {
-      rows.current = items;
-      list(items);
+  const choose = useCallback(
+    (next: Session | null) => {
+      if (next && next.kind !== "embedded") throw new Error("只能使用内置交易钱包。");
+      sessionAbort.current.abort();
+      sessionAbort.current = new AbortController();
+      current.current = next;
+      set(next);
+      warn("");
+      display(next ? readHistory(next.account) : emptyHistory());
+    },
+    [display],
+  );
+
+  useEffect(() => {
+    if (!session) return;
+    const key = historyKey(session.account);
+    function sync(event: StorageEvent) {
+      if (current.current !== session || (event.key !== null && event.key !== key)) return;
+      const fresh = readHistory(session!.account);
+      if (fresh.saved || latest.current.saved) display(fresh);
     }
-  }, []);
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, [display, session]);
+
+  const editHistory = useCallback(
+    async (s: Session, change: Change) => {
+      const commit = () => {
+        const selected = current.current === s;
+        if (!selected && change.type !== "record") return;
+        const before = selected ? latest.current : readHistory(s.account);
+        const next = changeHistory(s.account, before, change);
+        if (current.current?.account.toLowerCase() === s.account.toLowerCase()) display(next);
+      };
+      if (navigator.locks) {
+        try {
+          await navigator.locks.request(historyKey(s.account), commit);
+          return;
+        } catch {
+          /* unavailable in some webviews */
+        }
+      }
+      commit();
+    },
+    [display],
+  );
   const record = useCallback(
     (s: Session, r: Review | CreationReview | TransferReview, hash: Hash) => {
       const item: Activity = {
@@ -121,9 +118,9 @@ export function TradingAccount({ children }: { children: ReactNode }) {
         status: "pending",
         time: Date.now(),
       };
-      update(s, (prev) => [item, ...prev.filter((a) => a.hash !== hash)].slice(0, 40));
+      return editHistory(s, { type: "record", row: item });
     },
-    [update],
+    [editHistory],
   );
   useEffect(() => {
     if (!session) return;
@@ -153,46 +150,38 @@ export function TradingAccount({ children }: { children: ReactNode }) {
       timer: number;
     async function poll() {
       const hashes = waiting.split(",") as Hash[];
-      await Promise.all(
-        hashes.map(async (hash) => {
+      async function next() {
+        while (!stopped && hashes.length) {
+          const hash = hashes.shift()!;
           try {
             const receipt = await c.getTransactionReceipt({ hash });
             if (stopped) return;
             const head = await c.getBlockNumber();
-            if (stopped || head < receipt.blockNumber + 2n) return;
-            const a = rows.current.find((row) => row.hash === hash);
+            if (stopped || head < receipt.blockNumber + 2n) continue;
+            const a = latest.current.rows.find((row) => row.hash === hash);
+            if (!a || a.status !== "pending") continue;
             const verified =
               receipt.transactionHash.toLowerCase() === hash.toLowerCase() &&
               isAddressEqual(receipt.from, session!.account) &&
-              (a?.action !== "transfer" || (await verifiedTransfer(session!, receipt, a.token, a.intent)));
+              (a.action !== "transfer" || (await verifiedTransfer(session!, receipt, a.token, a.intent)));
             if (stopped) return;
-            update(session!, (items) =>
-              items.map((a) => {
-                if (a.hash !== hash) return a;
-                if (receipt.status !== "success") return { ...a, status: "failed" };
-                if (!verified) return { ...a, status: "unverified" };
-                if (a.action === "create") {
-                  const token = issuedToken(receipt, session!.account, a.requestId ?? "");
-                  return token ? { ...a, status: "confirmed", token } : { ...a, status: "unverified" };
-                }
-                if ((a.action === "buy" || a.action === "sell") && a.source) {
-                  const fill = parseFill(
-                    receipt,
-                    session!.account,
-                    a.token as `0x${string}`,
-                    a.action,
-                    a.tax,
-                  );
-                  return { ...a, status: "confirmed", fill };
-                }
-                return { ...a, status: "confirmed" };
-              }),
-            );
+            const row: Activity = { ...a, status: "confirmed" };
+            if (receipt.status !== "success") row.status = "failed";
+            else if (!verified) row.status = "unverified";
+            else if (a.action === "create") {
+              const token = issuedToken(receipt, session!.account, a.requestId ?? "");
+              if (token) row.token = token;
+              else row.status = "unverified";
+            } else if ((a.action === "buy" || a.action === "sell") && a.source) {
+              row.fill = parseFill(receipt, session!.account, a.token as `0x${string}`, a.action, a.tax);
+            }
+            await editHistory(session!, { type: "settle", row });
           } catch {
             /* Receipts may not exist yet. Never resubmit automatically. */
           }
-        }),
-      );
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(4, hashes.length) }, next));
       if (!stopped) timer = window.setTimeout(poll, 5000);
     }
     void poll();
@@ -200,7 +189,7 @@ export function TradingAccount({ children }: { children: ReactNode }) {
       stopped = true;
       clearTimeout(timer);
     };
-  }, [waiting, session, update]);
+  }, [waiting, session, editHistory]);
   async function withWallet<T>(s: Session, fn: () => Promise<T>): Promise<T> {
     if (reviewMode) throw Error("预览期间无法签名或发送交易");
     if (current.current !== s || inWallet.current) throw Error();
@@ -242,6 +231,8 @@ export function TradingAccount({ children }: { children: ReactNode }) {
         setMember,
         message,
         activities,
+        history,
+        editHistory,
         sign,
         signing,
         withWallet,

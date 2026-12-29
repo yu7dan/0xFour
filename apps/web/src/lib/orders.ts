@@ -369,7 +369,7 @@ export async function executeTrade(
   session: Session,
   order: Review,
   signal: AbortSignal,
-  record: (step: Review, hash: Hash) => void,
+  record: (step: Review, hash: Hash) => void | Promise<void>,
 ) {
   requireThat(session.kind === "embedded" && session.sendTrade, "请使用内置交易钱包。");
   requireThat(
@@ -377,7 +377,7 @@ export async function executeTrade(
     "预估网络费超过卖出所得，请调整数量。",
   );
   const hash = await sendReviewed(session, order, signal);
-  record(order, hash);
+  await record(order, hash);
   if (order.action !== "approve") return;
   const budget = order.created + 30000 - Date.now();
   requireThat(budget > 0, "授权已提交，报价已过期。请重新卖出。");
@@ -410,5 +410,5 @@ export async function executeTrade(
   requireThat(sale.output > order.gasEstimate + sale.gasEstimate, "预计费用超过所得，已停止卖出。");
   // Submit exactly the original calldata, including its price floor and PCS deadline.
   const original = { ...sale, data: order.saleData, minOut: order.minOut, created: order.created };
-  record(original, await sendReviewed(session, original, signal));
+  await record(original, await sendReviewed(session, original, signal));
 }
