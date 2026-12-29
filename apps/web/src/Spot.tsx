@@ -9,6 +9,7 @@ import { IssueStudio } from "./components/IssueStudio.js";
 import { OrderPanel } from "./components/OrderPanel.js";
 import { PriceChart } from "./components/PriceChart.js";
 import {
+  emptySearchState,
   toCandles,
   validAmount,
   type Detail,
@@ -60,8 +61,8 @@ function useRead<T>(path: string, interval: number, delay = 0, retain = false) {
             data: retain && path === prev.path ? prev.data : undefined,
             error:
               e instanceof Error && e.message === "unsupported"
-                ? "未找到支持的 Four.meme / OpenFour BNB 交易对。"
-                : "暂时无法读取链上数据。",
+                ? "不支持该交易对：仅支持 Four.meme Classic / OpenFour 的 18 位小数 BNB 交易对（含毕业后有流动性的 PCS V2 / WBNB 池）。"
+                : "暂时读不到链上数据，请稍后重试。",
           }));
       } finally {
         if (!controller.signal.aborted) timer = window.setTimeout(load, interval);
@@ -279,11 +280,20 @@ function DexTable({ board, watch, query }: { board: DexBoard; watch: Watch; quer
             <Icon name="chevron-right" size={15} />
           </div>
         ))}
-        {!rows.length && (
-          <div className="cat-empty">
-            {query ? "行情样本里没有匹配项，粘贴合约地址可直接查询。" : "暂无可核对的美元行情，请查看内盘。"}
-          </div>
-        )}
+        {!rows.length &&
+          (() => {
+            const empty = emptySearchState(query, false, false, true);
+            return (
+              <div className="cat-empty">
+                <p>{empty.message}</p>
+                {empty.address && (
+                  <a className="cat-cta" href={tokenUrl(empty.address)}>
+                    按合约地址查询 <Icon name="arrow-right" />
+                  </a>
+                )}
+              </div>
+            );
+          })()}
       </div>
       <p className="cat-footnote">
         DEX Screener 报价样本，每 30 秒刷新。涨跌和成交额按各自交易对统计，缺失项显示为 — 。
@@ -440,15 +450,20 @@ function MarketBoard({ watch, query, favourites }: { watch: Watch; query: string
           {missing.map((address) => (
             <Tracked key={address} address={address} watch={watch} />
           ))}
-          {rows.length + missing.length === 0 && (
-            <div className="cat-empty">
-              {filter
-                ? "样本内没有匹配项，粘贴完整合约地址并按回车可直接查询。"
-                : favourites
-                  ? "点击代币旁的星标，关注的代币会出现在这里。"
-                  : "本窗口暂无匹配的代币"}
-            </div>
-          )}
+          {rows.length + missing.length === 0 &&
+            (() => {
+              const empty = emptySearchState(query, !!error, favourites, false);
+              return (
+                <div className="cat-empty">
+                  <p>{empty.message}</p>
+                  {empty.address && (
+                    <a className="cat-cta" href={tokenUrl(empty.address)}>
+                      按合约地址查询 <Icon name="arrow-right" />
+                    </a>
+                  )}
+                </div>
+              );
+            })()}
         </div>
       )}
       {!daily && (

@@ -98,7 +98,7 @@ export function TaxControls({
   const sum = total(t);
   const problem = taxProblem(t);
   return (
-    <section className="issue-tax issue-block">
+    <section id="issue-tax" className="issue-tax issue-block">
       <div className="cat-line">
         <h2>买卖税率</h2>
         <small>每项 1% – 10%</small>
@@ -219,6 +219,7 @@ export function SocialFields({ draft, change }: SettingsProps) {
             <label key={key}>
               {label}
               <input
+                id={"issue-" + key}
                 spellCheck={false}
                 maxLength={200}
                 type="url"
@@ -230,7 +231,7 @@ export function SocialFields({ draft, change }: SettingsProps) {
           ))}
         </div>
       </div>
-      <div className="issue-block">
+      <div className="issue-block" id="issue-settings">
         <h2>发行设置</h2>
         <div className="issue-two">
           <label>
@@ -268,6 +269,7 @@ export function SocialFields({ draft, change }: SettingsProps) {
         <label>
           发行时首购 <small>BNB · 选填</small>
           <input
+            id="issue-preSale"
             inputMode="decimal"
             placeholder="0"
             value={draft.preSale}

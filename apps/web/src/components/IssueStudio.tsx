@@ -7,6 +7,7 @@ import {
   previewTerms,
   needsFunding,
   creationCall,
+  firstDraftError,
   validateDraft,
   IssueError,
   loginMessage,
@@ -247,6 +248,19 @@ export function IssueStudio({ active }: { active: boolean }) {
   }
   async function prepare() {
     if (reviewMode || !session || !plan || locked || signing) return;
+    const hit = firstDraftError(selectedDraft);
+    if (hit) {
+      warn(hit.message);
+      const target = document.getElementById(hit.fieldId);
+      target?.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (target instanceof HTMLElement) {
+        const focusable = target.matches("input,textarea,select,button")
+          ? target
+          : target.querySelector<HTMLElement>("input,textarea,select,button");
+        focusable?.focus({ preventScroll: true });
+      }
+      return;
+    }
     const c = (request.current = new AbortController()),
       signal = c.signal;
     warn("");
@@ -428,6 +442,7 @@ export function IssueStudio({ active }: { active: boolean }) {
           <div className="issue-block">
             <h2>代币资料</h2>
             <label
+              id="issue-logo"
               className="cat-file"
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
@@ -465,6 +480,7 @@ export function IssueStudio({ active }: { active: boolean }) {
               <label>
                 代币名称
                 <input
+                  id="issue-name"
                   placeholder="完整名称"
                   maxLength={48}
                   value={draft.name}
@@ -474,6 +490,7 @@ export function IssueStudio({ active }: { active: boolean }) {
               <label>
                 简称
                 <input
+                  id="issue-symbol"
                   placeholder="交易代码"
                   maxLength={24}
                   value={draft.symbol}
@@ -484,6 +501,7 @@ export function IssueStudio({ active }: { active: boolean }) {
             <label>
               简介
               <textarea
+                id="issue-desc"
                 rows={4}
                 maxLength={500}
                 placeholder="用几句话讲讲这个 Meme 的故事"
@@ -614,7 +632,9 @@ export function IssueStudio({ active }: { active: boolean }) {
                     <span>预计网络费</span>
                     <b>≈ {Number(formatEther(review.gasEstimate)).toPrecision(4)} BNB</b>
                   </div>
-                  <small>请核对钱包地址和实际费用。确认后向 BSC 主网提交，发行信息将公开。</small>
+                  <small className="cat-issue-stage">
+                    阶段 2/2 · 即将广播 BSC 主网交易（支出 {formatEther(review.value)} BNB + 网络费），发行信息将公开。
+                  </small>
                   <button
                     className="cat-cta"
                     disabled={signing || !!busy}
@@ -657,13 +677,12 @@ export function IssueStudio({ active }: { active: boolean }) {
                     </>
                   ) : (
                     <>
-                      <small>
-                        请用钱包签署 Four.meme
-                        身份验证消息。本站会转发签名、图片和发行资料，确认费用后才会请求发行交易。
+                      <small className="cat-issue-stage">
+                        阶段 1/2 · 身份验证与官方签发（不发送链上交易，但会上传图片与资料）。
                       </small>
                       <button
                         className="cat-cta"
-                        disabled={!plan || !!busy || signing || !!taxError}
+                        disabled={!plan || !!busy || signing}
                         onClick={prepare}
                       >
                         {busy || (loading ? "读取官方模板…" : "签名并预览费用")}

@@ -50,7 +50,12 @@ function Receive({ address }: { address: Address }) {
       {qr && <img src={qr} width={182} height={182} alt="本钱包的 BSC 收款地址二维码" />}
       <div>
         <h2>收款至当前钱包</h2>
-        <p>请在转出平台选择 BNB Smart Chain（BEP-20），并核对完整地址。二维码仅包含地址。</p>
+        <p className="cat-public-warn">
+          <strong>公开路径提示：</strong>直接向此地址转入会公开来源与交易钱包的链上关联。如需减少关联，请返回选择「隐私充值」。
+        </p>
+        <p>
+          请在转出平台选择 BNB Smart Chain（BEP-20），核对完整地址，并为后续买卖、授权或发币预留 BNB 网络费。二维码仅包含地址。
+        </p>
         <code>{address}</code>
         <CopyAddress address={address} />
       </div>
@@ -453,6 +458,11 @@ function Holdings({ s }: { s: Session }) {
             BNB，买卖和发币都需要预留网络费。 普通收款会公开地址关联，也可以在下方选择隐私充值。
           </p>
         )}
+        {!reviewMode && (
+          <small className="cat-public-warn">
+            公开路径提示：普通收款与转出在链上公开可见；买卖、授权和发币均需在当前内置钱包预留 BNB 网络费。
+          </small>
+        )}
         <div className="cat-line cat-address">
           <code>{s.account}</code>
           <CopyAddress address={s.account} />
@@ -475,7 +485,6 @@ function Holdings({ s }: { s: Session }) {
             </a>
           </div>
         )}
-        <small>链上公开转账 · 地址与资金往来可查询</small>
         <HistoryControl s={s} />
       </section>
       {!reviewMode && (

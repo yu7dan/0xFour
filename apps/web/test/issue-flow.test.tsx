@@ -36,6 +36,8 @@ vi.mock("../src/components/TradingAccount.js", () => ({
 }));
 
 import { IssueStudio } from "../src/components/IssueStudio.tsx";
+import { firstDraftError, type Draft } from "../src/lib/issue.ts";
+import { defaultTax } from "../src/lib/launchSettings.ts";
 
 const pendingCreate: Activity = {
   hash: ("0x" + "b".repeat(64)) as `0x${string}`,
@@ -90,7 +92,53 @@ describe("IssueStudio pending and recovery flows", () => {
     const html = renderToStaticMarkup(<IssueStudio active />);
     expect(html).toContain("上次已确认发行");
     expect(html).toContain("#/bsc/" + prior.token);
+    expect(html).toContain("阶段 1/2");
     expect(html).not.toContain("再发一枚");
     expect(html).not.toMatch(/<fieldset[^>]*disabled=""/);
+  });
+
+  it("identifies the first invalid issuance field in form order for scroll-to-error", () => {
+    const okLogo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const base: Draft = {
+      label: "Meme",
+      tax: null,
+      feePlan: false,
+      webUrl: "",
+      twitterUrl: "",
+      telegramUrl: "",
+      deboxUrl: "",
+      name: "Cat",
+      symbol: "CAT",
+      desc: "hello",
+      preSale: "0",
+      logo: okLogo,
+    };
+    expect(firstDraftError(base)).toBeNull();
+    expect(firstDraftError({ ...base, logo: "" })?.fieldId).toBe("issue-logo");
+    expect(firstDraftError({ ...base, name: " Cat" })?.fieldId).toBe("issue-name");
+    expect(firstDraftError({ ...base, symbol: "" })?.fieldId).toBe("issue-symbol");
+    expect(firstDraftError({ ...base, desc: "" })?.fieldId).toBe("issue-desc");
+    expect(firstDraftError({ ...base, twitterUrl: "https://example.com" })?.fieldId).toBe("issue-twitterUrl");
+    expect(firstDraftError({ ...base, preSale: "abc" })?.fieldId).toBe("issue-preSale");
+    expect(
+      firstDraftError({
+        ...base,
+        tax: {
+          ...defaultTax,
+          recipientRate: 50,
+          divideRate: 50,
+          burnRate: 0,
+          liquidityRate: 0,
+          giggleCharityRate: 0,
+          recipientAddress: "",
+        },
+      })?.fieldId,
+    ).toBe("tax-wallet");
+    expect(
+      firstDraftError({
+        ...base,
+        tax: { ...defaultTax, feeRate: 11 },
+      })?.fieldId,
+    ).toBe("issue-tax");
   });
 });

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseEther, zeroAddress } from "viem";
 import { primaryIndex, readPrefs, setHidden } from "../src/lib/identities.js";
-import { toCandles, validAmount, type Trade } from "../src/lib/spot.js";
+import { emptySearchState, toCandles, validAmount, type Trade } from "../src/lib/spot.js";
 
 const chain = vi.hoisted(() => ({
   getChainId: vi.fn(),
@@ -235,5 +235,22 @@ describe("wallet display preferences", () => {
     expect(restored.aliases[1]).toBe("主钱包");
     expect(primaryIndex([0, 1], restored)).toBe(0);
     expect(readPrefs("malformed")).toEqual({ hidden: [], aliases: {} });
+  });
+});
+describe("search empty states", () => {
+  it("distinguishes read failures, out-of-sample addresses, sample misses and default empty views", () => {
+    const raw = "0x2c9355b92c0e2d6b3c0e1ea6bfd7e5e5e0f34444";
+    expect(emptySearchState(raw, true, false)).toMatchObject({
+      kind: "read_error",
+      address: "0x2C9355b92C0e2d6B3C0E1EA6bFD7e5E5e0f34444",
+    });
+    expect(emptySearchState(raw, false, false)).toMatchObject({
+      kind: "address_outside_sample",
+      address: "0x2C9355b92C0e2d6B3C0E1EA6bFD7e5E5e0f34444",
+    });
+    expect(emptySearchState("PEPE", false, false)).toMatchObject({ kind: "sample_miss" });
+    expect(emptySearchState("PEPE", false, false).message).toContain("1,500");
+    expect(emptySearchState("", false, true)).toMatchObject({ kind: "empty" });
+    expect(emptySearchState("", false, false, true).message).toContain("美元行情");
   });
 });

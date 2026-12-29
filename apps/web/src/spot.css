@@ -1486,3 +1486,18 @@
   color: var(--lime);
   margin-right: 12px;
 }
+.cat-empty p {
+  margin: 0;
+}
+.cat-empty .cat-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 9px 14px;
+}
+.cat-issue-stage {
+  display: block;
+  color: #dbe0ee;
+  line-height: 1.6;
+}

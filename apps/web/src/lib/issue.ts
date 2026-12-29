@@ -88,6 +88,52 @@ export function validateDraft(d: Draft) {
   if (d.logo.length > 1600000 || !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(d.logo))
     throw new IssueError("请重新选择代币图片。");
 }
+
+export function firstDraftError(d: Draft): { fieldId: string; message: string } | null {
+  if (d.tax !== null) {
+    const issue = taxProblem(d.tax);
+    if (issue) {
+      const fieldId = d.tax.recipientRate > 0 && issue.includes("收款钱包") ? "tax-wallet" : "issue-tax";
+      return { fieldId, message: issue };
+    }
+  }
+  if (
+    typeof d.logo !== "string" ||
+    d.logo.length > 1600000 ||
+    !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(d.logo)
+  )
+    return { fieldId: "issue-logo", message: "请先选择代币图片。" };
+  if (
+    typeof d.name !== "string" ||
+    !d.name.trim() ||
+    d.name.trim() !== d.name ||
+    d.name.length > 48 ||
+    /[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/.test(d.name)
+  )
+    return { fieldId: "issue-name", message: "请填写代币名称，去掉首尾空格。" };
+  if (
+    typeof d.symbol !== "string" ||
+    !d.symbol.trim() ||
+    d.symbol.trim() !== d.symbol ||
+    d.symbol.length > 24 ||
+    /[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/.test(d.symbol)
+  )
+    return { fieldId: "issue-symbol", message: "请填写代币简称，去掉首尾空格。" };
+  if (typeof d.desc !== "string" || !d.desc.trim() || d.desc.length > 500)
+    return { fieldId: "issue-desc", message: "请填写代币简介（500 字符以内）。" };
+  if (!validLink(d.webUrl)) return { fieldId: "issue-webUrl", message: "官方网站请填写有效的 HTTPS 链接。" };
+  if (!validLink(d.twitterUrl, ["x.com", "www.x.com", "twitter.com", "www.twitter.com"]))
+    return { fieldId: "issue-twitterUrl", message: "X / Twitter 请填写有效的 HTTPS 链接。" };
+  if (!validLink(d.telegramUrl, ["t.me", "telegram.me", "telegram.org"]))
+    return { fieldId: "issue-telegramUrl", message: "Telegram 请填写有效的 HTTPS 链接。" };
+  if (!validLink(d.deboxUrl, ["debox.pro", "www.debox.pro", "m.debox.pro", "app.debox.pro"]))
+    return { fieldId: "issue-deboxUrl", message: "DeBox 请填写有效的 HTTPS 链接。" };
+  if (!tags.includes(d.label) || typeof d.feePlan !== "boolean")
+    return { fieldId: "issue-settings", message: "请选择有效分类和防狙击设置。" };
+  if (typeof d.preSale !== "string" || !/^(0|[1-9]\d{0,2})(\.\d{1,18})?$/.test(d.preSale))
+    return { fieldId: "issue-preSale", message: "请输入有效的首购 BNB 金额。" };
+  return null;
+}
 export function publishedPlan(data: unknown) {
   const rows = Array.isArray(data) ? data : [];
   const found = rows.filter(

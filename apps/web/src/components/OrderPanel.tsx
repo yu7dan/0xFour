@@ -182,7 +182,11 @@ function Connected({
           {short(session.account)} <Icon name="chevron-right" size={14} />
         </a>
         <small>
-          余额 {funds ? formatEther(buy ? funds.bnb : funds.tokens) : "—"} {buy ? "BNB" : symbol}
+          {funds
+            ? buy
+              ? `可用 ${formatEther(funds.bnb)} BNB（须预留网络费）`
+              : `可用 ${formatEther(funds.tokens)} ${symbol} · Gas ${formatEther(funds.bnb)} BNB`
+            : "余额 —"}
         </small>
       </div>
       {!buy && funds && funds.tokens > 0n && (
@@ -278,9 +282,12 @@ function Connected({
       {(shortBnb || quoteError?.needsBnb) && !waiting && !shortToken ? (
         <>
           {shortBnb && !quoteError?.needsBnb && (
-            <small>{buy ? "余额不足以支付买入金额并预留网络费。" : "授权与卖出需要 BNB 支付网络费。"}</small>
+            <small>
+              {funds ? `当前可用 ${formatEther(funds.bnb)} BNB，` : ""}
+              {buy ? "不足以支付买入金额并预留网络费。" : "授权与卖出需要额外预留 BNB 支付网络费。"}
+            </small>
           )}
-          <small>公开充值可能关联地址。</small>
+          <small>公开充值会留下地址关联，也可在我的资产选择隐私充值。</small>
           <a className="cat-cta" href="#/wallet">
             去充值 BNB <Icon name="arrow-right" />
           </a>

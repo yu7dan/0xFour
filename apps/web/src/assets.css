@@ -488,3 +488,16 @@
   width: 100%;
   justify-content: center;
 }
+.cat-public-warn {
+  display: block;
+  margin: 10px 0 4px;
+  color: #cfd5e3;
+  line-height: 1.6;
+}
+.cat-receive .cat-public-warn {
+  padding: 10px 12px;
+  border-left: 2px solid var(--lime);
+  border-radius: 4px;
+  background: #d4ff4e0b;
+  margin-bottom: 10px;
+}

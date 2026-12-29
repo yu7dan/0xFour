@@ -1,4 +1,4 @@
-import type { Address, Hash } from "viem";
+import { getAddress, isAddress, type Address, type Hash } from "viem";
 import type { Candle } from "./marketApi.js";
 
 export type Venue = "Classic" | "OpenFour" | "PCS V2" | "Unavailable";
@@ -86,4 +86,51 @@ export interface DexBoard {
   fetched: number;
   listings: DexListing[];
   partial: boolean;
+}
+
+export type EmptySearchState = {
+  kind: "read_error" | "address_outside_sample" | "sample_miss" | "empty";
+  message: string;
+  address?: Address;
+};
+
+export function emptySearchState(
+  query: string,
+  hasError: boolean,
+  favourites: boolean,
+  dex = false,
+): EmptySearchState {
+  const trimmed = query.trim();
+  if (hasError) {
+    return {
+      kind: "read_error",
+      message: "暂时读不到行情数据，请重试；若已有完整合约地址，仍可直接查询链上详情。",
+      ...(isAddress(trimmed) ? { address: getAddress(trimmed) } : {}),
+    };
+  }
+  if (trimmed && isAddress(trimmed)) {
+    return {
+      kind: "address_outside_sample",
+      address: getAddress(trimmed),
+      message: dex
+        ? "当前 24h 行情样本中未找到此合约，可直接按合约地址查链上详情。"
+        : "近期样本（近 1,500 块、最多 80 个活跃 BNB 内盘）中未找到此合约，可直接查链上详情。",
+    };
+  }
+  if (trimmed) {
+    return {
+      kind: "sample_miss",
+      message: dex
+        ? "当前 24h 行情样本中未找到匹配项；粘贴完整 0x 合约地址可直接查链上详情。"
+        : "近期样本（近 1,500 块、最多 80 个活跃 BNB 内盘）中未找到匹配项；粘贴完整 0x 合约地址可直接查链上详情。",
+    };
+  }
+  return {
+    kind: "empty",
+    message: dex
+      ? "暂无可核对的美元行情，请查看内盘。"
+      : favourites
+        ? "点击代币旁的星标，关注的代币会出现在这里。"
+        : "本窗口暂无匹配的代币。",
+  };
 }
