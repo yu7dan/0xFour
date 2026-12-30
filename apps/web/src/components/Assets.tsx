@@ -5,7 +5,11 @@ import { defaults, prepareTransfer, readAsset, type Asset, type TransferReview }
 import { HISTORY_LIMIT, TOKEN_LIMIT } from "../lib/history.ts";
 import { costMessage, displayBNB, position, valueAsset } from "../lib/portfolio.ts";
 import { approvalSnapshot, OrderError, type Session } from "../lib/orders.ts";
+import { checkTransferLinkage } from "../lib/privacyGuard.ts";
+import { prepareRevoke, type RevokeReview } from "../lib/revoke.ts";
+import { formatActivityCsv } from "../lib/exportHistory.ts";
 import { actionLabel, stateLabel, useTradingAccount, type Activity } from "./TradingAccount.js";
+import { PrivacyGuard } from "./PrivacyGuard.js";
 import { Icon } from "./UI.js";
 import "../assets.css";
 
@@ -63,15 +67,43 @@ function Receive({ address }: { address: Address }) {
   );
 }
 
-function Send({ s, asset, close }: { s: Session; asset: Asset; close: () => void }) {
-  const { sign, signing } = useTradingAccount();
+function Send({
+  s,
+  asset,
+  close,
+  openPrivate,
+}: {
+  s: Session;
+  asset: Asset;
+  close: () => void;
+  openPrivate: () => void;
+}) {
+  const { sign, signing, accountWallets = [] } = useTradingAccount();
   const [review, setReview] = useState<TransferReview>();
   const [to, setTo] = useState("");
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [extWallet, setExtWallet] = useState<Address | null>(null);
   const op = useRef<AbortController | null>(null);
   useEffect(() => () => op.current?.abort(), []);
+  useEffect(() => {
+    const provider = (window as Window & { ethereum?: { request: (a: { method: string }) => Promise<string[]> } })
+      .ethereum;
+    if (!provider) return;
+    provider
+      .request({ method: "eth_accounts" })
+      .then((list: string[]) => {
+        if (list?.[0] && isAddress(list[0])) setExtWallet(getAddress(list[0]));
+      })
+      .catch(() => {});
+  }, []);
+  const linkage = checkTransferLinkage({
+    sender: s.account,
+    recipientInput: to,
+    siblingWallets: accountWallets,
+    externalWallet: extWallet,
+  });
   async function proceed() {
     if (op.current || signing) return;
     const c = new AbortController();
@@ -158,6 +190,22 @@ function Send({ s, asset, close }: { s: Session; asset: Asset; close: () => void
         普通转账会公开双方地址，链上成交后无法撤销。
         {asset.token !== zeroAddress ? "代币税可能影响到账金额。" : ""}网络费以钱包为准。
       </small>
+      {linkage && (
+        <div
+          className={"cat-linkage-warn cat-linkage-" + linkage.severity}
+          role={linkage.severity === "critical" ? "alert" : "status"}
+        >
+          <b>
+            <Icon name="triangle-alert" size={15} /> {linkage.title}
+          </b>
+          <small>{linkage.detail}</small>
+          {linkage.suggestPrivateSend && asset.token === zeroAddress && (
+            <button type="button" className="cat-hygiene-link" onClick={openPrivate}>
+              改用 Hinkal 隐私提现 <Icon name="arrow-right" size={13} />
+            </button>
+          )}
+        </div>
+      )}
       {message && <span role="alert">{message}</span>}
       <div className="cat-line">
         <button disabled={busy} onClick={() => (review ? setReview(undefined) : close())}>
@@ -239,21 +287,54 @@ function HistoryControl({ s }: { s: Session }) {
 
 function ApprovalDetails({ s, row, latest }: { s: Session; row: Activity; latest: boolean }) {
   const [state, set] = useState<Awaited<ReturnType<typeof approvalSnapshot>> | "loading" | "failed">();
-  const { signing } = useTradingAccount();
+  const [revoke, setRevoke] = useState<RevokeReview>();
+  const [revokeBusy, setRevokeBusy] = useState(false);
+  const [revokeError, setRevokeError] = useState("");
+  const { signing, sign, pushToast } = useTradingAccount();
   if (row.status !== "confirmed" || !isAddress(row.token)) return null;
   const token = row.token;
   async function check() {
     set("loading");
+    setRevoke(undefined);
+    setRevokeError("");
     try {
       set(await approvalSnapshot(s, token, row.hash));
     } catch {
       set("failed");
     }
   }
+  async function startRevoke() {
+    if (!state || typeof state === "string" || state.remaining === 0n || signing || revokeBusy) return;
+    setRevokeBusy(true);
+    setRevokeError("");
+    try {
+      const prepared = await prepareRevoke(s, { token, spender: state.spender, venue: state.venue });
+      setRevoke(prepared);
+    } catch (e) {
+      setRevokeError(e instanceof OrderError ? e.message : "无法模拟撤销授权，请检查网络或 BNB 余额。");
+    } finally {
+      setRevokeBusy(false);
+    }
+  }
+  async function confirmRevoke() {
+    if (!revoke || signing || revokeBusy) return;
+    setRevokeBusy(true);
+    setRevokeError("");
+    try {
+      await sign(s, revoke, new AbortController().signal);
+      setRevoke(undefined);
+      pushToast?.("撤销授权交易已提交，等待链上确认", "good");
+    } catch (e) {
+      setRevoke(undefined);
+      setRevokeError(e instanceof OrderError ? e.message : "撤销授权未完成，请核对钱包活动。");
+    } finally {
+      setRevokeBusy(false);
+    }
+  }
   return (
     <div className="cat-allowance">
       {latest && !signing && <small>目前只查到授权。请先核对是否已有卖单，刷新不会自动卖出。</small>}
-      <button type="button" disabled={state === "loading" || signing} onClick={check}>
+      <button type="button" disabled={state === "loading" || signing || revokeBusy} onClick={check}>
         {state === "loading" ? "正在读取额度…" : "核对剩余额度"}
       </button>
       {state === "failed" && <small role="alert">授权读取失败，请查看 BscScan 或稍后重试。</small>}
@@ -267,6 +348,32 @@ function ApprovalDetails({ s, row, latest }: { s: Session; row: Activity; latest
           </small>
           <code>{state.spender}</code>
           <small>额度可能被后续交易改变，成交请以卖出回执为准。</small>
+          {!reviewMode && state.remaining > 0n && !revoke && (
+            <button type="button" disabled={signing || revokeBusy} onClick={startRevoke}>
+              {revokeBusy ? "正在估算撤销费用…" : "撤销授权（归零）"}
+            </button>
+          )}
+          {!reviewMode && revoke && (
+            <div className="cat-revoke-box">
+              <small>
+                将 {revoke.venue} 授权额度设为 0 · 预估网络费 ≈ {formatEther(revoke.gasEstimate)} BNB
+              </small>
+              <div className="cat-line">
+                <button type="button" disabled={revokeBusy} onClick={() => setRevoke(undefined)}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="cat-cta"
+                  disabled={signing || revokeBusy}
+                  onClick={confirmRevoke}
+                >
+                  {revokeBusy ? "提交中…" : "确认撤销授权"}
+                </button>
+              </div>
+            </div>
+          )}
+          {revokeError && <small role="alert">{revokeError}</small>}
         </div>
       )}
       {latest && !signing && <a href={"#/bsc/" + token + "/sell"}>查看卖出报价</a>}
@@ -274,51 +381,109 @@ function ApprovalDetails({ s, row, latest }: { s: Session; row: Activity; latest
   );
 }
 
+type ActivityFilter = "all" | "trade" | "create" | "approve" | "transfer";
 function ActivityList({ rows, s }: { rows: Activity[]; s: Session }) {
+  const { pushToast } = useTradingAccount();
   const [limit, more] = useState(10);
+  const [filter, setFilter] = useState<ActivityFilter>("all");
+  const visible = rows.filter((a) => {
+    if (filter === "all") return true;
+    if (filter === "trade") return a.action === "buy" || a.action === "sell";
+    if (filter === "approve") return a.action === "approve" || a.action === "revoke";
+    return a.action === filter;
+  });
+  function exportCsv() {
+    if (!rows.length) return;
+    const csv = formatActivityCsv(s.account, rows);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `0xcat-${s.account.slice(0, 8)}-activity.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    pushToast?.("已导出公开交易对账单（不含隐私订单）", "good");
+  }
   return (
     <section className="cat-panel">
-      <h2>
-        <Icon name="history" /> 交易活动
-      </h2>
+      <div className="cat-line">
+        <h2>
+          <Icon name="history" /> 交易活动
+        </h2>
+        {rows.length > 0 && (
+          <button type="button" className="cat-export-btn" onClick={exportCsv}>
+            导出对账 CSV
+          </button>
+        )}
+      </div>
       <p>
         显示当前钱包在此提交的最近 {HISTORY_LIMIT}{" "}
-        条已结束记录及待确认交易。恢复记录只查询链上状态，不会重新提交。
+        条已结束记录及待确认交易。恢复记录只查询链上状态，不会重新提交。导出文件仅含公开交易，不包含隐私订单。
       </p>
-      {!rows.length && <small>暂无记录</small>}
-      {rows.slice(0, limit).map((a, i) => (
-        <div key={a.hash} className="cat-activity-item">
-          <div className="cat-line cat-asset-row">
-            <div>
-              {!a.token || a.token === zeroAddress ? (
-                <b>{a.token ? "转出 BNB" : "发行代币"}</b>
-              ) : (
-                <a href={"#/bsc/" + a.token}>
-                  {actionLabel[a.action]} · {short(a.token)}
-                </a>
-              )}
-              <small>{new Date(a.time).toLocaleString("zh-CN")}</small>
-            </div>
-            <div>
-              <b className={a.status === "confirmed" ? "cat-good" : ""}>{stateLabel[a.status]}</b>
-              <a href={"https://bscscan.com/tx/" + a.hash} target="_blank" rel="noreferrer">
-                <small>BscScan</small>
-                <Icon name="external-link" size={13} />
-              </a>
-            </div>
-          </div>
-          {a.action === "approve" && (
-            <ApprovalDetails
-              s={s}
-              row={a}
-              latest={!rows.slice(0, i).some((next) => next.token.toLowerCase() === a.token.toLowerCase())}
-            />
-          )}
+      {rows.length > 0 && (
+        <div className="cat-act-filters" role="group" aria-label="活动筛选">
+          {(
+            [
+              ["all", "全部"],
+              ["trade", "交易"],
+              ["create", "发行"],
+              ["approve", "授权"],
+              ["transfer", "转账"],
+            ] as const
+          ).map(([val, label]) => (
+            <button
+              key={val}
+              type="button"
+              aria-pressed={filter === val}
+              onClick={() => {
+                setFilter(val);
+                more(10);
+              }}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-      ))}
-      {limit < rows.length && (
+      )}
+      {!visible.length && <small>{rows.length ? "该分类下暂无记录" : "暂无记录"}</small>}
+      {visible.slice(0, limit).map((a) => {
+        const origIdx = rows.indexOf(a);
+        return (
+          <div key={a.hash} className="cat-activity-item">
+            <div className="cat-line cat-asset-row">
+              <div>
+                {!a.token || a.token === zeroAddress ? (
+                  <b>{a.token ? "转出 BNB" : "发行代币"}</b>
+                ) : (
+                  <a href={"#/bsc/" + a.token}>
+                    {actionLabel[a.action]} · {short(a.token)}
+                  </a>
+                )}
+                <small>{new Date(a.time).toLocaleString("zh-CN")}</small>
+              </div>
+              <div>
+                <b className={a.status === "confirmed" ? "cat-good" : ""}>{stateLabel[a.status]}</b>
+                <a href={"https://bscscan.com/tx/" + a.hash} target="_blank" rel="noreferrer">
+                  <small>BscScan</small>
+                  <Icon name="external-link" size={13} />
+                </a>
+              </div>
+            </div>
+            {a.action === "approve" && (
+              <ApprovalDetails
+                s={s}
+                row={a}
+                latest={
+                  !rows.slice(0, origIdx).some((next) => next.token.toLowerCase() === a.token.toLowerCase())
+                }
+              />
+            )}
+          </div>
+        );
+      })}
+      {limit < visible.length && (
         <button className="cat-more-activity" onClick={() => more((n) => n + 10)}>
-          查看更多 · 还剩 {rows.length - limit} 条
+          查看更多 · 还剩 {visible.length - limit} 条
         </button>
       )}
     </section>
@@ -531,10 +696,21 @@ function Holdings({ s }: { s: Session }) {
               </button>
             </div>
           ) : (
-            <Send key={panel.token} s={s} asset={panel} close={() => show(undefined)} />
+            <Send
+              key={panel.token}
+              s={s}
+              asset={panel}
+              close={() => show(undefined)}
+              openPrivate={() => show("private")}
+            />
           )}
         </div>
       )}
+      <PrivacyGuard
+        s={s}
+        balanceWei={native?.balance}
+        openPrivate={!reviewMode ? () => show("private") : undefined}
+      />
       <section className="cat-panel">
         <div className="cat-line">
           <h2>代币余额</h2>

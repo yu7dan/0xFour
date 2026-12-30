@@ -1,0 +1,566 @@
+import { useEffect, useState } from "react";
+import { formatEther, type Address } from "viem";
+import { reviewMode } from "../lib/review.js";
+import { toCandles, validAmount, type Detail, type DexBoard, type DexListing, type Estimate } from "../lib/spot.js";
+import { balances } from "../lib/orders.js";
+import { costMessage, displayBNB, position, valueAsset } from "../lib/portfolio.ts";
+import { computeTradeFlow } from "../lib/tokenAnalytics.js";
+import { OrderPanel } from "./OrderPanel.js";
+import { PriceChart } from "./PriceChart.js";
+import { useTradingAccount } from "./TradingAccount.js";
+import { Icon } from "./UI.js";
+import {
+  Change,
+  dollars,
+  fmt,
+  Notice,
+  Price,
+  Progress,
+  short,
+  Star,
+  Sync,
+  time,
+  Token,
+  useRead,
+  Waiting,
+  type TradeReturn,
+  type Watch,
+} from "./SpotShared.js";
+
+function DexSummary({ point }: { point: DexListing }) {
+  return (
+    <div className="cat-dex-summary">
+      <span>
+        美元价 <b>{dollars(point.usd)}</b>
+      </span>
+      <span>
+        24h 涨跌 <Change value={point.change24} />
+      </span>
+      <span>
+        24h 成交额 <b>{dollars(point.volume24)}</b>
+      </span>
+      <span>
+        市值 <b>{dollars(point.cap)}</b>
+      </span>
+      {point.graduated && (
+        <span>
+          流动性 <b>{dollars(point.liquidity)}</b>
+        </span>
+      )}
+      <a href={"https://dexscreener.com/bsc/" + point.pairId} target="_blank" rel="noreferrer">
+        DEX Screener <Icon name="arrow-up-right" size={13} />
+      </a>
+    </div>
+  );
+}
+
+function MechanicsStrip({ detail }: { detail: Detail }) {
+  const { listing: row, venue, mechanics } = detail;
+  const flow = computeTradeFlow(detail.history);
+  const taxText =
+    row.source === "OpenFour"
+      ? "创作者激励模板（毕业后生效）"
+      : mechanics?.buyTax != null || mechanics?.sellTax != null
+        ? `项目税 买 ${mechanics.buyTax ?? 0}% / 卖 ${mechanics.sellTax ?? 0}%`
+        : "0% 无项目税（仅平台基础费）";
+
+  return (
+    <section className="cat-panel cat-mechanics" aria-label="合约与盘口体检">
+      <div className="cat-mech-grid">
+        <div>
+          <small>当前交易场所</small>
+          <strong>
+            {venue === "Unavailable" ? "暂不可交易" : venue}
+            {mechanics?.venueContract && (
+              <a
+                href={"https://bscscan.com/address/" + mechanics.venueContract}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={mechanics.venueContract}
+              >
+                {short(mechanics.venueContract)} <Icon name="external-link" size={11} />
+              </a>
+            )}
+          </strong>
+        </div>
+        <div>
+          <small>链上税率规则</small>
+          <strong className={mechanics?.buyTax || mechanics?.sellTax ? "cat-warn-text" : ""}>
+            {taxText}
+          </strong>
+        </div>
+        <div>
+          <small>{row.graduated ? "迁移状态" : "距毕业还差"}</small>
+          <strong>
+            {row.graduated
+              ? "已毕业 · PCS V2"
+              : mechanics
+                ? `${fmt(mechanics.remainingToGraduate, 4)} BNB`
+                : `${fmt(row.raised, 4)} / ${fmt(row.target, 4)} BNB`}
+          </strong>
+        </div>
+        <div>
+          <small>窗口净流入（近 {fmt(detail.to - detail.from + 1)} 块）</small>
+          <strong className={flow.netFlowBnb > 0 ? "cat-good" : flow.netFlowBnb < 0 ? "cat-bad" : ""}>
+            {flow.totalTrades
+              ? `${flow.netFlowBnb > 0 ? "+" : ""}${fmt(flow.netFlowBnb, 4)} BNB`
+              : "暂无成交"}
+          </strong>
+        </div>
+      </div>
+      {flow.totalTrades > 0 && (
+        <div className="cat-pressure">
+          <div className="cat-line">
+            <small className="cat-good">
+              买盘 {flow.buyRatioPct}% · {flow.buyCount} 笔 ({fmt(flow.buyVolumeBnb, 4)} BNB)
+            </small>
+            <small className="cat-bad">
+              卖盘 {100 - flow.buyRatioPct}% · {flow.sellCount} 笔 ({fmt(flow.sellVolumeBnb, 4)} BNB)
+            </small>
+          </div>
+          <div className="cat-pressure-bar" aria-hidden>
+            <i style={{ width: `${flow.buyRatioPct}%` }} />
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function EmbeddedPosition({ detail }: { detail: Detail }) {
+  const { session, activities, signing } = useTradingAccount();
+  const token = detail.listing.address;
+  const [tokenBal, setTokenBal] = useState<bigint>();
+  const [estBnb, setEstBnb] = useState<bigint | null | undefined>();
+  const rows = activities.filter((a) => a.token.toLowerCase() === token.toLowerCase());
+  const hasConfirmedTrade = rows.some(
+    (a) => a.status === "confirmed" && (a.action === "buy" || a.action === "sell" || a.action === "create"),
+  );
+  const lastHash = rows[0]?.hash;
+  const lastStatus = rows[0]?.status;
+
+  useEffect(() => {
+    if (!session || signing) return;
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      balances(session, token)
+        .then(async (res) => {
+          if (!alive) return;
+          setTokenBal(res.tokens);
+          if (res.tokens > 0n) {
+            const val = await valueAsset(
+              session,
+              { token, symbol: detail.listing.symbol, decimals: 18, balance: res.tokens },
+              detail.listing.source,
+            ).catch(() => null);
+            if (alive) setEstBnb(val);
+          } else {
+            setEstBnb(0n);
+          }
+        })
+        .catch(() => {
+          if (alive) setTokenBal(undefined);
+        });
+    }, 600);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [session, token, detail.listing.symbol, detail.listing.source, lastHash, lastStatus, signing]);
+
+  if (!session || tokenBal === undefined || (tokenBal === 0n && !hasConfirmedTrade)) return null;
+  const pos = position(rows, tokenBal);
+
+  return (
+    <section className="cat-panel cat-terminal-pos" aria-label="当前钱包持仓">
+      <div className="cat-line">
+        <small>
+          <Icon name="wallet" size={14} /> 当前钱包持仓 · {short(session.account)}
+        </small>
+        <a href="#/wallet">
+          资产与授权核对 <Icon name="arrow-right" size={13} />
+        </a>
+      </div>
+      <div className="cat-tpos-grid">
+        <div>
+          <small>持有数量</small>
+          <b>
+            {fmt(formatEther(tokenBal), 6)} {detail.listing.symbol}
+          </b>
+        </div>
+        {tokenBal > 0n && (
+          <div>
+            <small>卖出估值</small>
+            <b>{estBnb == null ? "—" : displayBNB(estBnb) + " BNB"}</b>
+          </div>
+        )}
+        {pos && tokenBal > 0n && (
+          <div>
+            <small>持仓成本</small>
+            <b>{displayBNB(pos.cost)} BNB</b>
+          </div>
+        )}
+        {pos && tokenBal > 0n && (
+          <div>
+            <small>浮动盈亏</small>
+            <b
+              className={
+                estBnb == null || estBnb === pos.cost
+                  ? ""
+                  : estBnb > pos.cost
+                    ? "cat-good"
+                    : "cat-bad"
+              }
+            >
+              {estBnb == null ? "—" : displayBNB(estBnb - pos.cost, true) + " BNB"}
+            </b>
+          </div>
+        )}
+        {pos && (
+          <div>
+            <small>已实现盈亏</small>
+            <b className={pos.realized === 0n ? "" : pos.realized > 0n ? "cat-good" : "cat-bad"}>
+              {displayBNB(pos.realized, true)} BNB
+            </b>
+          </div>
+        )}
+      </div>
+      {!pos && <small className="cat-tpos-note">{costMessage(rows)}</small>}
+    </section>
+  );
+}
+
+function Quote({ detail, draft, remember, startSell }: { detail: Detail } & TradeReturn) {
+  const { listing: row, venue } = detail;
+  const { session } = useTradingAccount();
+  const prior =
+    draft?.token === row.address && draft.venue === venue && draft.wallet === session?.account
+      ? draft
+      : undefined;
+  const [buy, side] = useState(prior?.buy ?? !startSell);
+  const [bps, slip] = useState(prior?.bps ?? 100);
+  const [presets, setPresets] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("0xcat.buy-presets") ?? "null");
+      if (
+        Array.isArray(saved) &&
+        saved.length === 4 &&
+        saved.every((x) => typeof x === "string" && validAmount(x))
+      )
+        return saved as string[];
+    } catch {
+      /* no storage */
+    }
+    return ["0.01", "0.05", "0.1", "0.5"];
+  });
+  const [editing, edit] = useState<string[] | null>(null);
+  const [input, change] = useState(prior?.input ?? (startSell ? "" : "0.01"));
+  useEffect(() => {
+    remember({ token: row.address, symbol: row.symbol, venue, wallet: session?.account, input, buy, bps });
+  }, [remember, row.address, row.symbol, venue, session?.account, input, buy, bps]);
+  const valid = validAmount(input);
+  const enabled = venue !== "Unavailable";
+  const { data, error, retry } = useRead<Estimate>(
+    (reviewMode || !session) && valid && enabled
+      ? "quote/" + row.address + "?side=" + (buy ? "buy" : "sell") + "&amount=" + input
+      : "",
+    12000,
+    350,
+  );
+  const expired = data && Date.now() - data.timestamp * 1000 > 45000;
+  const result = data?.venue === venue && !expired ? data : undefined;
+  const unitIn = buy ? "BNB" : row.symbol;
+  const unitOut = buy ? row.symbol : "BNB";
+  const url =
+    venue === "PCS V2"
+      ? "https://pancakeswap.finance/swap?chain=bsc&" +
+        (buy ? "outputCurrency" : "inputCurrency") +
+        "=" +
+        row.address
+      : "https://four.meme/token/" + row.address;
+  return (
+    <div className="cat-panel cat-quote">
+      <div className="cat-line">
+        <h2>交易</h2>
+        <small>{enabled ? venue : "暂停报价"}</small>
+      </div>
+      {enabled ? (
+        <>
+          <div className="cat-sides">
+            {[true, false].map((b) => (
+              <button
+                key={String(b)}
+                aria-pressed={buy === b}
+                onClick={() => {
+                  if (b !== buy) {
+                    side(b);
+                    change(b ? "0.01" : "10000");
+                    edit(null);
+                  }
+                }}
+              >
+                {b ? "买入" : "卖出"}
+              </button>
+            ))}
+          </div>
+          <label>
+            支付数量
+            <div className="cat-value">
+              <input
+                aria-label="支付数量"
+                value={input}
+                maxLength={39}
+                inputMode="decimal"
+                onChange={(e) => change(e.target.value.trim())}
+              />
+              <strong>{unitIn}</strong>
+            </div>
+          </label>
+          {editing ? (
+            <div className="cat-preset-editor">
+              {editing.map((x, i) => (
+                <input
+                  aria-label={"快捷金额 " + (i + 1)}
+                  inputMode="decimal"
+                  key={i}
+                  value={x}
+                  maxLength={39}
+                  onChange={(e) => edit(editing.map((v, n) => (i === n ? e.target.value.trim() : v)))}
+                />
+              ))}
+              <button onClick={() => edit(null)}>取消</button>
+              <button
+                disabled={!editing.every(validAmount) || new Set(editing).size !== 4}
+                onClick={() => {
+                  setPresets(editing);
+                  edit(null);
+                  try {
+                    localStorage.setItem("0xcat.buy-presets", JSON.stringify(editing));
+                  } catch {
+                    /* this visit only */
+                  }
+                }}
+              >
+                保存快捷金额
+              </button>
+            </div>
+          ) : (
+            <div className="cat-presets">
+              {(buy ? presets : ["1000", "10000", "100000", "1000000"]).map((v) => (
+                <button key={v} onClick={() => change(v)}>
+                  {buy ? v : Number(v).toLocaleString("en-US")}
+                </button>
+              ))}
+              {buy && (
+                <button title="编辑快捷金额" aria-label="编辑快捷金额" onClick={() => edit([...presets])}>
+                  <Icon name="sliders-horizontal" size={14} />
+                </button>
+              )}
+            </div>
+          )}
+          {(reviewMode || !session) && (
+            <>
+              <div className="cat-output" aria-live="polite">
+                预计收到
+                <strong>
+                  {result ? fmt(result.output, 9) : "—"} <small>{unitOut}</small>
+                </strong>
+              </div>
+              {!valid ? (
+                <small>输入大于 0 的数量，最多 18 位小数。</small>
+              ) : error || expired || (data && !result) ? (
+                <Notice message={expired ? "报价已过期" : "当前数量无法报价"} retry={retry} />
+              ) : result ? (
+                <>
+                  <div className="cat-line">
+                    <small>预计支付</small>
+                    <span>
+                      {fmt(result.input, 7)} {unitIn}
+                    </span>
+                  </div>
+                  {result.tax !== undefined && (
+                    <div className="cat-line">
+                      <small>{buy ? "买入" : "卖出"}税 · 已计入估算</small>
+                      <span>{result.tax}%</span>
+                    </div>
+                  )}
+                  {result.fee !== undefined && (
+                    <div className="cat-line">
+                      <small>协议费 · 已计入</small>
+                      {fmt(result.fee)} BNB
+                    </div>
+                  )}
+                  <Sync data={{ timestamp: result.timestamp, from: result.block, to: result.block }} />
+                </>
+              ) : (
+                <small>读取最新报价…</small>
+              )}
+            </>
+          )}
+          {reviewMode ? (
+            <small>仅供试算，预览期间不会提交订单。</small>
+          ) : (
+            <>
+              <OrderPanel
+                token={row.address}
+                source={row.source}
+                venue={venue}
+                symbol={row.symbol}
+                spotPrice={row.price}
+                input={input}
+                valid={valid}
+                bps={bps}
+                slip={slip}
+                buy={buy}
+                change={change}
+              />
+              <a className="cat-external" href={url} rel="noopener noreferrer" target="_blank">
+                在 {venue === "PCS V2" ? "PancakeSwap" : "Four.meme"} 打开{" "}
+                <Icon name="arrow-up-right" size={14} />
+              </a>
+            </>
+          )}
+        </>
+      ) : (
+        <p>当前内盘不可交易或未找到有流动性的 BNB / PCS V2 池。</p>
+      )}
+    </div>
+  );
+}
+
+export function TokenTerminal({ address, watch, ...trade }: { address: Address; watch: Watch } & TradeReturn) {
+  const { data, error, retry } = useRead<Detail>("token/" + address, 10000, 0, true);
+  const [copied, copy] = useState(false);
+  const [sideFilter, setSideFilter] = useState<"all" | "buy" | "sell">("all");
+  const { activities, pushToast } = useTradingAccount();
+  const last = activities.find((a) => a.token === address);
+  useEffect(() => {
+    if (last?.status === "confirmed") retry();
+  }, [last?.status, last?.hash]);
+  const row = data?.listing;
+  const daily = useRead<DexBoard>("dex", 30000);
+  const point = daily.data?.listings.find(
+    (t) =>
+      t.address === address &&
+      (data?.pair ? t.pairId === data.pair.toLowerCase() : !row?.graduated && !t.graduated),
+  );
+  const filteredTrades = (data?.history ?? []).filter((t) =>
+    sideFilter === "all" ? true : sideFilter === "buy" ? t.buy : !t.buy,
+  );
+  return (
+    <>
+      <div className="cat-heading">
+        <a href="#/">
+          <Icon name="arrow-left" /> 市场雷达
+        </a>
+        {data && <Sync data={data} />}
+      </div>
+      {error && <Notice message={error} retry={retry} />}
+      {!error && !data && <Waiting />}
+      {data && row && (
+        <>
+          <div className="cat-panel cat-summary">
+            <Token row={point ?? row} showSource />
+            <Star watch={watch} address={address} />
+            <button
+              aria-label="复制合约地址"
+              title={address}
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(address);
+                  copy(true);
+                  pushToast?.("已复制完整合约地址", "good");
+                  setTimeout(() => copy(false), 1500);
+                } catch {
+                  window.prompt("合约地址", address);
+                }
+              }}
+            >
+              <Icon name={copied ? "check" : "copy"} />
+            </button>
+            <a
+              aria-label="查看合约"
+              href={"https://bscscan.com/token/" + address}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <Icon name="external-link" />
+            </a>
+            <span className="cat-mainprice">
+              <Price value={row.price} /> <small>BNB</small>
+            </span>
+            <Progress row={row} />
+          </div>
+          {point && <DexSummary point={point} />}
+          <MechanicsStrip detail={data} />
+          <EmbeddedPosition detail={data} />
+          <div className="cat-trade">
+            <div className="cat-panel cat-plot">
+              <PriceChart
+                label={data.pair ? "PCS V2 / BNB" : row.source + " / BNB"}
+                pool={!!data.pair}
+                zh
+                theme="dark"
+                candles={toCandles(data.history)}
+              />
+            </div>
+            <Quote key={data.venue} detail={data} {...trade} />
+            <div className="cat-panel cat-history">
+              <div className="cat-line">
+                <h2>最近成交</h2>
+                <div className="cat-trade-filters">
+                  {(
+                    [
+                      ["all", "全部"],
+                      ["buy", "仅买"],
+                      ["sell", "仅卖"],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      aria-pressed={sideFilter === val}
+                      onClick={() => setSideFilter(val)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  <small>
+                    近 {fmt(data.to - data.from + 1)} 块 · {filteredTrades.length} 笔
+                  </small>
+                </div>
+              </div>
+              <div className="cat-deal cat-caption">
+                <span>时间</span>
+                <span>方向</span>
+                <span>代币数量</span>
+                <span>成交额 · BNB</span>
+                <span />
+              </div>
+              {filteredTrades.map((t) => (
+                <a
+                  className="cat-deal"
+                  key={t.tx + t.index}
+                  href={"https://bscscan.com/tx/" + t.tx}
+                  rel="noopener noreferrer"
+                  target="_blank"
+                >
+                  <span>{time(t.time)}</span>
+                  <span className={t.buy ? "cat-good" : "cat-bad"}>{t.buy ? "买入" : "卖出"}</span>
+                  <span>{fmt(t.amount)}</span>
+                  <span>{fmt(t.bnb)}</span>
+                  <Icon name="arrow-up-right" size={14} />
+                </a>
+              ))}
+              {!filteredTrades.length && (
+                <p className="cat-empty">
+                  {row.trades ? "当前筛选方向暂无成交" : "当前区块范围内暂无成交"}
+                </p>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+    </>
+  );
+}

@@ -3,6 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
 import { marketApi } from "./market.ts";
 import reviewApi from "./review.ts";
+import { applySecurityHeaders } from "./security.ts";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -34,8 +35,7 @@ async function tryServeFile(res: ServerResponse, filePath: string, immutable: bo
   res.statusCode = 200;
   res.setHeader("Content-Type", contentType);
   res.setHeader("Content-Length", String(info.size));
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Referrer-Policy", "no-referrer");
+  applySecurityHeaders(res, extname(filePath).toLowerCase() === ".html");
   res.setHeader(
     "Cache-Control",
     immutable ? "public, max-age=31536000, immutable" : "no-cache",
@@ -52,6 +52,7 @@ export function createAppHandler(options: AppServerOptions = {}) {
   return async function handle(req: IncomingMessage, res: ServerResponse) {
     const url = req.url ?? "/";
     if (url === "/api/spot" || url.startsWith("/api/spot/") || url.startsWith("/api/spot?")) {
+      applySecurityHeaders(res, false);
       if (options.readOnly) {
         await reviewApi(req, res);
         return;

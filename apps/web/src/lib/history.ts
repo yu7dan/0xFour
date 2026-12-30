@@ -2,10 +2,11 @@ import { getAddress, isAddress, keccak256, toBytes, type Address, type Hash } fr
 import type { Fill } from "./portfolio.ts";
 import type { CreationReview, Review } from "./orders.ts";
 import type { TransferReview } from "./funds.ts";
+import type { RevokeReview } from "./revoke.ts";
 
 export interface Activity {
   hash: Hash;
-  action: (Review | CreationReview | TransferReview)["action"];
+  action: (Review | CreationReview | TransferReview | RevokeReview)["action"];
   requestId?: string;
   source?: Review["source"];
   tax?: number;
@@ -15,7 +16,14 @@ export interface Activity {
   token: string;
   time: number;
 }
-export const actionLabel = { transfer: "转出", create: "发行", buy: "买入", sell: "卖出", approve: "授权" };
+export const actionLabel = {
+  transfer: "转出",
+  create: "发行",
+  buy: "买入",
+  sell: "卖出",
+  approve: "授权",
+  revoke: "撤销授权",
+};
 export const stateLabel = {
   unverified: "请核对链上记录",
   pending: "确认中",
@@ -63,7 +71,7 @@ function cleanRow(input: unknown): Activity | undefined {
     if (source === "OpenFour") row.source = source;
   }
   if (action === "transfer" && hash(intent)) row.intent = intent;
-  if (action === "buy" || action === "sell" || action === "approve") {
+  if (action === "buy" || action === "sell" || action === "approve" || action === "revoke") {
     if (source === "Classic" || source === "OpenFour") row.source = source;
     if (typeof tax === "number" && Number.isInteger(tax) && tax >= 0 && tax < 100) row.tax = tax;
   }

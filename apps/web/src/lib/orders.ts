@@ -250,11 +250,11 @@ export async function approvalSnapshot(s: Session, token: Address, hash: Hash) {
   requireThat(call.functionName === "approve", mismatch);
   const [spender, approved] = call.args;
   const venue = isAddressEqual(spender, manager)
-    ? "Classic"
+    ? ("Classic" as const)
     : isAddressEqual(spender, core)
-      ? "OpenFour"
+      ? ("OpenFour" as const)
       : isAddressEqual(spender, router)
-        ? "PCS V2"
+        ? ("PCS V2" as const)
         : null;
   requireThat(venue && approved > 0n, mismatch);
   const blockNumber = await c.getBlockNumber();

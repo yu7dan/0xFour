@@ -21,6 +21,7 @@ import { Icon } from "./UI.js";
 import { IssueModes, TaxControls, SocialFields, ModeSummary } from "./IssueSettings.js";
 import { draftFields, draftKey, type IssueEngine } from "../lib/issueDraft.ts";
 import { taxProblem, taxPayload } from "../lib/launchSettings.js";
+import { checkTaxRecipientPrivacy } from "../lib/privacyGuard.ts";
 const initial: Draft = {
   label: "Meme",
   tax: null,
@@ -75,7 +76,8 @@ async function crop(file: File) {
   }
 }
 export function IssueStudio({ active }: { active: boolean }) {
-  const { session, member, sign, withWallet, signing, activities, history } = useTradingAccount();
+  const { session, member, sign, withWallet, signing, activities, history, accountWallets = [] } =
+    useTradingAccount();
   const [draft, update] = useState(initial);
   const [engine, chooseEngine] = useState<IssueEngine>("Classic");
   const storageKey = draftKey(session?.account);
@@ -436,6 +438,11 @@ export function IssueStudio({ active }: { active: boolean }) {
             <TaxControls
               tax={selectedDraft.tax}
               address={session?.account}
+              privacyNotice={checkTaxRecipientPrivacy({
+                recipientInput: selectedDraft.tax.recipientAddress,
+                currentWallet: session?.account,
+                siblingWallets: accountWallets,
+              })}
               update={(tax) => patch({ tax })}
             />
           )}

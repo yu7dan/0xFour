@@ -29,19 +29,20 @@
 **Operational safeguards (when running behind a reverse proxy):**
 - Preserve original `Host` and `Origin` headers (issuance POST routes enforce strict same-origin checks).
 - Keep request bodies, auth headers, and query strings out of access/application logs.
-- Built-in in-process concurrency limits return HTTP `429` above `5` concurrent issuance requests or `24` concurrent market/quote reads.
+- Built-in in-process concurrency limits return HTTP `429` above `5` concurrent issuance requests or `24` concurrent market/quote reads, paired with per-IP sliding-window rate limiting (`X-RateLimit-*` / `Retry-After`) and hardened security headers (`X-Frame-Options: DENY`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin-allow-popups`).
+- Operational status & dependency freshness are observable at `GET /api/spot/status` (zero PII, sanitized RPC hostnames, route latency p50/p95, BSC block lag, DEX & Four.meme cache freshness).
 - Keep prior hashed `/assets/*` available during rolling deploys and serve `index.html` with `no-cache` revalidation.
 
 ### A.3 Post-Deploy Verification (`check:spot`) & Rollback
 
-Wait until the hosting dashboard shows the expected commit as `ACTIVE`, then run the read-only 7-endpoint verification script:
+Wait until the hosting dashboard shows the expected commit as `ACTIVE`, then run the read-only 8-endpoint verification script:
 
 ```bash
 pnpm --filter @0xfour/web check:spot https://0xfour-production.up.railway.app
 ```
 
 - Uses **only public GET requests** (no login, signature, wallet, or transaction).
-- Checks: `/api/spot/health`, `/api/spot/markets` freshness, `/api/spot/dex` completeness & freshness, `/api/spot/issue` (Classic BNB terms), `/api/spot/issue/openfour` (Creator Incentives preset `1778027615724`), `/api/spot/token/<sample>`, and `/api/spot/quote/<sample>?side=buy&amount=0.002`.
+- Checks: `/api/spot/health`, `/api/spot/status` (operational telemetry & dependency readiness), `/api/spot/markets` freshness, `/api/spot/dex` completeness & freshness, `/api/spot/issue` (Classic BNB terms), `/api/spot/issue/openfour` (Creator Incentives preset `1778027615724`), `/api/spot/token/<sample>`, and `/api/spot/quote/<sample>?side=buy&amount=0.002`.
 - Each failed probe retries once after `1.5s` and sets a non-zero exit code if it still fails. Pass an optional second argument to check another supported BSC token address.
 
 **Rollback discipline:**

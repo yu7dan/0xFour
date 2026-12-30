@@ -13,12 +13,17 @@ import {
   type Session,
 } from "../lib/orders.js";
 import { sendTransfer, transferId, verifiedTransfer, type TransferReview } from "../lib/funds.js";
+import { sendRevoke, type RevokeReview } from "../lib/revoke.ts";
+import type { AccountWalletInfo } from "../lib/privacyGuard.ts";
+import type { ToastItem, ToastTone } from "./Toast.js";
 
 import {
   changeHistory,
   readHistory,
   emptyHistory,
   historyKey,
+  actionLabel,
+  stateLabel,
   type Activity,
   type Change,
   type History,
@@ -30,6 +35,11 @@ type TradingContext = {
   choose: (s: Session | null) => void;
   member: boolean;
   setMember: (value: boolean) => void;
+  accountWallets: AccountWalletInfo[];
+  setAccountWallets: (list: AccountWalletInfo[]) => void;
+  toasts: ToastItem[];
+  pushToast: (text: string, tone?: ToastTone) => void;
+  dismissToast: (id: number) => void;
   message: string;
   activities: Activity[];
   history: History;
@@ -38,7 +48,7 @@ type TradingContext = {
   withWallet: <T>(s: Session, fn: () => Promise<T>) => Promise<T>;
   sign: (
     s: Session,
-    r: Review | CreationReview | TransferReview,
+    r: Review | CreationReview | TransferReview | RevokeReview,
     signal: AbortSignal,
   ) => Promise<Hash | void>;
 };
@@ -50,6 +60,37 @@ export function useTradingAccount() {
 }
 export function TradingAccount({ children }: { children: ReactNode }) {
   const [member, setMember] = useState(false);
+  const [accountWallets, setAccountWallets] = useState<AccountWalletInfo[]>([]);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastSeq = useRef(0);
+  const toastTimers = useRef(new Map<number, number>());
+  useEffect(() => {
+    const timers = toastTimers.current;
+    return () => {
+      for (const id of timers.values()) clearTimeout(id);
+      timers.clear();
+    };
+  }, []);
+  const dismissToast = useCallback((id: number) => {
+    const timer = toastTimers.current.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      toastTimers.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+  const pushToast = useCallback(
+    (text: string, tone: ToastTone = "info") => {
+      const id = ++toastSeq.current;
+      setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
+      const timer = window.setTimeout(() => {
+        toastTimers.current.delete(id);
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4200);
+      toastTimers.current.set(id, timer);
+    },
+    [],
+  );
   const [signing, setSigning] = useState(false);
   const inWallet = useRef(false);
   const [session, set] = useState<Session | null>(null);
@@ -111,13 +152,23 @@ export function TradingAccount({ children }: { children: ReactNode }) {
     [display],
   );
   const record = useCallback(
-    (s: Session, r: Review | CreationReview | TransferReview, hash: Hash) => {
+    (s: Session, r: Review | CreationReview | TransferReview | RevokeReview, hash: Hash) => {
+      const source: Activity["source"] =
+        r.action === "create"
+          ? r.engine
+          : r.action === "revoke"
+            ? r.venue === "Classic" || r.venue === "OpenFour"
+              ? r.venue
+              : undefined
+            : "venue" in r
+              ? r.source
+              : undefined;
       const item: Activity = {
         hash,
         action: r.action,
         token: r.action === "create" ? "" : r.token,
-        source: r.action === "create" ? r.engine : "venue" in r ? r.source : undefined,
-        tax: "venue" in r ? r.tax : undefined,
+        source,
+        tax: "venue" in r && r.action !== "revoke" ? r.tax : undefined,
         intent: r.action === "transfer" ? transferId(r) : undefined,
         requestId: r.action === "create" ? r.requestId : undefined,
         status: "pending",
@@ -203,6 +254,11 @@ export function TradingAccount({ children }: { children: ReactNode }) {
               if (stopped) return;
             }
             await editHistory(session!, { type: "settle", row });
+            if (row.status === "confirmed") {
+              pushToast(`${actionLabel[row.action]}已在链上确认`, "good");
+            } else if (row.status === "failed") {
+              pushToast(`${actionLabel[row.action]}已回退，请核对回执`, "warn");
+            }
           } catch {
             /* Receipts may not exist yet. Never resubmit automatically. */
           }
@@ -229,8 +285,12 @@ export function TradingAccount({ children }: { children: ReactNode }) {
       setSigning(false);
     }
   }
-  async function sign(s: Session, r: Review | CreationReview | TransferReview, signal: AbortSignal) {
-    if (r.action !== "create" && r.action !== "transfer") {
+  async function sign(
+    s: Session,
+    r: Review | CreationReview | TransferReview | RevokeReview,
+    signal: AbortSignal,
+  ) {
+    if (r.action !== "create" && r.action !== "transfer" && r.action !== "revoke") {
       warn("");
       return withWallet(s, async () => {
         try {
@@ -243,7 +303,11 @@ export function TradingAccount({ children }: { children: ReactNode }) {
     }
     return withWallet(s, async () => {
       const hash =
-        r.action === "transfer" ? await sendTransfer(s, r, signal) : await sendReviewed(s, r, signal);
+        r.action === "transfer"
+          ? await sendTransfer(s, r, signal)
+          : r.action === "revoke"
+            ? await sendRevoke(s, r, signal)
+            : await sendReviewed(s, r, signal);
       await record(s, r, hash);
       return hash;
     });
@@ -255,6 +319,11 @@ export function TradingAccount({ children }: { children: ReactNode }) {
         choose,
         member,
         setMember,
+        accountWallets,
+        setAccountWallets,
+        toasts,
+        pushToast,
+        dismissToast,
         message,
         activities,
         history,

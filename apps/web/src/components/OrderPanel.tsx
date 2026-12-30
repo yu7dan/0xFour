@@ -10,6 +10,7 @@ import {
   type Session,
 } from "../lib/orders.js";
 import { actionLabel, stateLabel, useTradingAccount } from "./TradingAccount.js";
+import { computePriceImpact, quoteCountdown } from "../lib/tokenAnalytics.js";
 import { Icon } from "./UI.js";
 
 const short = (a: string) => a.slice(0, 6) + "…" + a.slice(-4);
@@ -24,6 +25,7 @@ type Props = Omit<Intent, "bps"> & {
   bps?: number;
   slip?: (next: number) => void;
   symbol: string;
+  spotPrice?: string | null;
   valid: boolean;
   change: (value: string) => void;
 };
@@ -46,6 +48,7 @@ function Connected({
   buy,
   input,
   symbol,
+  spotPrice,
   valid,
   change,
   bps = 100,
@@ -60,6 +63,7 @@ function Connected({
   const [quoteError, failed] = useState<{ message: string; needsBnb: boolean }>();
   const [revision, retry] = useState(0);
   const [slow, setSlow] = useState(false);
+  const [ackImpact, setAckImpact] = useState(false);
   const op = useRef(false);
   const last = activities.find(
     (a) => a.token.toLowerCase() === token.toLowerCase() && a.action !== "transfer",
@@ -147,7 +151,10 @@ function Connected({
     shortBnb,
     revision,
   ]);
-  useEffect(() => warn(""), [session, token, source, venue, buy, input, bps]);
+  useEffect(() => {
+    warn("");
+    setAckImpact(false);
+  }, [session, token, source, venue, buy, input, bps]);
   const ready =
     review &&
     review.account === session.account &&
@@ -162,9 +169,21 @@ function Connected({
       : undefined;
   const approval = ready?.action === "approve";
   const tooSmall = ready && !buy && ready.gasEstimate + (ready.saleGasReserve ?? 0n) >= ready.output;
+  const ttl = ready ? quoteCountdown(ready.created, now, 30000) : null;
+  const impact =
+    ready && spotPrice
+      ? computePriceImpact({
+          spotPriceBnb: spotPrice,
+          bnbAmount: Number(formatEther(buy ? ready.value : ready.output)),
+          tokenAmount: Number(formatEther(buy ? ready.output : parseEther(input))),
+          buy,
+          taxPct: ready.tax,
+        })
+      : null;
+  const needsImpactAck = impact?.level === "high";
   const unitOut = buy ? symbol : "BNB";
   async function act() {
-    if (op.current || !ready || waiting || signing || tooSmall) return;
+    if (op.current || !ready || waiting || signing || tooSmall || (needsImpactAck && !ackImpact)) return;
     op.current = true;
     warn("");
     try {
@@ -239,9 +258,47 @@ function Connected({
           </div>
           {ready.tax !== undefined && <small>项目税 {ready.tax}% 已计入估算</small>}
           {ready.fee !== undefined && <small>协议费 {formatEther(ready.fee)} BNB 已计入估算</small>}
+          {impact && (
+            <div className="cat-line">
+              <small>预计价格影响</small>
+              <span
+                className={
+                  impact.level === "high"
+                    ? "cat-bad"
+                    : impact.level === "caution"
+                      ? "cat-warn-text"
+                      : ""
+                }
+              >
+                {impact.label}
+              </span>
+            </div>
+          )}
           <small>
             {approval ? "预计授权费" : "预计网络费"} {formatEther(ready.gasEstimate)} BNB
           </small>
+          {ttl && (
+            <div className="cat-ttl-wrap" title="报价 30 秒内有效并自动刷新">
+              <div className="cat-line">
+                <small>链上报价有效</small>
+                <small>{ttl.remainingSec}s</small>
+              </div>
+              <div className="cat-ttl" aria-hidden>
+                <i style={{ width: `${Math.round(ttl.progress * 100)}%` }} />
+              </div>
+            </div>
+          )}
+          {needsImpactAck && (
+            <label className="cat-impact-ack">
+              <input
+                type="checkbox"
+                checked={ackImpact}
+                disabled={signing}
+                onChange={(e) => setAckImpact(e.target.checked)}
+              />
+              <span>价格影响较高（{impact.label}），我已确认实际滑点与最小到账下限</span>
+            </label>
+          )}
           {approval && (
             <small>
               另预留约 {formatEther(ready.saleGasReserve ?? 0n)} BNB 卖出网络费，按 25 万 Gas 估算。先精确授权{" "}
@@ -295,7 +352,9 @@ function Connected({
       ) : (
         <button
           className="cat-cta"
-          disabled={!ready || signing || !valid || waiting || shortToken || tooSmall}
+          disabled={
+            !ready || signing || !valid || waiting || shortToken || tooSmall || (needsImpactAck && !ackImpact)
+          }
           onClick={act}
         >
           {signing && last?.action === "approve"

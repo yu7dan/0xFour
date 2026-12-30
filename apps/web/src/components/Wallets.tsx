@@ -10,15 +10,17 @@ import {
 } from "@privy-io/react-auth";
 import { bsc } from "viem/chains";
 import { primaryIndex, readPrefs, setHidden, type Prefs } from "../lib/identities.js";
-import { getAddress, type EIP1193Provider } from "viem";
-import { checkAccount, type Session } from "../lib/orders.ts";
+import { getAddress, type Address, type EIP1193Provider } from "viem";
+import { checkAccount, reader, type Session } from "../lib/orders.ts";
+import { displayBNB } from "../lib/portfolio.ts";
 import { useTradingAccount } from "./TradingAccount.js";
 import { Icon } from "./UI.js";
 
 function WalletList({ userId }: { userId: string }) {
   const { user, logout } = usePrivy();
   const { wallets: connected, ready } = useWallets();
-  const { session, choose, signing } = useTradingAccount();
+  const { session, choose, signing, setAccountWallets } = useTradingAccount();
+  const [bnbByAddr, setBnbByAddr] = useState<Record<string, bigint>>({});
   const { sendTransaction } = useSendTransaction();
   const { createWallet } = useCreateWallet();
   const { exportWallet } = useExportWallet();
@@ -57,6 +59,39 @@ function WalletList({ userId }: { userId: string }) {
           : [],
       )
       .sort((a, b) => a.index - b.index) ?? [];
+  const walletsKey = wallets.map((w) => `${w.index}:${w.address}`).join(",");
+  useEffect(() => {
+    setAccountWallets?.(
+      wallets.map(({ index, address }) => ({
+        index,
+        address: getAddress(address),
+        alias: prefs.aliases[index] || "钱包 " + (index + 1),
+        hidden: prefs.hidden.includes(index),
+      })),
+    );
+  }, [walletsKey, prefs, setAccountWallets]);
+  useEffect(() => {
+    if (!session || signing || wallets.length < 2) return;
+    let alive = true;
+    const client = reader(session);
+    const others = wallets.filter((w) => !prefs.hidden.includes(w.index));
+    const timer = window.setTimeout(() => {
+      void Promise.all(
+        others.map(async ({ address }) => {
+          const bal = await client.getBalance({ address: getAddress(address) }).catch(() => undefined);
+          if (alive && bal !== undefined) {
+            setBnbByAddr((prev) =>
+              prev[address.toLowerCase()] === bal ? prev : { ...prev, [address.toLowerCase()]: bal },
+            );
+          }
+        }),
+      );
+    }, 500);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [session, signing, walletsKey, prefs.hidden]);
   const active = primaryIndex(
     wallets.map((w) => w.index),
     prefs,
@@ -188,15 +223,19 @@ function WalletList({ userId }: { userId: string }) {
         const hidden = prefs.hidden.includes(index);
         if (hidden && !showHidden) return null;
         const alias = prefs.aliases[index] || "钱包 " + (index + 1);
+        const bal = bnbByAddr[address.toLowerCase()];
         return (
           <section key={address} className="cat-panel">
             <div className="cat-line">
               <b>{alias}</b>
-              {active === index ? (
-                <span className="cat-good">登录首选</span>
-              ) : hidden ? (
-                <small>已隐藏</small>
-              ) : null}
+              <span className="cat-wallet-meta">
+                {bal !== undefined && <small className="cat-wallet-bal">{displayBNB(bal)} BNB</small>}
+                {active === index ? (
+                  <span className="cat-good">登录首选</span>
+                ) : hidden ? (
+                  <small>已隐藏</small>
+                ) : null}
+              </span>
             </div>
             <code>{address}</code>
             <div className="cat-actions">

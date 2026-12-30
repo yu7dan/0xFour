@@ -33,11 +33,23 @@ export interface Snapshot {
   timestamp: number;
   listings: Listing[];
 }
+export interface TokenMechanics {
+  venueContract: Address;
+  remainingToGraduate: string;
+  buyTax: number | null;
+  sellTax: number | null;
+  buyCount: number;
+  sellCount: number;
+  buyVolume: string;
+  sellVolume: string;
+  netFlow: string;
+}
 export interface Detail extends Omit<Snapshot, "listings"> {
   listing: Listing;
   venue: Venue;
   pair?: Address;
   history: Trade[];
+  mechanics?: TokenMechanics;
 }
 export interface Estimate {
   venue: Venue;

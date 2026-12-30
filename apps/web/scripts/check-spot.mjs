@@ -19,6 +19,7 @@ const fresh = (time, ttl = 60) => {
 const positive = (n) => Number.isFinite(Number(n)) && Number(n) > 0;
 const checks = [
   ["health", (v) => v.ok === true],
+  ["status", (v) => v.ok === true && v.chainId === 56 && typeof v.uptimeSec === "number" && Boolean(v.dependencies)],
   ["markets", (v) => fresh(v.timestamp) && v.to > v.from && Array.isArray(v.listings)],
   ["dex", (v) => fresh(v.fetched, 90) && Array.isArray(v.listings) && v.partial === false],
   ["issue", (v) => positive(v.target) && Number(v.feeBuy) >= 0 && Number(v.feeSell) >= 0],

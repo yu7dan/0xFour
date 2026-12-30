@@ -20,6 +20,10 @@ import {
   type OpenIssueTerms,
 } from "../src/lib/openIssue.ts";
 import { taxPayload } from "../src/lib/launchSettings.ts";
+import { SingleFlightCache } from "./cache.ts";
+import { applyRateHeaders, clientKey, SlidingWindowLimiter } from "./rateLimit.ts";
+import { telemetry } from "./telemetry.ts";
+import type { Terms } from "../src/lib/issue.ts";
 const base = "https://four.meme/meme-api/v1/";
 const bscNetworkCode = 0;
 const steps = {
@@ -110,22 +114,45 @@ function sameOrigin(origin: string | undefined, host: string | undefined) {
     return false;
   }
 }
+const ISSUE_CONCURRENCY_LIMIT = 5;
+const issueLimiter = new SlidingWindowLimiter({ limit: 30, windowMs: 60_000 });
+const classicTermsCache = new SingleFlightCache<Terms>({ maxEntries: 1, ttlMs: 15_000 });
+const openTermsCache = new SingleFlightCache<OpenIssueTerms>({ maxEntries: 1, ttlMs: 15_000 });
 let active = 0;
 export async function issueApi(req: IncomingMessage, res: ServerResponse, path: string, chain: Chain) {
+  const startedAt = Date.now();
   function send(status: number, data: unknown) {
     res.statusCode = status;
+    telemetry.recordRequest("issue", status, Date.now() - startedAt);
     res.end(JSON.stringify(data));
   }
   res.setHeader("Cache-Control", "no-store");
-  if (active >= 5) return send(429, { error: "发行请求繁忙，请稍后再试。" });
+  const limit = issueLimiter.check(clientKey(req));
+  applyRateHeaders(res, limit);
+  if (!limit.allowed) {
+    telemetry.recordRateLimited();
+    return send(429, { error: "请求过于频繁，请稍后再试。", retryAfterSec: limit.retryAfterSec });
+  }
+  if (active >= ISSUE_CONCURRENCY_LIMIT) return send(429, { error: "发行请求繁忙，请稍后再试。" });
   active++;
+  telemetry.setInflight("issue", active);
   try {
     if (path === "/api/spot/issue" && req.method === "GET") {
-      const { terms } = publishedPlan(await official("public/config"));
+      const terms = await classicTermsCache.getOrLoad("classic", async () => {
+        const result = publishedPlan(await official("public/config")).terms;
+        telemetry.recordIssueTerms("Classic");
+        return result;
+      });
       return send(200, terms);
     }
-    if (path === "/api/spot/issue/openfour" && req.method === "GET")
-      return send(200, await openBnbPlan(chain));
+    if (path === "/api/spot/issue/openfour" && req.method === "GET") {
+      const terms = await openTermsCache.getOrLoad("openfour", async () => {
+        const result = await openBnbPlan(chain);
+        telemetry.recordIssueTerms("OpenFour");
+        return result;
+      });
+      return send(200, terms);
+    }
     if (
       req.method !== "POST" ||
       !sameOrigin(req.headers.origin, req.headers.host) ||
@@ -237,5 +264,6 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
       : send(503, { error: "无法连接 Four.meme，请稍后重试。" });
   } finally {
     active--;
+    telemetry.setInflight("issue", active);
   }
 }

@@ -21,19 +21,25 @@ import {
   type Estimate,
   type Listing,
   type Snapshot,
+  type TokenMechanics,
   type Trade,
 } from "../src/lib/spot.ts";
 
 import { manager, helper, core, tools, wbnb, router, factory, abi, classicEvents, openEvents } from "../src/lib/bsc.ts";
-import { classicBuy, classicSell, pcsQuote } from "../src/lib/classicQuote.ts";
+import { classicBuy, classicSell, pcsQuote, projectTax } from "../src/lib/classicQuote.ts";
 import { issueApi } from "./issue.ts";
 import { createBoard, getIcon } from "./dex.ts";
+import { applyRateHeaders, clientKey, SlidingWindowLimiter } from "./rateLimit.ts";
+import { telemetry, type RouteGroup } from "./telemetry.ts";
+
+const rpcUrls = [process.env.BSC_MARKET_RPC, "https://bsc-rpc.publicnode.com", "https://56.rpc.thirdweb.com"].filter(
+  (url): url is string => Boolean(url),
+);
+telemetry.setRpcUrls(rpcUrls);
 const rpc = createPublicClient({
   chain: bsc,
   transport: fallback(
-    [process.env.BSC_MARKET_RPC, "https://bsc-rpc.publicnode.com", "https://56.rpc.thirdweb.com"]
-      .filter((url): url is string => Boolean(url))
-      .map((url) => http(url, { timeout: 7000, retryCount: 0 })),
+    rpcUrls.map((url) => http(url, { timeout: 7000, retryCount: 0 })),
     { retryCount: 0 },
   ),
 });
@@ -97,13 +103,17 @@ async function head() {
   if ((await rpc.getChainId()) !== 56) throw new Error("chain");
   const blockNumber = (await rpc.getBlockNumber({ cacheTime: 0 })) - 3n;
   const { timestamp } = await rpc.getBlock({ blockNumber });
-  return { to: Number(blockNumber), timestamp: Number(timestamp) };
+  const result = { to: Number(blockNumber), timestamp: Number(timestamp) };
+  telemetry.recordBscHead(result.to, result.timestamp);
+  return result;
 }
 async function latestBlock() {
   if ((await rpc.getChainId()) !== 56) throw new Error("chain");
   const blockNumber = await rpc.getBlockNumber({ cacheTime: 0 });
   const { timestamp } = await rpc.getBlock({ blockNumber });
-  return { to: Number(blockNumber), timestamp: Number(timestamp) };
+  const result = { to: Number(blockNumber), timestamp: Number(timestamp) };
+  telemetry.recordBscHead(result.to, result.timestamp);
+  return result;
 }
 const windowSize = 1500;
 async function rangedLogs<T>(
@@ -394,7 +404,51 @@ async function loadDetail(
       }),
     );
   }
-  return { ...result, from, to, timestamp, history: trades.reverse() };
+  let buyCount = 0,
+    sellCount = 0,
+    buyWei = 0n,
+    sellWei = 0n;
+  for (const tick of market.ticks) {
+    if (tick.buy) {
+      buyCount++;
+      buyWei += tick.cost;
+    } else {
+      sellCount++;
+      sellWei += tick.cost;
+    }
+  }
+  const netWei = buyWei - sellWei;
+  let remainingToGraduate = "0";
+  if (!result.listing.graduated) {
+    try {
+      const rem = parseEther(result.listing.target) - parseEther(result.listing.raised);
+      remainingToGraduate = formatEther(rem > 0n ? rem : 0n);
+    } catch {
+      remainingToGraduate = "0";
+    }
+  }
+  let buyTax: number | null = null;
+  let sellTax: number | null = null;
+  if (result.listing.source === "Classic") {
+    const [bTax, sTax] = await Promise.all([
+      projectTax(rpc, address, true, BigInt(to)).catch(() => undefined),
+      projectTax(rpc, address, false, BigInt(to)).catch(() => undefined),
+    ]);
+    buyTax = bTax ?? null;
+    sellTax = sTax ?? null;
+  }
+  const mechanics: TokenMechanics = {
+    venueContract: result.pair ?? (result.listing.source === "OpenFour" ? core : manager),
+    remainingToGraduate,
+    buyTax,
+    sellTax,
+    buyCount,
+    sellCount,
+    buyVolume: formatEther(buyWei),
+    sellVolume: formatEther(sellWei),
+    netFlow: (netWei < 0n ? "-" : "") + formatEther(netWei < 0n ? -netWei : netWei),
+  };
+  return { ...result, from, to, timestamp, history: trades.reverse(), mechanics };
 }
 
 export async function detail(address: Address) {
@@ -491,35 +545,64 @@ const dexBoard = createBoard(
     return pairs;
   },
 );
+const MARKET_CONCURRENCY_LIMIT = 24;
+const readLimiter = new SlidingWindowLimiter({ limit: 240, windowMs: 60_000 });
+const iconLimiter = new SlidingWindowLimiter({ limit: 360, windowMs: 60_000 });
 let pending = 0;
 export async function marketApi(req: IncomingMessage, res: ServerResponse, next: () => void) {
   if (!req.url?.startsWith("/api/spot/")) return next();
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
+  const startedAt = Date.now();
+  let group: RouteGroup | null = null;
   function send(code: number, value: unknown) {
     res.statusCode = code;
+    if (group) telemetry.recordRequest(group, code, Date.now() - startedAt);
     res.end(JSON.stringify(value));
   }
   if (req.url.startsWith("/api/spot/issue")) return issueApi(req, res, req.url, rpc);
   if (req.method !== "GET") return send(405, { error: "method" });
   const { pathname, searchParams } = new URL(req.url, "http://localhost");
   if (pathname === "/api/spot/health") return send(200, { ok: true });
-  if (pending >= 24) return send(429, { error: "busy" });
+  if (pathname === "/api/spot/status") {
+    group = "status";
+    return send(200, telemetry.snapshot({ market: MARKET_CONCURRENCY_LIMIT, issue: 5 }));
+  }
+  const key = pathname.match(/^\/api\/spot\/icon\/([a-zA-Z0-9_-]{8,100})$/)?.[1];
+  const limiter = key ? iconLimiter : readLimiter;
+  const limit = limiter.check(clientKey(req));
+  applyRateHeaders(res, limit);
+  if (!limit.allowed) {
+    telemetry.recordRateLimited();
+    return send(429, { error: "rate_limited", retryAfterSec: limit.retryAfterSec });
+  }
+  if (pending >= MARKET_CONCURRENCY_LIMIT) return send(429, { error: "busy" });
   pending++;
+  telemetry.setInflight("market", pending);
   try {
-    const key = pathname.match(/^\/api\/spot\/icon\/([a-zA-Z0-9_-]{8,100})$/)?.[1];
     if (key) {
+      group = "icon";
       const icon = await getIcon(key, searchParams.get("sig"));
       if (!icon) return send(404, { error: "no_icon" });
       res.setHeader("Content-Type", icon.type);
       res.setHeader("Cache-Control", "public,max-age=86400");
       res.setHeader("X-Content-Type-Options", "nosniff");
+      telemetry.recordRequest("icon", 200, Date.now() - startedAt);
       res.end(icon.bytes);
       return;
     }
-    if (pathname === "/api/spot/dex") return send(200, await dexBoard());
-    if (pathname === "/api/spot/markets") return send(200, await feed());
+    if (pathname === "/api/spot/dex") {
+      group = "dex";
+      const board = await dexBoard();
+      telemetry.recordDexBoard(board.fetched, board.partial);
+      return send(200, board);
+    }
+    if (pathname === "/api/spot/markets") {
+      group = "markets";
+      return send(200, await feed());
+    }
     const [, action, token] = pathname.match(/^\/api\/spot\/(token|quote)\/(0x[0-9a-fA-F]{40})$/) ?? [];
+    group = action === "quote" ? "quote" : "token";
     if (!token || !isAddress(token)) throw new MarketError(400, "invalid_token");
     const address = getAddress(token);
     if (action === "token") return send(200, await detail(address));
@@ -531,5 +614,6 @@ export async function marketApi(req: IncomingMessage, res: ServerResponse, next:
     else send(503, { error: "read_failed" });
   } finally {
     pending--;
+    telemetry.setInflight("market", pending);
   }
 }

@@ -119,7 +119,7 @@ export async function settledFill(
 
 type Row = { hash: string; action: string; status: string; fill?: Fill; tax?: number };
 export function costMessage(rows: Row[]) {
-  const active = rows.filter((r) => r.action !== "approve" && r.status !== "failed");
+  const active = rows.filter((r) => r.action !== "approve" && r.action !== "revoke" && r.status !== "failed");
   if (active.some((r) => r.status === "pending")) return "交易确认中，盈亏待更新";
   if (active.some((r) => r.status === "unverified")) return "成本未知 · 请先核对未匹配的链上记录";
   if (active.some((r) => r.tax && !r.fill)) return "成本未知 · 有税成交的实际 BNB 收支未能核对";
@@ -136,6 +136,7 @@ export function position(rows: Row[], balance: bigint) {
     .filter(
       (r) =>
         r.action !== "approve" &&
+        r.action !== "revoke" &&
         r.status !== "failed" &&
         !(r.action === "create" && r.status === "confirmed" && !r.fill),
     )
