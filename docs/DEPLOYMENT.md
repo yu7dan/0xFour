@@ -43,7 +43,7 @@ pnpm --filter @0xfour/web check:spot https://0xfour-production.up.railway.app
 
 - Uses **only public GET requests** (no login, signature, wallet, or transaction).
 - Checks: `/api/spot/health`, `/api/spot/status` (operational telemetry & dependency readiness), `/api/spot/markets` freshness, `/api/spot/dex` completeness & freshness, `/api/spot/issue` (Classic BNB terms), `/api/spot/issue/openfour` (Creator Incentives preset `1778027615724`), `/api/spot/token/<sample>`, and `/api/spot/quote/<sample>?side=buy&amount=0.002`.
-- Each failed probe retries once after `1.5s` and sets a non-zero exit code if it still fails. Pass an optional second argument to check another supported BSC token address.
+- The buy probe checks that the quoted spend is positive and within the 0.002 BNB budget. Curves can round the spend down. Each failed probe retries once after 1.5 seconds (2.5 seconds for DEX). A second failure sets a non-zero exit code. Pass an optional second argument to check another supported BSC token address.
 
 **Rollback discipline:**
 1. If `check:spot` fails after a release, compare the failing upstream dependency (BSC RPC, Four.meme, DEX Screener) against the previous release before rolling back.

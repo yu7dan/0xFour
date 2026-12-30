@@ -1,5 +1,7 @@
 // Read-only release check. No wallet, credentials, order or signature is required.
 import { setTimeout as delay } from "node:timers/promises";
+import { parseEther } from "viem";
+import { validAmount } from "../src/lib/spot.ts";
 import { creatorPreset } from "../src/lib/openIssue.ts";
 
 const url = new URL(process.argv[2] || "http://127.0.0.1:8790");
@@ -17,6 +19,7 @@ const fresh = (time, ttl = 60) => {
   return Number.isInteger(time) && age >= -30 && age < ttl;
 };
 const positive = (n) => Number.isFinite(Number(n)) && Number(n) > 0;
+const budget = "0.002";
 const checks = [
   ["health", (v) => v.ok === true],
   ["markets", (v) => fresh(v.timestamp) && v.to > v.from && Array.isArray(v.listings) && v.listings.length > 0],
@@ -38,8 +41,10 @@ const checks = [
       v.venue !== "Unavailable",
   ],
   [
-    "quote/" + token + "?side=buy&amount=0.002",
-    (v) => fresh(v.timestamp, 45) && positive(v.output) && v.input === "0.002",
+    "quote/" + token + "?side=buy&amount=" + budget,
+    // The curve can spend less than the requested budget after rounding.
+    (v) => fresh(v.timestamp, 45) && positive(v.output) && typeof v.input === "string" &&
+      validAmount(v.input) && parseEther(v.input) <= parseEther(budget),
   ],
 ];
 async function probe([path, verify]) {
