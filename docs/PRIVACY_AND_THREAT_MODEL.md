@@ -14,7 +14,7 @@
   - Users can keep ordinary public funding/transfers separate from **Hinkal Private Send** (`隐私充值` from a distinct external BSC wallet into the selected embedded wallet, or `隐私提现` / `隐私转出` from the selected embedded wallet to a different BSC address).
   - Ordinary public transfers are never used as an automatic fallback if Hinkal is unavailable or fails verification.
   - Before any private order quote or deposit transaction, the browser verifies the Google Confidential Space RS256 attestation JWT against Google's JWK set, checks the pinned production enclave image digest (`sha256:a0d915f290b654c8de4ff5fe2b59db36082934254af68882464f8cb0143dd751`, reviewed against `Hinkal-API-Enclave@8f558ddb` / source `9d83069b`), verifies the attested P-256 signature over each authenticated response, and checks the nonce, native value, and pinned Hinkal pool address (`0x7cb60446d7635C68EDf1c568cac74A1f98c1Cfa4`).
-  - Browser storage keeps only minimal per-account order references (`id`, `direction`, `time`, `stage`) under a `keccak256(account)`-derived key — never session signing material, signatures, or sender-recipient pairs.
+  - Browser storage keeps only minimal per-account order references (`id`, `direction`, `time`, `stage`) under a `keccak256(account)`-derived key — never session signing material, signatures, amounts, transaction hashes, or sender-recipient pairs.
 - **What stays public on BSC Mainnet:**
   - All token launches (Four.meme Classic V2 no-tax / TaxToken9, OpenFour Creator Incentives), swaps, ERC-20 approvals, ordinary BNB/BEP-20 transfers, and contract interactions are **fully public on BSC**.
   - TaxToken9 royalty recipient addresses, uploaded token logos, names, symbols, descriptions, and social links are public metadata.
@@ -49,18 +49,17 @@
 ### A.5 Verification Status, Known Limitations & Prior Work (0xcat)
 
 - **Verified on BSC Mainnet (real funds):**
-  - Untaxed Four.meme Classic launch (`0XCATQA`, zero presale, zero deploy fee), buy (`0.002 BNB`), exact approval, full sale, zero remaining token balance & allowance, receipt recovery.
-  - One Hinkal outbound private payout (`0.001 BNB` received) with post-reload re-authenticated status verification.
-- **Verified via authenticated official signing + read-only BSC simulation (no broadcast, zero BNB spent):**
-  - Taxed Classic (`TaxToken9`, 2% buy / 3% sell) and OpenFour Creator Incentives (`presetId = 1778027615724`) through creation, buy, exact approval, full sale, and zero ending balance/allowance.
+  - Untaxed Four.meme Classic launch (`0XCATQA`, `0x2C9355b92C0e2d6B3C0E1EA6bFD7e5E5e0f34444`, zero presale, zero deploy fee): creation, buy (`0.002 BNB`), exact approval, full sale, zero remaining token balance & allowance, receipt recovery, and read-only allowance check (`核对剩余额度`).
+  - OpenFour Creator Incentives launch (`0XCATOF`, `0x49E06485c2357076b7012966B114c9e9B9Ce784f`, `presetId = 1778027615724`, zero presale): creation (`TokenCreated` event match), buy (`0.001 BNB`), exact approval, full sale (`0.000980197888 BNB`), zero remaining token balance & allowance, realized P&L `−0.00001980198 BNB`.
+  - Taxed Four.meme Classic launch (`0XCATTX`, `0x5d5a6cF653dD8109B7C7e759e34dA1060BbBfFff`, `TaxToken9` 2% buy / 3% sell, 50% royalty wallet / 50% holder dividend, zero presale): creation (`TokenCreate` event match), buy (`0.001 BNB`), exact approval, full sale (`0.000932038835 BNB`), zero remaining token balance & allowance, exact mainnet `settledFill` cost-basis reconciliation (`−0.00006796117 BNB`).
+  - Hinkal Private Send on BSC Mainnet in **both directions**: one embedded-wallet outbound private payout (`0.001 BNB` received, with post-reload re-authenticated status query) and one external-wallet inbound private deposit (`0.001 BNB` exact receipt into the embedded wallet under reviewed enclave digest `sha256:a0d915f2…dd751`, with post-reload order persistence and zero addresses, amounts, or transaction hashes stored in `localStorage`). Order IDs, counterparty addresses, and deposit/payout transaction pairs are intentionally withheld.
 - **Verified on isolated local BSC forks & automated suites:**
-  - `17` unit/component test suites (`111` tests), TypeScript typecheck, full spot & read-only review builds.
+  - `17` unit/component test suites (`113` tests), TypeScript typecheck, full spot & read-only review builds.
   - `9` fork venue checks (Classic, OpenFour, PCS V2 × buy / approve / sell), `--browser-only --recovery` (zero-balance onboarding, slow-quote retry, wallet-scoped draft checkpoints, forced approval interruption + allowance check + manual sale, fixture Classic/OpenFour/missing launch recovery, fixture pending Hinkal recovery), `--funds` (BNB & WBNB transfer checks), `--standard --roundtrip`, `--issue --roundtrip`, and `--hinkal` (live Hinkal quote/attestation + local fork deposit).
   - Live deployment read-only smoke probe (`check:spot`, 7 GET endpoints).
 - **Still unverified on BSC Mainnet (explicitly disclosed):**
-  - Mainnet broadcast and live settlement of taxed Classic and OpenFour Creator Incentives launches (including post-migration fee distribution).
-  - Mainnet end-to-end receipt of external-wallet Hinkal **inbound** funding (`隐私充值`).
-  - Independent real-device mobile matrix (iOS Safari, Android Chrome, in-app wallet browsers) and external security audit.
+  - Non-zero presale first-buy launches, post-migration (graduated PancakeSwap V2) fee/dividend distribution for newly launched taxed Classic or OpenFour Creator Incentives tokens, and ordinary in-app outbound BEP-20 transfers across arbitrary third-party tokens.
+  - Independent real-device mobile matrix (iOS Safari, Android Chrome, in-app wallet browsers), cold unassisted onboarding by a brand-new user, and an external third-party security audit.
 - **Misuse risks & mitigations:**
   - *Duplicate spending on uncertain UI state*: Mitigated by disabling auto-retry/auto-resume across reloads, locking launch forms during pending/unverified states, and providing explicit read-only verification entry points (`BscScan`, `核对剩余额度`, Hinkal status re-query).
   - *Browsing/API abuse*: Mitigated by strict same-origin + JSON checks on issuance POSTs, bounded server concurrency (`5` issuance / `24` market), read-only preview mode (`REVIEW_ONLY=1` / `build:review` returning HTTP 405 on writes), and HMAC-signed icon proxy URLs.
