@@ -22,8 +22,8 @@ import { transferAmount } from "./funds.ts";
 
 const api = "https://api.hinkal.io";
 export const pool = getAddress("0x7cb60446d7635C68EDf1c568cac74A1f98c1Cfa4");
-// Hinkal-Protocol/Hinkal-API-Enclave production/digest.txt at 9fda2178 (image source).
-const imageDigest = "sha256:e703a513ef84260ac5fb95cab8d2f4fda1375aad1f1d334324e5f71c01fe8c21";
+// Hinkal-Protocol/Hinkal-API-Enclave production/digest.txt at 9d83069b (image source, reviewed 2026-12-30).
+const imageDigest = "sha256:a0d915f290b654c8de4ff5fe2b59db36082934254af68882464f8cb0143dd751";
 const issuer = "https://confidentialcomputing.googleapis.com";
 const keysUrl =
   "https://www.googleapis.com/service_accounts/v1/metadata/jwk/signer@confidentialspace-sign.iam.gserviceaccount.com";
