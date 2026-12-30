@@ -32,8 +32,11 @@ import { issueApi } from "./issue.ts";
 import { createBoard, getIcon } from "./dex.ts";
 import { applyRateHeaders, clientKey, SlidingWindowLimiter } from "./rateLimit.ts";
 import { telemetry, type RouteGroup } from "./telemetry.ts";
+import { SingleFlightCache } from "./cache.ts";
 
-const rpcUrls = [process.env.BSC_MARKET_RPC, "https://bsc-rpc.publicnode.com", "https://56.rpc.thirdweb.com"].filter(
+const archiveUrl = "https://56.rpc.thirdweb.com";
+const currentUrl = "https://bsc-rpc.publicnode.com";
+const rpcUrls = [process.env.BSC_MARKET_RPC, currentUrl, archiveUrl].filter(
   (url): url is string => Boolean(url),
 );
 telemetry.setRpcUrls(rpcUrls);
@@ -44,6 +47,11 @@ const rpc = createPublicClient({
     { retryCount: 0 },
   ),
 });
+// PublicNode can reject historical log requests even when current reads work.
+const launchReaders = [...new Set([archiveUrl, ...rpcUrls])].map((url) =>
+  createPublicClient({ chain: bsc, transport: http(url, { timeout: 5000, retryCount: 0 }) }),
+);
+const launchChecks = new SingleFlightCache<boolean>({ maxEntries: 256, ttlMs: 3_600_000 });
 const swapEvents = parseAbi([
   "event Swap(address indexed sender,uint256 amount0In,uint256 amount1In,uint256 amount0Out,uint256 amount1Out,address indexed to)",
 ]);
@@ -351,18 +359,24 @@ async function verifyCreatorPreset(listing: Listing, entry?: Entry) {
   if (entry?.creatorIncentives !== undefined) return entry.creatorIncentives;
   // Older launches fall outside the rolling scan. Check the tags actually emitted at creation.
   const block = BigInt(listing.block);
-  const logs = await rpc.getLogs({
-    address: core,
-    event: openEvents[0],
-    args: { token: listing.address },
-    fromBlock: block,
-    toBlock: block,
-    strict: true,
+  return launchChecks.getOrLoad(`${listing.address}:${block}`, async () => {
+    for (const reader of launchReaders) {
+      const logs = await reader.getLogs({
+        address: core,
+        event: openEvents[0],
+        args: { token: listing.address },
+        fromBlock: block,
+        toBlock: block,
+        strict: true,
+      }).catch(() => undefined);
+      if (!logs?.length) continue;
+      const launch = logs[0];
+      if (logs.length !== 1 || !launch || launch.removed || launch.args.token !== listing.address ||
+          launch.args.quoteAsset !== wbnb) throw Error("invalid_launch_event");
+      return matchesCreatorPreset(launch.args);
+    }
+    throw Error("launch_event_unavailable");
   });
-  const launch = logs[0];
-  if (!launch || logs.length !== 1 || launch.args.token !== listing.address || launch.args.quoteAsset !== wbnb)
-    return null;
-  return matchesCreatorPreset(launch.args);
 }
 
 async function classicTaxes(address: Address, blockNumber: bigint) {

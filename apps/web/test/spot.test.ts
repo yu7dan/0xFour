@@ -183,23 +183,39 @@ describe("0xcat mainnet adapter", () => {
     expect(tradingRules(await detail(token))).toContain(text);
   });
   it.each([
-    ["0x1111111111111111111111111111111111111112", BigInt(creatorPreset), creatorTags, "创作者激励模板（毕业后生效）"],
-    ["0x1111111111111111111111111111111111111113", BigInt(creatorPreset), "0x00", `模板 ${creatorPreset} · 规则未核实`],
-    ["0x1111111111111111111111111111111111111114", BigInt(creatorPreset), null, `模板 ${creatorPreset} · 读取失败`],
-    ["0x1111111111111111111111111111111111111115", 9007199254740993n, creatorTags, "模板 9007199254740993 · 规则未核实"],
-  ] as const)("requires the OpenFour preset and launch tags for %s", async (token, presetId, encodedTags, text) => {
+    ["0x1111111111111111111111111111111111111116", BigInt(creatorPreset), creatorTags, "创作者激励模板（毕业后生效）", true],
+    ["0x1111111111111111111111111111111111111112", BigInt(creatorPreset), creatorTags, "创作者激励模板（毕业后生效）", false],
+    ["0x1111111111111111111111111111111111111113", BigInt(creatorPreset), "0x00", `模板 ${creatorPreset} · 规则未核实`, false],
+    ["0x1111111111111111111111111111111111111114", BigInt(creatorPreset), null, `模板 ${creatorPreset} · 读取失败`, false],
+    ["0x1111111111111111111111111111111111111115", 9007199254740993n, creatorTags, "模板 9007199254740993 · 规则未核实", false],
+  ] as const)("requires the OpenFour preset and launch tags for %s", async (token, presetId, encodedTags, text, emptyFirst) => {
     chain.multicall.mockResolvedValue([]);
     chain.readContract
       .mockResolvedValueOnce([0, addr, presetId, token, "Cat", "CAT", 0n, 1n, 2n, wbnb, pair, 0, 0, 0, 0, 0, 1n, true, false])
       .mockResolvedValueOnce(1)
       .mockResolvedValueOnce(0n)
       .mockResolvedValueOnce(18);
+    let historyReads = 0;
     chain.getLogs.mockImplementation(async ({ fromBlock, toBlock }) => {
       if (fromBlock !== 1n || toBlock !== 1n) return [];
+      if (emptyFirst && ++historyReads === 1) return [];
       if (!encodedTags) throw Error("RPC unavailable");
       return [{ args: { token, quoteAsset: wbnb, presetId: BigInt(creatorPreset), encodedTags } }];
     });
     expect(tradingRules(await detail(token))).toBe(text);
+  });
+  it("does not infer creator incentives from an ambiguous historical launch", async () => {
+    const token = "0x1111111111111111111111111111111111111117";
+    const presetId = BigInt(creatorPreset);
+    chain.multicall.mockResolvedValue([]);
+    chain.readContract
+      .mockResolvedValueOnce([0, addr, presetId, token, "Cat", "CAT", 0n, 1n, 2n, wbnb, pair, 0, 0, 0, 0, 0, 1n, true, false])
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(0n)
+      .mockResolvedValueOnce(18);
+    const launch = { args: { token, quoteAsset: wbnb, presetId, encodedTags: creatorTags } };
+    chain.getLogs.mockImplementation(async ({ fromBlock }) => fromBlock === 1n ? [launch, launch] : []);
+    expect(tradingRules(await detail(token))).toBe(`模板 ${creatorPreset} · 读取失败`);
   });
   it("builds honest candles in block and log order without inventing ticks in gaps", () => {
     const tick: Trade = {
