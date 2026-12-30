@@ -19,7 +19,8 @@ import { Icon } from "./UI.js";
 function WalletList({ userId }: { userId: string }) {
   const { user, logout } = usePrivy();
   const { wallets: connected, ready } = useWallets();
-  const { session, choose, signing, setAccountWallets } = useTradingAccount();
+  const { session, choose, signing, setAccountWallets, registerWalletSwitcher, pushToast } =
+    useTradingAccount();
   const [bnbByAddr, setBnbByAddr] = useState<Record<string, bigint>>({});
   const { sendTransaction } = useSendTransaction();
   const { createWallet } = useCreateWallet();
@@ -186,6 +187,31 @@ function WalletList({ userId }: { userId: string }) {
       lock(false);
     }
   }
+  const switchWalletRef = useRef<(index: number) => Promise<void>>(async () => {});
+  switchWalletRef.current = async (targetIndex: number) => {
+    if (busy || !ready) return;
+    const item = wallets.find((w) => w.index === targetIndex);
+    if (!item || prefs.hidden.includes(targetIndex)) return;
+    if (session?.account.toLowerCase() === item.address.toLowerCase()) return;
+    await run(async () => {
+      const wallet = connected.find(
+        (w) =>
+          w.address.toLowerCase() === item.address.toLowerCase() &&
+          (w.walletClientType === "privy" || w.walletClientType === "privy-v2"),
+      );
+      if (!wallet) throw Error();
+      const next = await getSession(wallet);
+      if (!mounted.current) return;
+      save({ ...prefs, primary: targetIndex });
+      choose(next);
+      const alias = prefs.aliases[targetIndex] || "钱包 " + (targetIndex + 1);
+      pushToast?.(`已切换至「${alias}」`, "good");
+    });
+  };
+  useEffect(() => {
+    registerWalletSwitcher?.((index) => switchWalletRef.current(index));
+    return () => registerWalletSwitcher?.(undefined);
+  }, [registerWalletSwitcher]);
   return (
     <>
       <div className="cat-line">

@@ -37,6 +37,8 @@ type TradingContext = {
   setMember: (value: boolean) => void;
   accountWallets: AccountWalletInfo[];
   setAccountWallets: (list: AccountWalletInfo[]) => void;
+  switchAccountWallet?: (index: number) => Promise<void>;
+  registerWalletSwitcher?: (fn: ((index: number) => Promise<void>) | undefined) => void;
   toasts: ToastItem[];
   pushToast: (text: string, tone?: ToastTone) => void;
   dismissToast: (id: number) => void;
@@ -61,6 +63,13 @@ export function useTradingAccount() {
 export function TradingAccount({ children }: { children: ReactNode }) {
   const [member, setMember] = useState(false);
   const [accountWallets, setAccountWallets] = useState<AccountWalletInfo[]>([]);
+  const walletSwitcherRef = useRef<((index: number) => Promise<void>) | undefined>(undefined);
+  const registerWalletSwitcher = useCallback((fn: ((index: number) => Promise<void>) | undefined) => {
+    walletSwitcherRef.current = fn;
+  }, []);
+  const switchAccountWallet = useCallback(async (index: number) => {
+    await walletSwitcherRef.current?.(index);
+  }, []);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeq = useRef(0);
   const toastTimers = useRef(new Map<number, number>());
@@ -321,6 +330,8 @@ export function TradingAccount({ children }: { children: ReactNode }) {
         setMember,
         accountWallets,
         setAccountWallets,
+        switchAccountWallet,
+        registerWalletSwitcher,
         toasts,
         pushToast,
         dismissToast,

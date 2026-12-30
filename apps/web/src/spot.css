@@ -521,6 +521,12 @@
     font-size: 12px;
     padding: 8px 10px;
   }
+  .cat-bar .cat-wallet-pill {
+    margin-left: auto;
+  }
+  .cat-bar .cat-wallet-pill .cat-cta {
+    margin-left: 0;
+  }
   .cat .cat-brand {
     font-size: 20px;
     gap: 4px;
@@ -1322,7 +1328,7 @@
   }
   .cat-issue input[type="url"]:not([type="file"]),
   .cat-issue .issue-two input:not([type="file"]) {
-    font-size: 14px;
+    font-size: 16px;
   }
 }
 .cat .issue-jump {
@@ -1829,4 +1835,95 @@
     padding: 5px 8px;
     font-size: 11px;
   }
+  /* Prevent iOS Safari auto-zoom on inputs/textareas/selects (<16px triggers zoom). */
+  .cat :is(input, textarea, select):not([type="checkbox"]):not([type="file"]) {
+    font-size: 16px;
+    scroll-margin-top: 96px;
+    scroll-margin-bottom: 100px;
+  }
+}
+@media (max-width: 680px) and (max-height: 500px) {
+  /* Hide bottom tab bar when virtual soft keyboard shrinks viewport height. */
+  .cat-tabbar {
+    display: none;
+  }
+  .cat-wrap {
+    padding-bottom: 24px;
+  }
+}
+.cat-wallet-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.cat-wallet-caret {
+  min-width: 34px;
+  min-height: 38px;
+  padding: 0 8px;
+  border-radius: 10px;
+  border: 1px solid var(--edge);
+  background: var(--card);
+  color: var(--muted);
+  justify-content: center;
+}
+.cat-wallet-caret:hover,
+.cat-wallet-caret[aria-expanded="true"] {
+  border-color: var(--lime);
+  color: var(--lime);
+}
+.cat-wallet-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 30;
+  width: 248px;
+  max-width: calc(100vw - 24px);
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid #353945;
+  background: #161820f7;
+  backdrop-filter: blur(16px);
+  box-shadow: 0 18px 48px #00000088;
+  display: grid;
+  gap: 6px;
+}
+.cat-wallet-menu > small {
+  padding: 2px 6px 4px;
+  font-size: 11px;
+}
+.cat-wallet-menu button {
+  width: 100%;
+  justify-content: space-between;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: #1d2029;
+  color: #eff0f6;
+  text-align: left;
+}
+.cat-wallet-menu button:hover:not(:disabled) {
+  background: #272b37;
+}
+.cat-wallet-menu button[aria-checked="true"] {
+  background: #262e1f;
+  color: var(--lime);
+}
+.cat-wallet-menu button > span {
+  display: grid;
+  gap: 2px;
+}
+.cat-wallet-menu button b {
+  font-size: 13px;
+}
+.cat-wallet-menu button code {
+  font-size: 11px;
+  color: var(--muted);
+}
+.cat-wallet-menu > a {
+  margin-top: 2px;
+  padding: 8px 6px 2px;
+  border-top: 1px solid var(--edge);
+  font-size: 12px;
+  color: var(--lime);
+  justify-content: space-between;
 }

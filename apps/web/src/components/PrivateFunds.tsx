@@ -83,11 +83,13 @@ function describe(e: unknown) {
 export default function PrivateFunds({
   s,
   active,
+  preset,
   show,
   updated,
 }: {
   s: Session;
   active: boolean;
+  preset?: { direction: Direction; recipient?: string; seq: number };
   show: (next: boolean) => void;
   updated: () => void;
 }) {
@@ -127,6 +129,14 @@ export default function PrivateFunds({
     const id = setInterval(() => clock(Date.now()), 1000);
     return () => clearInterval(id);
   }, [review]);
+  useEffect(() => {
+    if (!preset) return;
+    setDirection(preset.direction);
+    setReview(undefined);
+    ack(false);
+    warn("");
+    if (preset.direction === "out" && preset.recipient) setTo(preset.recipient);
+  }, [preset]);
   useEffect(() => {
     if (active) section.current?.scrollIntoView({ block: "start" });
     if (!active) {

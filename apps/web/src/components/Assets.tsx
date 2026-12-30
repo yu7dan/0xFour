@@ -76,7 +76,7 @@ function Send({
   s: Session;
   asset: Asset;
   close: () => void;
-  openPrivate: () => void;
+  openPrivate: (recipient: string) => void;
 }) {
   const { sign, signing, accountWallets = [] } = useTradingAccount();
   const [review, setReview] = useState<TransferReview>();
@@ -200,7 +200,7 @@ function Send({
           </b>
           <small>{linkage.detail}</small>
           {linkage.suggestPrivateSend && asset.token === zeroAddress && (
-            <button type="button" className="cat-hygiene-link" onClick={openPrivate}>
+            <button type="button" className="cat-hygiene-link" onClick={() => openPrivate(to.trim())}>
               改用 Hinkal 隐私提现 <Icon name="arrow-right" size={13} />
             </button>
           )}
@@ -507,6 +507,15 @@ function Holdings({ s }: { s: Session }) {
   const extra = history.tokens;
   const [assets, set] = useState<Record<string, (Asset & { value?: bigint | null }) | null>>({});
   const [panel, show] = useState<"receive" | "import" | "private" | Asset>();
+  const [privatePreset, setPrivatePreset] = useState<{
+    direction: "in" | "out";
+    recipient?: string;
+    seq: number;
+  }>();
+  const openPrivateWithdraw = (recipient?: string) => {
+    setPrivatePreset((prev) => ({ direction: "out", recipient, seq: (prev?.seq ?? 0) + 1 }));
+    show("private");
+  };
   const [query, change] = useState("");
   const [error, warn] = useState("");
   const [version, refresh] = useState(0);
@@ -657,6 +666,7 @@ function Holdings({ s }: { s: Session }) {
           <PrivateFunds
             s={s}
             active={panel === "private"}
+            preset={privatePreset}
             show={(next) => show(next ? "private" : undefined)}
             updated={() => refresh((v) => v + 1)}
           />
@@ -701,7 +711,7 @@ function Holdings({ s }: { s: Session }) {
               s={s}
               asset={panel}
               close={() => show(undefined)}
-              openPrivate={() => show("private")}
+              openPrivate={(recipient) => openPrivateWithdraw(recipient)}
             />
           )}
         </div>

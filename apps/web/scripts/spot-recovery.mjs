@@ -40,17 +40,29 @@ export async function testRecovery({
   await noOverflow();
   console.log("Interrupted approval persisted and remaining allowance verified");
   assert.equal(sends(), 5, "reload must never resume the sale");
-  await p.getByRole("link", { name: "查看卖出报价" }).click();
+  // Fail-closed on-chain allowance revocation (approve(manager, 0)) on the fork.
+  await click("撤销授权（归零）");
+  await p.getByText(/将 Classic 授权额度设为 0/).waitFor();
+  await click("确认撤销授权");
+  const revokeRow = p.locator(".cat-asset-row").filter({ hasText: "撤销授权 ·" });
+  await revokeRow.getByText("确认中", { exact: true }).waitFor();
+  await rpc("anvil_mine", ["0x3"]);
+  await revokeRow.getByText("已确认", { exact: true }).waitFor();
+  await click("核对剩余额度");
+  await p.getByText(/Classic · 剩余授权 0 枚/).waitFor();
+  assert.equal(sends(), 6, "revoke should broadcast exactly one approve(spender, 0) tx");
+  console.log("Fork on-chain allowance revoke and zero-allowance re-check PASS");
+  await p.locator(".cat-holding").getByRole("link", { name: "卖出", exact: true }).click();
   await click("100%");
   await trade("卖出");
   await p.locator(".cat-receipt").filter({ hasText: "卖出" }).waitFor();
   await p.locator(".cat-bar a[href='#/wallet']").click();
   await rpc("anvil_mine", ["0x3"]);
   await p.locator(".cat-asset-row").filter({ hasText: "卖出 ·" }).getByText("已确认").waitFor();
-  await click("核对剩余额度");
-  await p.getByText(/Classic · 剩余授权 0 枚/).waitFor();
-  assert.equal(sends(), 6, "explicit sale should reuse the confirmed allowance");
-  console.log("Fork approval interruption, reload, manual sale and zero allowance PASS");
+  await p.locator(".cat-allowance").first().getByRole("button", { name: "核对剩余额度", exact: true }).click();
+  await p.locator(".cat-allowance").first().getByText(/Classic · 剩余授权 0 枚/).waitFor();
+  assert.equal(sends(), 8, "sale after revoke should re-approve exact amount and sell cleanly");
+  console.log("Fork approval interruption, revoke, manual re-approve/sale and zero allowance PASS");
 
   // Simulate delayed creation receipts. No issuance API, signing or broadcasting is involved.
   const blockNumber = toHex(BigInt(await rpc("eth_blockNumber")) - 3n);
@@ -131,7 +143,7 @@ export async function testRecovery({
       await link.waitFor();
       assert.equal((await link.getAttribute("href")).toLowerCase(), "#/bsc/" + token.toLowerCase());
     }
-    assert.equal(sends(), 6);
+    assert.equal(sends(), 8);
     console.log("Fixture creation recovery PASS", mode);
   }
 
@@ -158,6 +170,6 @@ export async function testRecovery({
   await click("验证并查询");
   await p.getByText(/装有 BSC 钱包/).waitFor();
   await noOverflow();
-  assert.equal(sends(), 6);
+  assert.equal(sends(), 8);
   console.log("Fixture pending Hinkal payout and read-only recovery after restart PASS");
 }

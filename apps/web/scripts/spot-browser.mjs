@@ -342,11 +342,32 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     ]);
     assert.equal((await p.locator(".cat-address code").innerText()).toLowerCase(), account.toLowerCase());
     assert.equal(sends, 3);
-    await click("隐私提现");
-    await p.getByPlaceholder("0x… · BSC 个人钱包").waitFor();
+    // Self-linkage guard: ordinary BNB transfer to a sibling embedded wallet must warn and offer Hinkal Private Send.
+    await click("转出 BNB");
+    await p.locator(".cat-fund-form").getByPlaceholder("0x…").fill("0x0000000000000000000000000000000000000002");
+    await p.getByText(/同账户钱包直转风险（备用钱包）/).waitFor();
+    await p.getByRole("button", { name: /改用 Hinkal 隐私提现/ }).click();
+    const withdrawInput = p.getByPlaceholder("0x… · BSC 个人钱包");
+    await withdrawInput.waitFor();
+    assert.equal(await withdrawInput.inputValue(), "0x0000000000000000000000000000000000000002");
     await noOverflow();
     await click("取消");
+    assert.equal(sends, 3);
+    console.log("Sibling-wallet self-linkage guard and Hinkal redirect PASS");
     await p.locator(".cat-bar a[href='#/issue']").click();
+    // Top-bar quick wallet switcher lets users switch embedded wallets without leaving the current page.
+    await p.getByRole("button", { name: "切换交易钱包", exact: true }).click();
+    await p.getByRole("menuitemradio", { name: /备用钱包/ }).click();
+    await p.locator(".cat-bar a[href='#/wallet']").filter({ hasText: /0002/ }).waitFor();
+    await p.getByRole("button", { name: "切换交易钱包", exact: true }).click();
+    await p.getByRole("menuitemradio", { name: /钱包 1/ }).click();
+    await p
+      .locator(".cat-bar a[href='#/wallet']")
+      .filter({ hasText: account.slice(0, 6) })
+      .waitFor();
+    await noOverflow();
+    assert.equal(sends, 3);
+    console.log("Top-bar quick wallet switcher PASS");
     await p.getByPlaceholder("完整名称").fill("0xcat fork check");
     await p.getByPlaceholder("交易代码").fill("CAT");
     if (recovery) {
