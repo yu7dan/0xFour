@@ -9,6 +9,9 @@ import {
 } from "../src/lib/history.ts";
 import { position } from "../src/lib/portfolio.ts";
 import { toHex, keccak256, toBytes } from "viem";
+import { verifyReplacement } from "../src/lib/replacement.ts";
+import { formatActivityCsv } from "../src/lib/exportHistory.ts";
+import type { Session } from "../src/lib/orders.ts";
 
 const wallet = "0x1111111111111111111111111111111111111111";
 const other = "0x2222222222222222222222222222222222222222";
@@ -41,6 +44,55 @@ function storage() {
 }
 
 describe("per-wallet BSC receipt history", () => {
+  it("isolates a missing receipt, resumes it after reload and ignores stale actions after settlement", () => {
+    const disk = storage(), tab = storage();
+    const prior = { ...confirmed, hash: toHex(10, { size: 32 }), time: 0 };
+    const saved = changeHistory(wallet, { ...emptyHistory(), rows: [prior, pending], tokens: [token] },
+      { type: "remember" }, disk, tab);
+    const pause = { type: "tracking", hash: pending.hash, status: "review" } as const;
+    changeHistory(wallet, saved, pause, disk, tab);
+    const reopened = readHistory(wallet, disk, storage());
+    expect(reopened.rows).toEqual([{ ...pending, status: "review" }, prior]);
+    expect(reopened.tokens).toEqual([token]);
+    const resumed = changeHistory(wallet, reopened, { ...pause, status: "pending" }, disk, tab);
+    expect(resumed.rows).toEqual([pending, prior]);
+    const row = { ...confirmed, networkFee: "1200000000000" };
+    changeHistory(wallet, resumed, { type: "settle", row }, disk, tab);
+    const result = changeHistory(wallet, reopened, pause, disk, storage());
+    expect(result.rows).toEqual([row, prior]);
+    expect(formatActivityCsv(wallet, result.rows)).toContain(",0.0000012,");
+  });
+
+  it("requires the original sender, nonce and three confirmations before recognizing a replacement", async () => {
+    const replacement = toHex(9, { size: 32 });
+    const blockHash = toHex(102, { size: 32 });
+    const tx = { hash: replacement, from: wallet as string, nonce: "0x2", blockHash, blockNumber: "0x64" };
+    let head = "0x65";
+    const provider = { async request({ method }: { method: string }) {
+      if (method === "eth_chainId") return "0x38";
+      if (method === "eth_accounts") return [wallet];
+      if (method === "eth_getTransactionByHash") return tx;
+      if (method === "eth_getTransactionReceipt") return { ...tx, transactionHash: replacement, logs: [], status: "0x1" };
+      if (method === "eth_blockNumber") return head;
+      throw Error(method);
+    } };
+    const s = { provider, account: wallet, kind: "embedded" } as unknown as Session;
+    const row = { ...pending, nonce: 2 };
+    await expect(verifyReplacement(s, row, row.hash)).rejects.toThrow("另一笔");
+    await expect(verifyReplacement(s, row, replacement)).rejects.toThrow("3 次");
+    head = "0x66";
+    tx.from = other;
+    await expect(verifyReplacement(s, row, replacement)).rejects.toThrow("不匹配");
+    tx.from = wallet;
+    await expect(verifyReplacement(s, { ...row, nonce: 3 }, replacement)).rejects.toThrow("不匹配");
+    expect(await verifyReplacement(s, row, replacement)).toBe(replacement);
+    const disk = storage(), tab = storage();
+    const before = changeHistory(wallet, emptyHistory(), { type: "record", row }, disk, tab);
+    const after = changeHistory(wallet, before, { type: "replacement", hash: row.hash, replacement }, disk, tab);
+    expect(readHistory(wallet, disk, tab).rows).toEqual([{ ...row, status: "replaced", replacement }]);
+    expect(position(after.rows, 42n)).toBeUndefined();
+    expect(changeHistory(wallet, after, { type: "settle", row: confirmed }, disk, tab)).toEqual(after);
+  });
   it("keeps the default scoped to a tab and carries existing rows plus imported tokens across a restart only after consent", () => {
     const local = storage(),
       tab = storage();

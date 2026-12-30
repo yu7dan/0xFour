@@ -3,6 +3,7 @@ import { formatEther, parseEther } from "viem";
 import {
   balances,
   InsufficientOrderBnb,
+  needsImpactConsent,
   OrderError,
   prepareOrder,
   type Intent,
@@ -10,7 +11,7 @@ import {
   type Session,
 } from "../lib/orders.js";
 import { actionLabel, stateLabel, useTradingAccount } from "./TradingAccount.js";
-import { computePriceImpact, quoteCountdown } from "../lib/tokenAnalytics.js";
+import { quoteCountdown } from "../lib/tokenAnalytics.js";
 import { Icon } from "./UI.js";
 
 const short = (a: string) => a.slice(0, 6) + "…" + a.slice(-4);
@@ -25,7 +26,6 @@ type Props = Omit<Intent, "bps"> & {
   bps?: number;
   slip?: (next: number) => void;
   symbol: string;
-  spotPrice?: string | null;
   valid: boolean;
   change: (value: string) => void;
 };
@@ -48,7 +48,6 @@ function Connected({
   buy,
   input,
   symbol,
-  spotPrice,
   valid,
   change,
   bps = 100,
@@ -63,14 +62,14 @@ function Connected({
   const [quoteError, failed] = useState<{ message: string; needsBnb: boolean }>();
   const [revision, retry] = useState(0);
   const [slow, setSlow] = useState(false);
-  const [ackImpact, setAckImpact] = useState(false);
+  const [ackImpact, setAckImpact] = useState<Review>();
   const op = useRef(false);
-  const last = activities.find(
-    (a) => a.token.toLowerCase() === token.toLowerCase() && a.action !== "transfer",
-  );
+  const address = token.toLowerCase();
+  const relevant = (a: (typeof activities)[number]) => a.action !== "transfer" && a.token.toLowerCase() === address;
+  const last = activities.find(relevant);
   const shortBnb = !!funds && (funds.bnb === 0n || (buy && valid && parseEther(input) >= funds.bnb));
   const shortToken = !!funds && !buy && valid && parseEther(input) > funds.tokens;
-  const waiting = last?.status === "pending";
+  const waiting = activities.some((a) => a.status === "pending" && relevant(a));
   const [now, tick] = useState(Date.now());
   useEffect(() => {
     if (signing) return;
@@ -101,6 +100,7 @@ function Connected({
     let alive = true;
     let timer: number, watchdog: number;
     async function refresh() {
+      const started = Date.now();
       // Wallet reads can stall without rejecting. Allow an explicit new quote,
       // and ignore the old result once this effect is disposed. Never retry a send.
       watchdog = window.setTimeout(() => {
@@ -124,7 +124,7 @@ function Connected({
         clearTimeout(watchdog);
         if (alive) {
           setSlow(false);
-          timer = window.setTimeout(refresh, 12000);
+          timer = window.setTimeout(refresh, Math.max(0, 12000 - (Date.now() - started)));
         }
       }
     }
@@ -153,37 +153,29 @@ function Connected({
   ]);
   useEffect(() => {
     warn("");
-    setAckImpact(false);
   }, [session, token, source, venue, buy, input, bps]);
+  const ttl = review ? quoteCountdown(review.created, now) : null;
   const ready =
     review &&
     review.account === session.account &&
-    review.token.toLowerCase() === token.toLowerCase() &&
+    review.token.toLowerCase() === address &&
     review.buy === buy &&
     review.input === input &&
     review.bps === bps &&
     review.source === source &&
     review.venue === venue &&
-    now - review.created < 30000
+    ttl && !ttl.expired
       ? review
       : undefined;
   const approval = ready?.action === "approve";
   const tooSmall = ready && !buy && ready.gasEstimate + (ready.saleGasReserve ?? 0n) >= ready.output;
-  const ttl = ready ? quoteCountdown(ready.created, now, 30000) : null;
-  const impact =
-    ready && spotPrice
-      ? computePriceImpact({
-          spotPriceBnb: spotPrice,
-          bnbAmount: Number(formatEther(buy ? ready.value : ready.output)),
-          tokenAmount: Number(formatEther(buy ? ready.output : parseEther(input))),
-          buy,
-          taxPct: ready.tax,
-        })
-      : null;
-  const needsImpactAck = impact?.level === "high";
+  const impact = ready?.impact;
+  const needsImpactAck = ready && needsImpactConsent(ready);
+  const disabled = !ready || signing || !valid || waiting || shortToken || shortBnb || tooSmall ||
+    needsImpactConsent(ready, ackImpact);
   const unitOut = buy ? symbol : "BNB";
   async function act() {
-    if (op.current || !ready || waiting || signing || tooSmall || (needsImpactAck && !ackImpact)) return;
+    if (op.current || disabled || !ready || quoteCountdown(ready.created, Date.now()).expired) return;
     op.current = true;
     warn("");
     try {
@@ -258,27 +250,19 @@ function Connected({
           </div>
           {ready.tax !== undefined && <small>项目税 {ready.tax}% 已计入估算</small>}
           {ready.fee !== undefined && <small>协议费 {formatEther(ready.fee)} BNB 已计入估算</small>}
-          {impact && (
-            <div className="cat-line">
-              <small>预计价格影响</small>
-              <span
-                className={
-                  impact.level === "high"
-                    ? "cat-bad"
-                    : impact.level === "caution"
-                      ? "cat-warn-text"
-                      : ""
-                }
-              >
-                {impact.label}
-              </span>
-            </div>
-          )}
+          <div className="cat-line" title="与同区块、同方向的小额报价比较">
+            <small>预计价格影响</small>
+            <span className={
+              !impact || impact.level === "high" ? "cat-bad" : impact.level === "caution" ? "cat-warn-text" : ""
+            }>
+              {impact?.label ?? "无法估算"}
+            </span>
+          </div>
           <small>
             {approval ? "预计授权费" : "预计网络费"} {formatEther(ready.gasEstimate)} BNB
           </small>
           {ttl && (
-            <div className="cat-ttl-wrap" title="报价 30 秒内有效并自动刷新">
+            <div className="cat-ttl-wrap" title="自请求开始 30 秒内有效并自动刷新">
               <div className="cat-line">
                 <small>链上报价有效</small>
                 <small>{ttl.remainingSec}s</small>
@@ -292,11 +276,14 @@ function Connected({
             <label className="cat-impact-ack">
               <input
                 type="checkbox"
-                checked={ackImpact}
+                checked={ready === ackImpact}
                 disabled={signing}
-                onChange={(e) => setAckImpact(e.target.checked)}
+                onChange={(e) => setAckImpact(e.target.checked ? ready : undefined)}
               />
-              <span>价格影响较高（{impact.label}），我已确认实际滑点与最小到账下限</span>
+              <span>
+                {impact ? `价格影响较高（${impact.label}）` : "无法取得可靠的同区块小额报价，价格影响未知"}，
+                我已核对滑点和合约下限，接受本次报价风险。
+              </span>
             </label>
           )}
           {approval && (
@@ -352,9 +339,7 @@ function Connected({
       ) : (
         <button
           className="cat-cta"
-          disabled={
-            !ready || signing || !valid || waiting || shortToken || tooSmall || (needsImpactAck && !ackImpact)
-          }
+          disabled={disabled}
           onClick={act}
         >
           {signing && last?.action === "approve"
@@ -394,8 +379,17 @@ function Connected({
           <Icon name="external-link" size={14} />
         </a>
       )}
-      {waiting && <small>可离开此页，钱包页会继续跟踪。请勿重复下单。</small>}
-      {last && !history.saved && (
+      {last?.status === "review" && (
+        <small role="alert" className="cat-warn-text">
+          上一笔交易结果待核对，请先查看原交易，避免重复下单。
+        </small>
+      )}
+      {waiting && (
+        <small>
+          可离开此页，<a href="#/wallet">在我的资产查看确认进度</a>。请勿重复下单。
+        </small>
+      )}
+      {last && !waiting && !history.saved && (
         <a className="cat-resume" href="#/wallet">
           在我的资产开启本机记录 <Icon name="arrow-right" size={14} />
         </a>

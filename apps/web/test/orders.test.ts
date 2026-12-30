@@ -14,6 +14,7 @@ import {
   approvalSnapshot,
   executeTrade,
   InsufficientOrderBnb,
+  needsImpactConsent,
   prepareOrder,
   sendReviewed,
   withSlippage,
@@ -32,6 +33,10 @@ function setup() {
     migrated: false,
     allowance: 0n,
     proceeds: 990n,
+    buyProbe: 100n as bigint | null,
+    sellProbe: undefined as bigint | undefined,
+    buyReads: [] as { amount: bigint; block: string }[],
+    preflight: () => {},
     receipt: () => ({
       status: "0x1",
       transactionHash: hash,
@@ -49,6 +54,7 @@ function setup() {
     request: async ({ method, params }: { method: string; params: any[] }) => {
       switch (method) {
         case "eth_chainId":
+          state.preflight();
           return state.chain;
         case "eth_accounts":
           return [state.active];
@@ -83,25 +89,35 @@ function setup() {
         case "eth_call": {
           const { data, to } = params[0];
           if (to.toLowerCase() === helper.toLowerCase()) {
-            const { functionName } = decodeFunctionData({ abi, data });
+            const { functionName, args } = decodeFunctionData({ abi, data });
             if (functionName === "getTokenInfo")
               return encodeFunctionResult({
                 abi,
                 functionName,
                 result: [2n, manager, zeroAddress, 0n, 0n, 0n, 0n, 1n, 2n, 1n, 2n, state.migrated],
               });
-            if (functionName === "tryBuy")
+            if (functionName === "tryBuy") {
+              const amount = args[2];
+              state.buyReads.push({ amount, block: params[1] });
+              const small = amount < parseEther(intent.input);
+              const output = small ? state.buyProbe : 10000n;
+              if (output === null) throw Error("reference unavailable");
               return encodeFunctionResult({
                 abi,
                 functionName,
-                result: [manager, zeroAddress, 10000n, 2n, 1n, state.cost, 0n, 300n],
+                result: [manager, zeroAddress, output, 2n, 1n, small ? amount : state.cost, 0n, 300n],
               });
-            if (functionName === "trySell")
+            }
+            if (functionName === "trySell") {
+              const proceeds = args[1] < parseEther(intent.input)
+                ? (state.sellProbe ?? state.proceeds / 100n)
+                : state.proceeds;
               return encodeFunctionResult({
                 abi,
                 functionName,
-                result: [manager, zeroAddress, state.proceeds, 10n],
+                result: [manager, zeroAddress, proceeds, 10n],
               });
+            }
           }
           if (to.toLowerCase() === token) {
             const { functionName } = decodeFunctionData({ abi: erc20Abi, data });
@@ -164,6 +180,40 @@ describe("wallet-side mainnet orders", () => {
     expect(state.send).not.toHaveBeenCalled();
     await expect(sendReviewed(s, r, new AbortController().signal)).resolves.toBe(hash);
     expect(state.send).toHaveBeenCalledTimes(1);
+  });
+  it.each([120n, null])("requires fresh consent for high or unavailable same-block impact (%s)", async (probe) => {
+    const { s, state } = setup();
+    state.buyProbe = probe;
+    const order = await prepareOrder(s, intent);
+    expect(state.buyReads).toEqual([
+      { amount: parseEther(intent.input), block: "0xff" },
+      { amount: parseEther(intent.input) / 100n, block: "0xff" },
+    ]);
+    expect(order.impact?.level ?? null).toBe(probe === null ? null : "high");
+    expect(needsImpactConsent(order)).toBe(true);
+    expect(needsImpactConsent(order, order)).toBe(false);
+    expect(needsImpactConsent(await prepareOrder(s, intent), order)).toBe(true);
+    expect(needsImpactConsent({ ...order, account: token }, order)).toBe(true);
+    expect(needsImpactConsent({ ...order, output: order.output - 1n }, order)).toBe(true);
+    expect(state.send).not.toHaveBeenCalled();
+  });
+  it("counts the first wallet call against the quote lifetime and rejects late results", async () => {
+    const { s, state } = setup();
+    let now = 100000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      state.preflight = vi.fn().mockImplementationOnce(() => { now += 12000; });
+      const order = await prepareOrder(s, intent);
+      expect(order.created).toBe(100000);
+      expect(needsImpactConsent(order)).toBe(false);
+      now += 18000;
+      await expect(sendReviewed(s, order, new AbortController().signal)).rejects.toThrow("失效");
+      state.preflight = vi.fn().mockImplementationOnce(() => { now += 30000; });
+      await expect(prepareOrder(s, intent)).rejects.toThrow("过期");
+      expect(state.send).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
   });
   it("identifies BNB needed for gas even when the order value itself fits in the wallet", async () => {
     const { s, state } = setup();
@@ -248,7 +298,7 @@ describe("wallet-side mainnet orders", () => {
     await expect(executeTrade(s, r, new AbortController().signal, vi.fn())).rejects.toThrow("网络费");
     expect(state.send).not.toHaveBeenCalled();
   });
-  it.each(["success", "price", "account", "aborted", "revert", "no-allowance", "venue", "expiry"])(
+  it.each(["success", "price", "impact", "account", "aborted", "revert", "no-allowance", "venue", "expiry"])(
     "one sell click respects the original intent after approval (%s)",
     async (mode) => {
       const { s, state } = setup();
@@ -263,6 +313,7 @@ describe("wallet-side mainnet orders", () => {
         if (mode === "aborted") ctrl.abort();
         if (mode === "venue") state.migrated = true;
         if (mode === "expiry") r.created -= 31000;
+        if (mode === "impact") state.sellProbe = parseEther("0.00012");
         state.proceeds = mode === "price" ? parseEther("0.009") : parseEther("0.00995");
         return { ...receipt(), status: mode === "revert" ? "0x0" : "0x1" };
       };

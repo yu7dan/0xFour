@@ -151,6 +151,9 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await click("0.002");
     assert.equal(await p.getByLabel("支付数量").inputValue(), "0.002");
     await login();
+    await p.locator(".cat-order").waitFor();
+    assert.notEqual(await p.getByLabel("支付数量").inputValue(), "0.002", "guest draft leaked into a wallet");
+    await click("0.002");
     if (recovery) {
       await p.getByRole("link", { name: "去充值 BNB" }).click();
       await p.getByText(/这个内置钱包还没有 BNB/).waitFor();
@@ -250,6 +253,13 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await reopen();
     await p.getByText("确认中", { exact: true }).waitFor();
     assert.equal(sends, 1);
+    await p.locator(".cat-recovery summary").click();
+    await click("我已核对，转入待核对");
+    await p.locator(".cat-asset-row").getByText("待核对", { exact: true }).waitFor();
+    await noOverflow();
+    await click("恢复查询原交易");
+    await p.getByText("确认中", { exact: true }).waitFor();
+    assert.equal(sends, 1, "resuming a receipt cannot send a new trade");
     await rpc("anvil_mine", ["0x3"]);
     await p.getByText("已确认", { exact: true }).waitFor();
     await reopen();
@@ -343,9 +353,22 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     assert.equal((await p.locator(".cat-address code").innerText()).toLowerCase(), account.toLowerCase());
     assert.equal(sends, 3);
     // Self-linkage guard: ordinary BNB transfer to a sibling embedded wallet must warn and offer Hinkal Private Send.
+    const payment = p.locator(".cat-fund-form");
+    const nextTransfer = payment.getByRole("button", { name: "核对转账", exact: true });
     await click("转出 BNB");
+    await payment.getByPlaceholder("0.00").fill("0.001");
+    await payment.getByPlaceholder("0x…").fill("0x5c952063c7fc8610ffdb798152d69f0b9550762b");
+    await payment.getByText("目标地址是已知协议合约").waitFor();
+    assert(await nextTransfer.isDisabled());
     await p.locator(".cat-fund-form").getByPlaceholder("0x…").fill("0x0000000000000000000000000000000000000002");
     await p.getByText(/同账户钱包直转风险（备用钱包）/).waitFor();
+    assert(await nextTransfer.isDisabled());
+    await payment.getByRole("checkbox").check();
+    assert(await nextTransfer.isEnabled());
+    await payment.getByPlaceholder("0x…").fill(account);
+    assert(await nextTransfer.isDisabled());
+    await payment.getByPlaceholder("0x…").fill("0x0000000000000000000000000000000000000002");
+    assert(await nextTransfer.isDisabled());
     await p.getByRole("button", { name: /改用 Hinkal 隐私提现/ }).click();
     const withdrawInput = p.getByPlaceholder("0x… · BSC 个人钱包");
     await withdrawInput.waitFor();
@@ -354,17 +377,21 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await click("取消");
     assert.equal(sends, 3);
     console.log("Sibling-wallet self-linkage guard and Hinkal redirect PASS");
-    await p.locator(".cat-bar a[href='#/issue']").click();
+    await p.locator("a[href='#/issue']:visible").first().click();
+    await p.getByPlaceholder("完整名称").fill("Wallet A only");
     // Top-bar quick wallet switcher lets users switch embedded wallets without leaving the current page.
     await p.getByRole("button", { name: "切换交易钱包", exact: true }).click();
     await p.getByRole("menuitemradio", { name: /备用钱包/ }).click();
     await p.locator(".cat-bar a[href='#/wallet']").filter({ hasText: /0002/ }).waitFor();
+    assert.equal(await p.getByPlaceholder("完整名称").inputValue(), "");
+    await p.getByPlaceholder("完整名称").fill("Wallet B only");
     await p.getByRole("button", { name: "切换交易钱包", exact: true }).click();
     await p.getByRole("menuitemradio", { name: /钱包 1/ }).click();
     await p
       .locator(".cat-bar a[href='#/wallet']")
       .filter({ hasText: account.slice(0, 6) })
       .waitFor();
+    assert.equal(await p.getByPlaceholder("完整名称").inputValue(), "");
     await noOverflow();
     assert.equal(sends, 3);
     console.log("Top-bar quick wallet switcher PASS");

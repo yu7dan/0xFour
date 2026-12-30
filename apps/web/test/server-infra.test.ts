@@ -65,22 +65,24 @@ describe("server infrastructure (cache, rate limiter, telemetry, security header
   });
 
   it("sanitizes RPC hosts and reports aggregate percentiles without PII", () => {
-    expect(sanitizeRpcHost("https://user:secret@bsc.example.com/v2/my-secret-api-key?token=xyz")).toBe(
-      "bsc.example.com",
+    expect(sanitizeRpcHost("https://user:secret@bsc-rpc.publicnode.com/v2/my-secret-api-key?token=xyz")).toBe(
+      "bsc-rpc.publicnode.com",
     );
+    expect(sanitizeRpcHost("https://secret-key.bsc.example.com/")).toBe("custom-rpc");
     expect(sanitizeRpcHost("not-a-url")).toBe("invalid-rpc");
 
     const tel = new ServerTelemetry();
     tel.setRpcUrls(["https://bsc-rpc.publicnode.com/secret-path"]);
     tel.recordBscHead(142_300_000, 1_798_600_000);
-    tel.recordDexBoard(1_798_600_010, false);
+    tel.recordDexBoard(1_798_600_010, false, 2);
     tel.recordIssueTerms("Classic", 1_798_600_020_000);
     for (const ms of [10, 20, 30, 40, 200]) tel.recordRequest("markets", 200, ms);
     tel.recordRequest("markets", 503, 500);
     tel.recordRateLimited();
 
     const snap = tel.snapshot({ market: 24, issue: 5 }, 1_798_600_030_000);
-    expect(snap.ok).toBe(true);
+    expect(snap).toMatchObject({ ok: false, alive: true, readiness: "degraded" });
+    expect(snap.dependencies.markets.state).toBe("failed");
     expect(snap.chainId).toBe(56);
     expect(snap.dependencies.bsc.rpcHosts).toEqual(["bsc-rpc.publicnode.com"]);
     expect(snap.dependencies.bsc.lastBlock).toBe(142_300_000);
@@ -89,6 +91,52 @@ describe("server infrastructure (cache, rate limiter, telemetry, security header
     expect(snap.dependencies.issue.classicTermsAgeSec).toBe(10);
     expect(snap.routes.markets).toMatchObject({ requests: 6, errors4xx: 0, errors5xx: 1, p50Ms: 30, p95Ms: 500 });
     expect(snap.rateLimited).toBe(1);
+  });
+
+  it("keeps missing samples unknown and degrades immediately on partial, empty or failed reads", () => {
+    const now = 1_800_000_000;
+    const tel = new ServerTelemetry("ABCDEF0123456789abcdef0123456789abcdef01");
+    const snapshot = () => tel.snapshot({ market: 24, issue: 5 }, now * 1000);
+    expect(snapshot()).toMatchObject({ ok: false, alive: true, readiness: "unknown", revision: "abcdef012345" });
+    tel.recordBscHead(12, now);
+    tel.recordMarkets(now, 1);
+    tel.recordDexBoard(now, true, 2);
+    expect(snapshot()).toMatchObject({ readiness: "degraded", dependencies: { dex: { state: "partial" } } });
+    tel.recordDexBoard(now, false, 0);
+    expect(snapshot().dependencies.dex.state).toBe("empty");
+    tel.recordDexBoard(now, false, 2);
+    tel.recordIssueTerms("Classic", now * 1000);
+    expect(snapshot().readiness).toBe("unknown");
+    tel.recordIssueFailure("OpenFour");
+    expect(snapshot()).toMatchObject({ readiness: "degraded", dependencies: { issue: { openFour: "failed" } } });
+    tel.recordIssueTerms("OpenFour", now * 1000);
+    expect(snapshot()).toMatchObject({ ok: true, readiness: "ready" });
+    tel.recordRequest("dex", 503, 100);
+    expect(snapshot().dependencies.dex).toMatchObject({ state: "failed", ageSec: 0 });
+    tel.recordDexBoard(now, false, 1);
+    tel.recordRequest("issue", 422, 10);
+    expect(snapshot().readiness).toBe("ready");
+  });
+
+  it("expires each observation independently even when quotes keep advancing the BSC head", () => {
+    const now = 1_800_000_000;
+    const tel = new ServerTelemetry("abcdef0\nsecret");
+    const snapshot = (seconds: number) => tel.snapshot({ market: 24, issue: 5 }, (now + seconds) * 1000);
+    tel.recordBscHead(100, now);
+    tel.recordMarkets(now, 1);
+    tel.recordDexBoard(now, false, 1);
+    tel.recordIssueTerms("Classic", now * 1000);
+    tel.recordIssueTerms("OpenFour", now * 1000);
+    expect(snapshot(14)).toMatchObject({ ok: true, revision: null });
+    expect(snapshot(15)).toMatchObject({
+      ok: false, readiness: "degraded", dependencies: { issue: { classic: "stale", openFour: "stale" } },
+    });
+    expect(snapshot(30).dependencies.dex.state).toBe("stale");
+    tel.recordBscHead(200, now + 60);
+    expect(snapshot(60).dependencies).toMatchObject({ bsc: { state: "ready" }, markets: { state: "stale" } });
+    expect(snapshot(120).dependencies.bsc.state).toBe("stale");
+    tel.recordBscHead(210, now + 180);
+    expect(snapshot(120).dependencies.bsc.state).toBe("invalid");
   });
 
   it("exposes /api/spot/status and sets security headers on HTML and API responses", async () => {
@@ -108,10 +156,14 @@ describe("server infrastructure (cache, rate limiter, telemetry, security header
 
       const status = await fetch(base + "/api/spot/status");
       expect(status.status).toBe(200);
+      expect(status.headers.get("cache-control")).toBe("no-store");
       expect(status.headers.get("x-frame-options")).toBe("DENY");
       const body = await status.json();
       expect(body).toMatchObject({
-        ok: true,
+        ok: false,
+        alive: true,
+        readiness: "unknown",
+        dependencies: { bsc: { state: "unknown" }, issue: { classic: "unknown", openFour: "unknown" } },
         service: "0xcat-spot",
         chainId: 56,
         inflight: { marketLimit: 24, issueLimit: 5 },

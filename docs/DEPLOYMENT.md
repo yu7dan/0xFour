@@ -30,7 +30,7 @@
 - Preserve original `Host` and `Origin` headers (issuance POST routes enforce strict same-origin checks).
 - Keep request bodies, auth headers, and query strings out of access/application logs.
 - Built-in in-process concurrency limits return HTTP `429` above `5` concurrent issuance requests or `24` concurrent market/quote reads, paired with per-IP sliding-window rate limiting (`X-RateLimit-*` / `Retry-After`) and hardened security headers (`X-Frame-Options: DENY`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin-allow-popups`).
-- Operational status & dependency freshness are observable at `GET /api/spot/status` (zero PII, sanitized RPC hostnames, route latency p50/p95, BSC block lag, DEX & Four.meme cache freshness).
+- Use `GET /api/spot/health` for process liveness. `GET /api/spot/status` reports `unknown` before dependency reads, `ready` when all samples are current, and `degraded` for failed, stale, invalid, partial or empty samples. `ok` requires `ready`. This is a passive snapshot, so idle services can show stale data. Run `check:spot` to exercise the public reads before checking readiness. A deployment commit SHA supplied by the host appears as `revision` when available.
 - Keep prior hashed `/assets/*` available during rolling deploys and serve `index.html` with `no-cache` revalidation.
 
 ### A.3 Post-Deploy Verification (`check:spot`) & Rollback

@@ -19,9 +19,10 @@ import {
 } from "viem";
 import { checkAccount, reader, OrderError, type Session } from "./orders.ts";
 import { transferAmount } from "./funds.ts";
+import { pool } from "./privacyGuard.ts";
+export { pool };
 
 const api = "https://api.hinkal.io";
-export const pool = getAddress("0x7cb60446d7635C68EDf1c568cac74A1f98c1Cfa4");
 // Hinkal-Protocol/Hinkal-API-Enclave production/digest.txt at 9d83069b (image source, reviewed 2026-12-30).
 const imageDigest = "sha256:a0d915f290b654c8de4ff5fe2b59db36082934254af68882464f8cb0143dd751";
 const issuer = "https://confidentialcomputing.googleapis.com";

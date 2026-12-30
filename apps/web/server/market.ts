@@ -26,7 +26,8 @@ import {
 } from "../src/lib/spot.ts";
 
 import { manager, helper, core, tools, wbnb, router, factory, abi, classicEvents, openEvents } from "../src/lib/bsc.ts";
-import { classicBuy, classicSell, pcsQuote, projectTax } from "../src/lib/classicQuote.ts";
+import { classicBuy, classicSell, pcsQuote } from "../src/lib/classicQuote.ts";
+import { creatorPreset, creatorTags } from "../src/lib/openIssue.ts";
 import { issueApi } from "./issue.ts";
 import { createBoard, getIcon } from "./dex.ts";
 import { applyRateHeaders, clientKey, SlidingWindowLimiter } from "./rateLimit.ts";
@@ -62,7 +63,14 @@ type Tick = {
   cost: bigint;
   amount: bigint;
 };
-type Entry = { address: Address; source: Listing["source"]; block: number; created: boolean; ticks: Tick[] };
+type Entry = {
+  address: Address;
+  source: Listing["source"];
+  block: number;
+  created: boolean;
+  ticks: Tick[];
+  creatorIncentives?: boolean;
+};
 type Frame = Omit<Snapshot, "listings"> & { entries: Map<Address, Entry> };
 const unit = 10n ** 18n;
 const priceOf = (cost: bigint, amount: bigint) => formatEther((cost * unit) / amount);
@@ -145,7 +153,7 @@ async function loadFrame(previous?: Frame): Promise<Frame> {
     if (created || ticks.length)
       entries.set(key, { ...item, ticks, created, block: created ? item.block : ticks[0]!.block });
   }
-  function entry(address: Address, source: Listing["source"], block: bigint) {
+  function entry(address: Address, source: Listing["source"], block: bigint): Entry {
     const current = entries.get(address) ?? {
       address,
       source,
@@ -164,8 +172,10 @@ async function loadFrame(previous?: Frame): Promise<Frame> {
   for (const l of open) {
     if (l.args.quoteAsset !== wbnb) continue;
     const e = entry(l.args.token, "OpenFour", l.blockNumber);
-    if (l.eventName === "TokenCreated") e.created = true;
-    else record(e, l, l.args.isBuy, l.args.curveQuoteAmount, l.args.tokenAmount);
+    if (l.eventName === "TokenCreated") {
+      e.created = true;
+      e.creatorIncentives = matchesCreatorPreset(l.args);
+    } else record(e, l, l.args.isBuy, l.args.curveQuoteAmount, l.args.tokenAmount);
   }
   return { from, to, timestamp, entries };
 }
@@ -238,6 +248,7 @@ async function readOpen(entry: Entry, blockNumber: bigint) {
   const listing: Listing = {
     address: entry.address,
     source: "OpenFour",
+    presetId: String(data[2]),
     block: Number(data[16]),
     created: entry.created,
     name: label(data[4]),
@@ -331,6 +342,46 @@ async function resolve(address: Address, f: Frame) {
   return { listing, venue: "Unavailable" as const };
 }
 
+function matchesCreatorPreset(args: { presetId: bigint; encodedTags: string }) {
+  return args.presetId === BigInt(creatorPreset) && args.encodedTags === creatorTags;
+}
+
+async function verifyCreatorPreset(listing: Listing, entry?: Entry) {
+  if (listing.presetId !== String(creatorPreset)) return false;
+  if (entry?.creatorIncentives !== undefined) return entry.creatorIncentives;
+  // Older launches fall outside the rolling scan. Check the tags actually emitted at creation.
+  const block = BigInt(listing.block);
+  const logs = await rpc.getLogs({
+    address: core,
+    event: openEvents[0],
+    args: { token: listing.address },
+    fromBlock: block,
+    toBlock: block,
+    strict: true,
+  });
+  const launch = logs[0];
+  if (!launch || logs.length !== 1 || launch.args.token !== listing.address || launch.args.quoteAsset !== wbnb)
+    return null;
+  return matchesCreatorPreset(launch.args);
+}
+
+async function classicTaxes(address: Address, blockNumber: bigint) {
+  const info = await rpc.readContract({ address: manager, abi, functionName: "_tokenInfos", args: [address], blockNumber });
+  if (info[0] !== address || info[1] !== zeroAddress) return;
+  const creator = (info[2] >> 10n) & 63n;
+  if (creator === 0n) return { buyTax: 0, sellTax: 0 };
+  if (creator !== 8n && creator !== 9n) return;
+  const [buy, sell] = await rpc.multicall({
+    contracts: [
+      { address, abi, functionName: "feeRateBuy" },
+      { address, abi, functionName: "feeRateSell" },
+    ],
+    blockNumber,
+  });
+  const rate = (value?: bigint) => (value !== undefined && value < 100n ? Number(value) : null);
+  return { buyTax: rate(buy.result), sellTax: rate(sell.result) };
+}
+
 async function loadDetail(
   address: Address,
   f: Frame,
@@ -377,6 +428,7 @@ async function loadDetail(
         if (l.eventName === "TokenCreated") {
           market.created = true;
           market.block = Number(l.blockNumber);
+          market.creatorIncentives = matchesCreatorPreset(l.args);
         } else {
           record(market, l, l.args.isBuy, l.args.curveQuoteAmount, l.args.tokenAmount);
         }
@@ -427,21 +479,17 @@ async function loadDetail(
       remainingToGraduate = "0";
     }
   }
-  let buyTax: number | null = null;
-  let sellTax: number | null = null;
-  if (result.listing.source === "Classic") {
-    const [bTax, sTax] = await Promise.all([
-      projectTax(rpc, address, true, BigInt(to)).catch(() => undefined),
-      projectTax(rpc, address, false, BigInt(to)).catch(() => undefined),
-    ]);
-    buyTax = bTax ?? null;
-    sellTax = sTax ?? null;
-  }
+  const classic = result.listing.source === "Classic";
+  const taxes = classic ? await classicTaxes(address, BigInt(to)).catch(() => undefined) : undefined;
+  const creatorIncentives = classic
+    ? undefined
+    : await verifyCreatorPreset(result.listing, f.entries.get(address) ?? market).catch(() => null);
   const mechanics: TokenMechanics = {
     venueContract: result.pair ?? (result.listing.source === "OpenFour" ? core : manager),
     remainingToGraduate,
-    buyTax,
-    sellTax,
+    buyTax: taxes?.buyTax ?? null,
+    sellTax: taxes?.sellTax ?? null,
+    creatorIncentives,
     buyCount,
     sellCount,
     buyVolume: formatEther(buyWei),
@@ -594,12 +642,14 @@ export async function marketApi(req: IncomingMessage, res: ServerResponse, next:
     if (pathname === "/api/spot/dex") {
       group = "dex";
       const board = await dexBoard();
-      telemetry.recordDexBoard(board.fetched, board.partial);
+      telemetry.recordDexBoard(board.fetched, board.partial, board.listings.length);
       return send(200, board);
     }
     if (pathname === "/api/spot/markets") {
       group = "markets";
-      return send(200, await feed());
+      const snapshot = await feed();
+      telemetry.recordMarkets(snapshot.timestamp, snapshot.listings.length);
+      return send(200, snapshot);
     }
     const [, action, token] = pathname.match(/^\/api\/spot\/(token|quote)\/(0x[0-9a-fA-F]{40})$/) ?? [];
     group = action === "quote" ? "quote" : "token";

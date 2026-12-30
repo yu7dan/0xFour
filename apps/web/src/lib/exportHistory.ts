@@ -32,6 +32,8 @@ export function formatActivityCsv(account: Address, rows: Activity[]): string {
     "Block",
     "TxHash",
     "ExplorerUrl",
+    "NetworkFeeBNB",
+    "ReplacementTxHash",
   ];
   const lines = [header.join(",")];
   for (const r of rows) {
@@ -48,6 +50,8 @@ export function formatActivityCsv(account: Address, rows: Activity[]): string {
       r.fill?.block ?? "",
       r.hash,
       "https://bscscan.com/tx/" + r.hash,
+      fmtWei(r.networkFee),
+      r.replacement ?? "",
     ].map(csvCell);
     lines.push(line.join(","));
   }

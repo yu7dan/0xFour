@@ -158,6 +158,33 @@
 .cat-activity-item {
   padding-bottom: 12px;
 }
+.cat-recovery, .cat-launches details {
+  font-size: 13px;
+  border-radius: 10px;
+  background: var(--soft);
+  padding: 0 12px;
+  margin-top: 6px;
+}
+.cat-recovery summary, .cat-launches summary {
+  padding: 12px 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.cat-recovery summary { color: var(--gold); }
+.cat-recovery .cat-out, .cat-launches .cat-allowance {
+  padding-bottom: 12px;
+  gap: 10px;
+}
+.cat-recovery button {
+  color: var(--lime);
+  min-height: 40px;
+  background: var(--card);
+  border-radius: 8px;
+}
+.cat-launches code { display: block; }
+.cat-launches .cat-line > a { color: var(--lime); font-size: 13px; }
+.cat-assets .cat-recovery input { font-size: 16px; }
+.cat-assets .cat-act-filters { flex-wrap: wrap; }
 .cat-allowance {
   display: flex;
   align-items: center;

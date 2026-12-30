@@ -4,6 +4,7 @@ import { reviewMode } from "../lib/review.js";
 import { useTradingAccount } from "./TradingAccount.js";
 import { Icon } from "./UI.js";
 import { short } from "./SpotShared.js";
+import { displayBNB } from "../lib/portfolio.ts";
 
 export function TopBar({
   query,
@@ -24,6 +25,7 @@ export function TopBar({
     activities,
     signing,
     accountWallets = [],
+    walletBalances = {},
     switchAccountWallet,
   } = useTradingAccount();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -31,6 +33,7 @@ export function TopBar({
   const [menuOpen, setMenuOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
   const pendingCount = activities.filter((a) => a.status === "pending").length;
+  const needsReview = activities.some((a) => a.status === "review");
   const visibleWallets = accountWallets.filter((w) => !w.hidden);
   const canQuickSwitch = !!session && visibleWallets.length > 1 && !!switchAccountWallet;
 
@@ -131,7 +134,7 @@ export function TopBar({
               <a className="cat-cta" href="#/wallet" aria-current={activeRoute === "wallet" ? "page" : undefined}>
                 <Icon name="wallet" size={16} />
                 {session ? short(session.account) : "我的资产"}
-                {pendingCount > 0 ? " · 确认中" : ""}
+                {pendingCount > 0 ? " · 确认中" : needsReview ? " · 待核对" : ""}
               </a>
               {canQuickSwitch && (
                 <button
@@ -151,6 +154,7 @@ export function TopBar({
                   <small>快速切换内置钱包</small>
                   {visibleWallets.map((w) => {
                     const current = isAddressEqual(w.address, session.account);
+                    const balance = walletBalances[w.address.toLowerCase()];
                     return (
                       <button
                         key={w.address}
@@ -171,6 +175,7 @@ export function TopBar({
                         <span>
                           <b>{w.alias}</b>
                           <code>{short(w.address)}</code>
+                          <small>{balance === undefined ? "余额待读取" : `约 ${displayBNB(balance)} BNB`}</small>
                         </span>
                         {current && <Icon name="check" size={14} />}
                       </button>
@@ -205,7 +210,7 @@ export function MobileTabBar({
   clearSearch: () => void;
 }) {
   const { activities } = useTradingAccount();
-  const hasPending = activities.some((a) => a.status === "pending");
+  const hasPending = activities.some((a) => a.status === "pending" || a.status === "review");
   return (
     <nav className="cat-tabbar" aria-label="快捷导航">
       <a

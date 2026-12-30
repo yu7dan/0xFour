@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseEther, zeroAddress } from "viem";
 import { primaryIndex, readPrefs, setHidden } from "../src/lib/identities.js";
-import { emptySearchState, toCandles, validAmount, type Trade } from "../src/lib/spot.js";
+import { emptySearchState, toCandles, tradingRules, validAmount, type Listing, type Trade } from "../src/lib/spot.js";
+import { creatorPreset, creatorTags } from "../src/lib/openIssue.ts";
+import { selectWatchRows } from "../src/components/MarketBoard.js";
 
 const chain = vi.hoisted(() => ({
   getChainId: vi.fn(),
@@ -27,6 +29,18 @@ function classic(graduated = false) {
   );
 }
 describe("0xcat mainnet adapter", () => {
+  it("searches saved tokens outside the market sample after metadata loads, including on reload", () => {
+    const listing: Listing = { address: addr, name: "0xcat Mainnet Test", symbol: "0XCATQA", source: "Classic",
+      graduated: false, raised: "0", target: "18", price: null, trades: 0, volume: "0", block: 42, created: false, trend: [] };
+    const details = { [addr]: { listing, failed: false, round: 0 } };
+    expect(selectWatchRows([addr], [], {}, "catqa", 0)).toMatchObject({ pending: 1, queue: [addr] });
+    for (const query of ["0xcatqa", "MAINNET test", "0x1111", addr]) {
+      expect(selectWatchRows([addr], [], details, query, 0).rows[0]?.listing).toEqual(listing);
+    }
+    expect(selectWatchRows([addr], [], { [addr]: { failed: true, round: 0 } }, "catqa", 0))
+      .toMatchObject({ failed: 1, pending: 0, rows: [] });
+    expect(selectWatchRows([addr], [listing], details, "0xcatqa", 1).rows).toHaveLength(1);
+  });
   beforeEach(() => {
     vi.resetAllMocks();
     chain.getChainId.mockResolvedValue(56);
@@ -152,6 +166,40 @@ describe("0xcat mainnet adapter", () => {
         expect(await estimate(addr, false, "10")).toMatchObject({ venue: "OpenFour", output: "0.5" });
       }
     }
+  });
+  it.each([
+    ["0x5555555555555555555555555555555555555555", 0n, undefined, undefined, "买 0% / 卖 0%"],
+    ["0x6666666666666666666666666666666666666666", 8n, 0n, undefined, "买 0% / 卖 未知"],
+    ["0x7777777777777777777777777777777777777777", 9n, 100n, 3n, "买 未知 / 卖 3%"],
+    ["0x8888888888888888888888888888888888888888", 12n, 0n, 0n, "买 未知 / 卖 未知"],
+    ["0x9999999999999999999999999999999999999999", undefined, undefined, undefined, "买 未知 / 卖 未知"],
+  ] as const)("distinguishes verified and missing Classic tax rates for %s", async (token, creator, buy, sell, text) => {
+    chain.getLogs.mockResolvedValue([]);
+    if (creator === undefined) chain.readContract.mockRejectedValue(Error("RPC unavailable"));
+    else chain.readContract.mockResolvedValue([token, zeroAddress, creator << 10n]);
+    chain.multicall.mockResolvedValueOnce(classic()).mockResolvedValueOnce(
+      [buy, sell].map((result) => result === undefined ? { status: "failure" } : { status: "success", result }),
+    );
+    expect(tradingRules(await detail(token))).toContain(text);
+  });
+  it.each([
+    ["0x1111111111111111111111111111111111111112", BigInt(creatorPreset), creatorTags, "创作者激励模板（毕业后生效）"],
+    ["0x1111111111111111111111111111111111111113", BigInt(creatorPreset), "0x00", `模板 ${creatorPreset} · 规则未核实`],
+    ["0x1111111111111111111111111111111111111114", BigInt(creatorPreset), null, `模板 ${creatorPreset} · 读取失败`],
+    ["0x1111111111111111111111111111111111111115", 9007199254740993n, creatorTags, "模板 9007199254740993 · 规则未核实"],
+  ] as const)("requires the OpenFour preset and launch tags for %s", async (token, presetId, encodedTags, text) => {
+    chain.multicall.mockResolvedValue([]);
+    chain.readContract
+      .mockResolvedValueOnce([0, addr, presetId, token, "Cat", "CAT", 0n, 1n, 2n, wbnb, pair, 0, 0, 0, 0, 0, 1n, true, false])
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(0n)
+      .mockResolvedValueOnce(18);
+    chain.getLogs.mockImplementation(async ({ fromBlock, toBlock }) => {
+      if (fromBlock !== 1n || toBlock !== 1n) return [];
+      if (!encodedTags) throw Error("RPC unavailable");
+      return [{ args: { token, quoteAsset: wbnb, presetId: BigInt(creatorPreset), encodedTags } }];
+    });
+    expect(tradingRules(await detail(token))).toBe(text);
   });
   it("builds honest candles in block and log order without inventing ticks in gaps", () => {
     const tick: Trade = {

@@ -6,6 +6,8 @@ import {
   assessWalletHygiene,
   checkTaxRecipientPrivacy,
   checkTransferLinkage,
+  externalAccounts,
+  publicDestination,
 } from "../src/lib/privacyGuard.ts";
 import type { Activity } from "../src/lib/history.ts";
 
@@ -27,7 +29,7 @@ describe("privacyGuard linkage and hygiene analyzer", () => {
         sender: wallet1,
         recipientInput: stranger,
         siblingWallets: siblings,
-        externalWallet: external,
+        externalWallets: [external],
       }),
     ).toBeNull();
 
@@ -57,7 +59,7 @@ describe("privacyGuard linkage and hygiene analyzer", () => {
         sender: wallet1,
         recipientInput: external,
         siblingWallets: siblings,
-        externalWallet: external,
+        externalWallets: [external],
       }),
     ).toMatchObject({
       code: "external_wallet_link",
@@ -69,6 +71,23 @@ describe("privacyGuard linkage and hygiene analyzer", () => {
       expect(
         checkTransferLinkage({ sender: wallet1, recipientInput: contract, siblingWallets: siblings }),
       ).toMatchObject({ code: "protocol_contract", severity: "critical", suggestPrivateSend: false });
+    }
+  });
+  it("rechecks hidden wallets and every authorized address for public transfers and royalties", () => {
+    const hidden = [{ ...siblings[1]!, hidden: true }];
+    const connected = externalAccounts([stranger, external]);
+    for (const route of ["tax", stranger, "0x0000000000000000000000000000000000000000"] as const) {
+      expect(publicDestination(wallet1, route, manager, hidden).blocked).toBe(true);
+      const linked = publicDestination(wallet1, route, wallet2, hidden, connected);
+      expect(linked.requiresConsent).toBe(true);
+      expect(JSON.stringify(linked)).not.toContain("主仓钱包");
+      const current = publicDestination(wallet1, route, external, hidden, connected);
+      expect(current.requiresConsent).toBe(true);
+      expect(current.key).not.toBe(linked.key);
+      expect(publicDestination(wallet1, route, external, hidden, externalAccounts([stranger])).key).not.toBe(current.key);
+      const failed = externalAccounts(null, connected);
+      expect(failed.available).toBe(false);
+      expect(publicDestination(wallet1, route, external, hidden, failed).requiresConsent).toBe(true);
     }
   });
 

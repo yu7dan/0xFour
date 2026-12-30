@@ -22,7 +22,7 @@ import {
 import { taxPayload } from "../src/lib/launchSettings.ts";
 import { SingleFlightCache } from "./cache.ts";
 import { applyRateHeaders, clientKey, SlidingWindowLimiter } from "./rateLimit.ts";
-import { telemetry } from "./telemetry.ts";
+import { freshnessSec, telemetry } from "./telemetry.ts";
 import type { Terms } from "../src/lib/issue.ts";
 const base = "https://four.meme/meme-api/v1/";
 const bscNetworkCode = 0;
@@ -116,8 +116,8 @@ function sameOrigin(origin: string | undefined, host: string | undefined) {
 }
 const ISSUE_CONCURRENCY_LIMIT = 5;
 const issueLimiter = new SlidingWindowLimiter({ limit: 30, windowMs: 60_000 });
-const classicTermsCache = new SingleFlightCache<Terms>({ maxEntries: 1, ttlMs: 15_000 });
-const openTermsCache = new SingleFlightCache<OpenIssueTerms>({ maxEntries: 1, ttlMs: 15_000 });
+const classicTermsCache = new SingleFlightCache<Terms>({ maxEntries: 1, ttlMs: freshnessSec.issue * 1000 });
+const openTermsCache = new SingleFlightCache<OpenIssueTerms>({ maxEntries: 1, ttlMs: freshnessSec.issue * 1000 });
 let active = 0;
 export async function issueApi(req: IncomingMessage, res: ServerResponse, path: string, chain: Chain) {
   const startedAt = Date.now();
@@ -259,6 +259,10 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
     creationCall(draft, terms, reply);
     return send(200, { createArg: reply.createArg, signature: reply.signature, terms });
   } catch (err) {
+    if (req.method === "GET") {
+      if (path === "/api/spot/issue") telemetry.recordIssueFailure("Classic");
+      if (path === "/api/spot/issue/openfour") telemetry.recordIssueFailure("OpenFour");
+    }
     return err instanceof IssueError
       ? send(422, { error: err.message })
       : send(503, { error: "无法连接 Four.meme，请稍后重试。" });

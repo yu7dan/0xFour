@@ -103,7 +103,7 @@ function MarketApp({ hash }: { hash: string }) {
     if (isAddress(query.trim())) {
       location.hash = tokenUrl(getAddress(query.trim()));
       search("");
-    } else location.hash = "#/";
+    } else if (!favourites) location.hash = "#/";
   }
 
   return (
@@ -152,7 +152,7 @@ function MarketApp({ hash }: { hash: string }) {
         )}
         {issueOpened && (
           <div hidden={!issuing}>
-            <IssueStudio active={issuing} />
+            <IssueStudio key={session?.account ?? "guest"} active={issuing} />
           </div>
         )}
         {issuing || account ? null : address ? (
@@ -160,7 +160,7 @@ function MarketApp({ hash }: { hash: string }) {
             key={hash}
             address={address}
             watch={watch}
-            draft={hash.endsWith("/sell") ? undefined : draft}
+            draft={hash.endsWith("/sell") || draft?.wallet !== session?.account ? undefined : draft}
             remember={remember}
             startSell={hash.endsWith("/sell")}
           />

@@ -19,9 +19,8 @@ const fresh = (time, ttl = 60) => {
 const positive = (n) => Number.isFinite(Number(n)) && Number(n) > 0;
 const checks = [
   ["health", (v) => v.ok === true],
-  ["status", (v) => v.ok === true && v.chainId === 56 && typeof v.uptimeSec === "number" && Boolean(v.dependencies)],
-  ["markets", (v) => fresh(v.timestamp) && v.to > v.from && Array.isArray(v.listings)],
-  ["dex", (v) => fresh(v.fetched, 90) && Array.isArray(v.listings) && v.partial === false],
+  ["markets", (v) => fresh(v.timestamp) && v.to > v.from && Array.isArray(v.listings) && v.listings.length > 0],
+  ["dex", (v) => fresh(v.fetched, 30) && Array.isArray(v.listings) && v.listings.length > 0 && v.partial === false],
   ["issue", (v) => positive(v.target) && Number(v.feeBuy) >= 0 && Number(v.feeSell) >= 0],
   [
     "issue/openfour",
@@ -61,8 +60,17 @@ async function probe([path, verify]) {
     } catch (e) {
       console.warn(attempt === 2 ? "FAIL" : "RETRY", name, e.message.slice(0, 100));
       if (attempt === 2) process.exitCode = 1;
-      else await delay(1500);
+      else await delay(path === "dex" ? 2500 : 1500);
     }
   }
 }
-await Promise.all(checks.map(probe));
+// Cold market reads can outlast the 15-second issuance cache. Fetch the
+// shortest-lived snapshots last, just before inspecting process readiness.
+await Promise.all(checks.filter(([path]) => !path.startsWith("issue")).map(probe));
+await Promise.all(checks.filter(([path]) => path.startsWith("issue")).map(probe));
+await probe(["status", (v) => {
+  const d = v.dependencies;
+  return v.ok === true && v.alive === true && v.readiness === "ready" && v.chainId === 56 &&
+    typeof v.uptimeSec === "number" && d?.bsc?.state === "ready" && d.markets?.state === "ready" &&
+    d.dex?.state === "ready" && d.issue?.classic === "ready" && d.issue?.openFour === "ready";
+}]);

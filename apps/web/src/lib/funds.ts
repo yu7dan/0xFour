@@ -18,13 +18,9 @@ import {
 } from "viem";
 import { wbnb } from "./bsc.ts";
 import { checkAccount, OrderError, reader, type Session } from "./orders.ts";
+import { protocolDestination, usdc, usdt } from "./privacyGuard.ts";
 
-export const defaults: Address[] = [
-  zeroAddress,
-  wbnb,
-  getAddress("0x55d398326f99059ff775485246999027b3197955"),
-  getAddress("0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d"),
-];
+export const defaults: Address[] = [zeroAddress, wbnb, usdt, usdc];
 export type Asset = { token: Address; symbol: string; decimals: number; balance: bigint };
 export type TransferReview = {
   action: "transfer";
@@ -102,6 +98,8 @@ export async function prepareTransfer(
     isAddressEqual(address, asset.token)
   )
     throw new OrderError("请填写有效的其他 BSC 收款地址，不能转给自己或代币合约。");
+  const contract = protocolDestination(address);
+  if (contract) throw new OrderError(`收款地址是 ${contract}，不能直接转账。`);
   const recipient = getAddress(address);
   const amount = transferAmount(input, asset.decimals);
   await checkAccount(s);
@@ -140,7 +138,7 @@ export async function prepareTransfer(
     created: Date.now(),
   };
 }
-export async function sendTransfer(s: Session, r: TransferReview, signal: AbortSignal) {
+export async function sendTransfer(s: Session, r: TransferReview, signal: AbortSignal, beforeSign?: () => Promise<void>) {
   function check() {
     signal.throwIfAborted();
     if (s.account !== r.account || Date.now() < r.created || Date.now() - r.created >= 30000)
@@ -152,6 +150,10 @@ export async function sendTransfer(s: Session, r: TransferReview, signal: AbortS
   if (fresh.amount !== r.amount || fresh.fee > r.fee)
     throw new OrderError("金额或预估网络费变化，请重新核对。");
   const tx = transferCall(fresh.token, fresh.recipient, fresh.amount);
+  if (beforeSign) {
+    await beforeSign();
+    check();
+  }
   const hash = await s.provider.request({
     method: "eth_sendTransaction",
     params: [{ chainId: 56, from: s.account, ...tx, value: toHex(tx.value) }],

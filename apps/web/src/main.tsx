@@ -29,6 +29,7 @@ if (import.meta.env.DEV && typeof PerformanceObserver !== "undefined") {
 }
 
 const Legacy = reviewMode ? null : lazy(() => import("./App.js").then((m) => ({ default: m.App })));
+const marketTitle = reviewMode ? "0xcat · Four.meme 行情预览" : document.title;
 
 function Root() {
   const [hash, setHash] = useState(window.location.hash);
@@ -42,7 +43,7 @@ function Root() {
   }, []);
   const legacy = !reviewMode && /^#\/(legacy|portfolio|claim|token|verify|launch|create)(?:\/|$)/.test(hash);
   useEffect(() => {
-    document.title = legacy ? "0xFour · 旧版测试网" : "0xcat · Four.meme 行情与报价";
+    document.title = legacy ? "0xFour · 旧版测试网" : marketTitle;
   }, [legacy]);
   if (legacy && Legacy)
     return (

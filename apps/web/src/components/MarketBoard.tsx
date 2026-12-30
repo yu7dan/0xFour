@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useCallback, useEffect, useReducer, useState } from "react";
 import type { Address } from "viem";
-import { emptySearchState, type Detail, type DexBoard, type Snapshot } from "../lib/spot.js";
+import { reviewMode } from "../lib/review.js";
+import { emptySearchState, type Detail, type DexBoard, type DexListing, type Listing, type Snapshot } from "../lib/spot.js";
 import {
   filterAndSortListings,
   type MarketSortKey,
@@ -27,24 +28,128 @@ import {
   type Watch,
 } from "./SpotShared.js";
 
-function Tracked({ address, watch }: { address: Address; watch: Watch }) {
-  const { data, error } = useRead<Detail>("token/" + address, 30000);
+function matches(row: Listing, filter: string) {
+  return !filter || [row.address, row.name, row.symbol].some((v) => v.toLowerCase().includes(filter));
+}
+
+type Row = { address: Address; listing?: Listing; failed?: boolean };
+
+function MarketRow({ address, listing, failed, watch, dex }: Row & { watch: Watch; dex?: DexListing }) {
+  const row = failed ? undefined : listing;
   return (
-    <div className="cat-saved">
+    <div className="cat-grid cat-row">
       <Star address={address} watch={watch} />
-      <a href={tokenUrl(address)}>
-        {data ? <Token row={data.listing} showSource /> : short(address)}
-        <span>{data ? <Price value={data.listing.price} /> : (error ?? "读取中…")}</span>
-        <Icon name="chevron-right" />
+      <a className="cat-hit" href={tokenUrl(address)}>
+        {listing ? (
+          <Token row={dex ?? listing} showSource />
+        ) : (
+          <span className="cat-unresolved" title={address}>
+            {short(address)}
+            <small>{failed ? "读取失败" : "读取中…"}</small>
+          </span>
+        )}
       </a>
+      <span>
+        <Price value={row?.price ?? null} />
+        {dex && <small className="cat-usd" title="DEX Screener">{dollars(dex.usd)}</small>}
+      </span>
+      <span>{row?.volume == null ? "—" : fmt(row.volume)}</span>
+      <span>{row?.trades ?? "—"}</span>
+      <Spark points={row?.trend ?? []} />
+      {row && (row.graduated || Number(row.target) > 0) ? <Progress row={row} /> : <span>—</span>}
+      <Icon name="chevron-right" size={15} />
     </div>
+  );
+}
+
+type WatchDetails = Partial<Record<Address, { listing?: Listing; failed: boolean; round: number }>>;
+
+// Resolve the entire saved list before filtering by text. A search must never
+// change which contracts are read, even on a cold load with only addresses.
+export function selectWatchRows(
+  stars: Address[],
+  active: Listing[],
+  details: WatchDetails,
+  query: string,
+  round: number,
+) {
+  const filter = query.trim().toLowerCase();
+  const live = new Map(active.map((row) => [row.address.toLowerCase(), row]));
+  const rows: Row[] = [];
+  const queue: Address[] = [];
+  let pending = 0;
+  let failed = 0;
+  for (const address of stars) {
+    const current = live.get(address.toLowerCase());
+    const detail = details[address];
+    const listing = current ?? detail?.listing;
+    const unavailable = !current && detail?.failed;
+    if (!current && detail?.round !== round) queue.push(address);
+    if (unavailable && detail?.round === round) failed++;
+    else if (!listing || unavailable) pending++;
+    if (listing ? matches(listing, filter) : address.toLowerCase().includes(filter)) {
+      rows.push({ address, listing, failed: unavailable });
+    }
+  }
+  return { rows, queue, pending, failed };
+}
+
+function WatchRead({ address, finish }: { address: Address; finish: (a: Address, row?: Listing) => void }) {
+  const { data, error } = useRead<Detail>("token/" + address, 30000);
+  useEffect(() => {
+    if (data || error) finish(address, data?.listing);
+  }, [address, data, error, finish]);
+  return null;
+}
+
+function WatchRows({ watch, active, query }: { watch: Watch; active: Listing[]; query: string }) {
+  const [details, setDetails] = useState<WatchDetails>({});
+  const [round, refresh] = useReducer((n: number) => n + 1, 0);
+  const { rows, queue, pending, failed } = selectWatchRows(watch.stars, active, details, query, round);
+  const finish = useCallback((address: Address, listing?: Listing) => {
+    setDetails((prev) => ({
+      ...prev,
+      [address]: { listing: listing ?? prev[address]?.listing, failed: !listing, round },
+    }));
+  }, [round]);
+
+  // Only three detail readers can be mounted at once. Start the next poll
+  // after the last one settles, so slow responses never starve later stars.
+  useEffect(() => {
+    if (queue.length || !watch.stars.length) return;
+    const timer = window.setTimeout(refresh, 30000);
+    return () => clearTimeout(timer);
+  }, [queue.length, watch.stars.length, round]);
+
+  const empty = !rows.length && !pending && !failed && emptySearchState(query, false, true);
+  return (
+    <>
+      {queue.slice(0, 3).map((address) => (
+        <WatchRead key={address} address={address} finish={finish} />
+      ))}
+      {rows.map((row) => <MarketRow key={row.address} {...row} watch={watch} />)}
+      {!!pending && <p className="cat-watch-status" role="status">正在读取 {pending} 个自选代币…</p>}
+      {!!failed && (
+        <Notice message={`${failed} 个自选代币读取失败，搜索结果可能不完整。`} retry={refresh} />
+      )}
+      {empty && (
+        <div className="cat-empty">
+          <p>{query.trim() ? "自选中没有匹配的代币。" : empty.message}</p>
+          {empty.address && (
+            <a className="cat-cta" href={tokenUrl(empty.address)}>
+              按合约地址查询 <Icon name="arrow-right" />
+            </a>
+          )}
+        </div>
+      )}
+    </>
   );
 }
 
 function DexTable({ board, watch, query }: { board: DexBoard; watch: Watch; query: string }) {
   const [rank, sort] = useState<"volume24" | "cap" | "change24">("volume24");
   const rows = board.listings
-    .filter((t) => [t.address, t.name, t.symbol].some((v) => v.toLowerCase().includes(query)))
+    .filter((t) => matches(t, query))
     .sort((a, b) => (b[rank] ?? -Infinity) - (a[rank] ?? -Infinity));
   return (
     <>
@@ -124,7 +229,7 @@ export function MarketBoard({
   const filter = query.trim().toLowerCase();
   const all = data?.listings ?? [];
   const fresh = all.filter((t) => t.created);
-  const rows = filterAndSortListings(all, {
+  const rows = favourites || daily ? [] : filterAndSortListings(all, {
     query,
     favourites,
     stars: watch.stars,
@@ -132,9 +237,7 @@ export function MarketBoard({
     stage,
     sort,
   });
-  const missing = favourites
-    ? watch.stars.filter((a) => !all.some((t) => a === t.address) && a.toLowerCase().includes(filter))
-    : [];
+  const showBoard = !daily && (!!data || favourites);
   const leader = [...all].sort((a, b) => Number(b.volume) - Number(a.volume))[0];
   const volume = all.reduce((v, t) => v + Number(t.volume), 0);
   const count = all.reduce((v, t) => v + t.trades, 0);
@@ -149,8 +252,19 @@ export function MarketBoard({
         </div>
         {data && <Sync data={data} />}
       </div>
+      {!favourites && (
+        <div className="cat-wallet-intro">
+          <strong><Icon name="wallet" size={17} />独立交易钱包</strong>
+          <span>
+            {reviewMode
+              ? "预览仅供查看，充提与交易已关闭。"
+              : "可选 Hinkal 隐私充提，减少与主钱包的直接关联。买卖和发币仍在链上公开。"}
+          </span>
+          <a href="#/wallet">管理钱包 <Icon name="arrow-right" size={14} /></a>
+        </div>
+      )}
       {error && <Notice message={error} retry={retry} />}
-      {!data && !error && <Waiting />}
+      {!data && !error && !favourites && <Waiting />}
       {data && !favourites && (
         <>
           <div className="cat-stats">
@@ -250,7 +364,7 @@ export function MarketBoard({
       )}
       {daily && !dex.error && !dex.data && <div className="cat-empty">正在核对 DEX Screener 交易对…</div>}
       {daily && dex.data && <DexTable board={dex.data} query={filter} watch={watch} />}
-      {!daily && data && (
+      {showBoard && (
         <div className="cat-panel">
           <div className="cat-grid cat-caption">
             <span />
@@ -262,31 +376,11 @@ export function MarketBoard({
             <span>募资进度</span>
             <span />
           </div>
+          {favourites && <WatchRows watch={watch} active={all} query={query} />}
           {rows.map((row) => (
-            <div key={row.address} className="cat-grid cat-row">
-              <Star address={row.address} watch={watch} />
-              <a className="cat-hit" href={tokenUrl(row.address)}>
-                <Token row={byAddr.get(row.address) ?? row} showSource />
-              </a>
-              <span>
-                <Price value={row.price} />
-                {byAddr.has(row.address) && (
-                  <small className="cat-usd" title="DEX Screener">
-                    {dollars(byAddr.get(row.address)!.usd)}
-                  </small>
-                )}
-              </span>
-              <span>{fmt(row.volume)}</span>
-              <span>{row.trades}</span>
-              <Spark points={row.trend} />
-              <Progress row={row} />
-              <Icon name="chevron-right" size={15} />
-            </div>
+            <MarketRow key={row.address} address={row.address} listing={row} watch={watch} dex={byAddr.get(row.address)} />
           ))}
-          {missing.map((address) => (
-            <Tracked key={address} address={address} watch={watch} />
-          ))}
-          {rows.length + missing.length === 0 &&
+          {!favourites && !rows.length &&
             (() => {
               const empty = emptySearchState(query, !!error, favourites, false);
               return (
@@ -316,7 +410,9 @@ export function MarketBoard({
       )}
       {!daily && (
         <p className="cat-footnote">
-          仅统计近期活跃或新发行的 BNB 内盘，最多 80 个。美元参考价来自 DEX Screener。
+          {favourites
+            ? "按加入时间从新到旧排列。近期样本外的代币单独更新，缺失数据以 — 显示。"
+            : "仅统计近期活跃或新发行的 BNB 内盘，最多 80 个。美元参考价来自 DEX Screener。"}
         </p>
       )}
     </>

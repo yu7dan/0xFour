@@ -118,7 +118,7 @@ export function Token({ row, showSource = false }: { row: Listing; showSource?: 
           )}
         </span>
         <small title={row.name}>
-          {row.name !== row.symbol ? row.name + " · " : ""}
+          {row.name !== row.symbol && <span className="cat-token-name">{row.name} · </span>}
           {short(row.address)}
         </small>
       </span>

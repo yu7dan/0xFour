@@ -7,6 +7,7 @@ export interface Listing {
   name: string;
   symbol: string;
   source: "Classic" | "OpenFour";
+  presetId?: string;
   graduated: boolean;
   raised: string;
   target: string;
@@ -38,6 +39,7 @@ export interface TokenMechanics {
   remainingToGraduate: string;
   buyTax: number | null;
   sellTax: number | null;
+  creatorIncentives?: boolean | null;
   buyCount: number;
   sellCount: number;
   buyVolume: string;
@@ -51,6 +53,17 @@ export interface Detail extends Omit<Snapshot, "listings"> {
   history: Trade[];
   mechanics?: TokenMechanics;
 }
+
+export function tradingRules({ listing, mechanics }: Pick<Detail, "listing" | "mechanics">) {
+  if (listing.source === "OpenFour") {
+    if (!listing.presetId) return "OpenFour 模板未知";
+    if (mechanics?.creatorIncentives) return "创作者激励模板（毕业后生效）";
+    return `模板 ${listing.presetId} · ${mechanics?.creatorIncentives == null ? "读取失败" : "规则未核实"}`;
+  }
+  const rate = (tax?: number | null) => (tax == null ? "未知" : `${tax}%`);
+  return `项目税 买 ${rate(mechanics?.buyTax)} / 卖 ${rate(mechanics?.sellTax)}`;
+}
+
 export interface Estimate {
   venue: Venue;
   block: number;

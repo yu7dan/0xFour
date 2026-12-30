@@ -36,6 +36,8 @@ type TradingContext = {
   member: boolean;
   setMember: (value: boolean) => void;
   accountWallets: AccountWalletInfo[];
+  walletBalances: Record<string, bigint>;
+  setWalletBalances: (balances: Record<string, bigint>) => void;
   setAccountWallets: (list: AccountWalletInfo[]) => void;
   switchAccountWallet?: (index: number) => Promise<void>;
   registerWalletSwitcher?: (fn: ((index: number) => Promise<void>) | undefined) => void;
@@ -52,6 +54,7 @@ type TradingContext = {
     s: Session,
     r: Review | CreationReview | TransferReview | RevokeReview,
     signal: AbortSignal,
+    beforeSign?: () => Promise<void>,
   ) => Promise<Hash | void>;
 };
 const Context = createContext<TradingContext | null>(null);
@@ -63,6 +66,7 @@ export function useTradingAccount() {
 export function TradingAccount({ children }: { children: ReactNode }) {
   const [member, setMember] = useState(false);
   const [accountWallets, setAccountWallets] = useState<AccountWalletInfo[]>([]);
+  const [walletBalances, setWalletBalances] = useState<Record<string, bigint>>({});
   const walletSwitcherRef = useRef<((index: number) => Promise<void>) | undefined>(undefined);
   const registerWalletSwitcher = useCallback((fn: ((index: number) => Promise<void>) | undefined) => {
     walletSwitcherRef.current = fn;
@@ -121,6 +125,8 @@ export function TradingAccount({ children }: { children: ReactNode }) {
       sessionAbort.current = new AbortController();
       current.current = next;
       set(next);
+      setToasts([]);
+      setWalletBalances({});
       warn("");
       display(next ? readHistory(next.account) : emptyHistory());
     },
@@ -215,26 +221,39 @@ export function TradingAccount({ children }: { children: ReactNode }) {
     const c = reader(session);
     let stopped = false,
       timer: number;
+    const checked = new Set<Hash>();
     async function poll() {
       const hashes = waiting.split(",") as Hash[];
       async function next() {
         while (!stopped && hashes.length) {
           const hash = hashes.shift()!;
           try {
-            const receipt = await c.getTransactionReceipt({ hash });
+            const receipt = await c.getTransactionReceipt({ hash }).catch(async () => {
+              // A dropped transaction can disappear from RPC before a replacement is mined.
+              const item = latest.current.rows.find((a) => a.hash === hash);
+              if (!stopped && item?.nonce === undefined && !checked.has(hash)) {
+                checked.add(hash);
+                const tx = await c.getTransaction({ hash });
+                if (!stopped && tx.hash === hash && isAddressEqual(tx.from, session!.account))
+                  await editHistory(session!, { type: "nonce", hash, nonce: tx.nonce });
+              }
+            });
+            if (!receipt) continue;
             if (stopped) return;
             const head = await c.getBlockNumber();
             if (stopped || head < receipt.blockNumber + 2n) continue;
             const a = latest.current.rows.find((row) => row.hash === hash);
             if (!a || a.status !== "pending") continue;
-            const verified =
-              receipt.transactionHash.toLowerCase() === hash.toLowerCase() &&
-              isAddressEqual(receipt.from, session!.account) &&
-              (a.action !== "transfer" || (await verifiedTransfer(session!, receipt, a.token, a.intent)));
+            const matches = receipt.transactionHash.toLowerCase() === hash.toLowerCase() &&
+              isAddressEqual(receipt.from, session!.account);
+            const verified = matches && (a.action !== "transfer" || receipt.status === "reverted" ||
+              await verifiedTransfer(session!, receipt, a.token, a.intent));
             if (stopped) return;
             const row: Activity = { ...a, status: "confirmed" };
-            if (receipt.status !== "success") row.status = "failed";
-            else if (!verified) row.status = "unverified";
+            if (matches && receipt.gasUsed && receipt.effectiveGasPrice)
+              row.networkFee = String(receipt.gasUsed * receipt.effectiveGasPrice);
+            if (!verified) row.status = "unverified";
+            else if (receipt.status === "reverted") row.status = "failed";
             else if (a.action === "create") {
               const extract = a.source === "OpenFour" ? issuedOpenToken : issuedToken;
               const token = extract(receipt, session!.account, a.requestId ?? "");
@@ -263,6 +282,7 @@ export function TradingAccount({ children }: { children: ReactNode }) {
               if (stopped) return;
             }
             await editHistory(session!, { type: "settle", row });
+            if (stopped) return;
             if (row.status === "confirmed") {
               pushToast(`${actionLabel[row.action]}已在链上确认`, "good");
             } else if (row.status === "failed") {
@@ -298,6 +318,7 @@ export function TradingAccount({ children }: { children: ReactNode }) {
     s: Session,
     r: Review | CreationReview | TransferReview | RevokeReview,
     signal: AbortSignal,
+    beforeSign?: () => Promise<void>,
   ) {
     if (r.action !== "create" && r.action !== "transfer" && r.action !== "revoke") {
       warn("");
@@ -313,10 +334,10 @@ export function TradingAccount({ children }: { children: ReactNode }) {
     return withWallet(s, async () => {
       const hash =
         r.action === "transfer"
-          ? await sendTransfer(s, r, signal)
+          ? await sendTransfer(s, r, signal, beforeSign)
           : r.action === "revoke"
             ? await sendRevoke(s, r, signal)
-            : await sendReviewed(s, r, signal);
+            : await sendReviewed(s, r, signal, beforeSign);
       await record(s, r, hash);
       return hash;
     });
@@ -329,6 +350,8 @@ export function TradingAccount({ children }: { children: ReactNode }) {
         member,
         setMember,
         accountWallets,
+        walletBalances,
+        setWalletBalances,
         setAccountWallets,
         switchAccountWallet,
         registerWalletSwitcher,

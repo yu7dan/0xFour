@@ -19,9 +19,8 @@ import { Icon } from "./UI.js";
 function WalletList({ userId }: { userId: string }) {
   const { user, logout } = usePrivy();
   const { wallets: connected, ready } = useWallets();
-  const { session, choose, signing, setAccountWallets, registerWalletSwitcher, pushToast } =
-    useTradingAccount();
-  const [bnbByAddr, setBnbByAddr] = useState<Record<string, bigint>>({});
+  const { session, choose, signing, setAccountWallets, registerWalletSwitcher, pushToast,
+    walletBalances: bnbByAddr, setWalletBalances, activities } = useTradingAccount();
   const { sendTransaction } = useSendTransaction();
   const { createWallet } = useCreateWallet();
   const { exportWallet } = useExportWallet();
@@ -46,6 +45,7 @@ function WalletList({ userId }: { userId: string }) {
       mounted.current = false;
     };
   }, []);
+  useEffect(() => () => setAccountWallets([]), [setAccountWallets]);
   const [showHidden, reveal] = useState(false);
   const [error, warn] = useState("");
   const wallets =
@@ -76,23 +76,19 @@ function WalletList({ userId }: { userId: string }) {
     let alive = true;
     const client = reader(session);
     const others = wallets.filter((w) => !prefs.hidden.includes(w.index));
-    const timer = window.setTimeout(() => {
-      void Promise.all(
-        others.map(async ({ address }) => {
-          const bal = await client.getBalance({ address: getAddress(address) }).catch(() => undefined);
-          if (alive && bal !== undefined) {
-            setBnbByAddr((prev) =>
-              prev[address.toLowerCase()] === bal ? prev : { ...prev, [address.toLowerCase()]: bal },
-            );
-          }
-        }),
-      );
+    const timer = window.setTimeout(async () => {
+      const balances: Record<string, bigint> = {};
+      await Promise.all(others.map(async ({ address }) => {
+        const bal = await client.getBalance({ address: getAddress(address) }).catch(() => undefined);
+        if (bal !== undefined) balances[address.toLowerCase()] = bal;
+      }));
+      if (alive) setWalletBalances(balances);
     }, 500);
     return () => {
       alive = false;
       clearTimeout(timer);
     };
-  }, [session, signing, walletsKey, prefs.hidden]);
+  }, [session, signing, walletsKey, prefs.hidden, activities, setWalletBalances]);
   const active = primaryIndex(
     wallets.map((w) => w.index),
     prefs,

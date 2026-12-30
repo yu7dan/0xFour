@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { formatEther, type Address } from "viem";
 import { reviewMode } from "../lib/review.js";
-import { toCandles, validAmount, type Detail, type DexBoard, type DexListing, type Estimate } from "../lib/spot.js";
+import { toCandles, tradingRules, validAmount, type Detail, type DexBoard, type DexListing, type Estimate } from "../lib/spot.js";
 import { balances } from "../lib/orders.js";
 import { costMessage, displayBNB, position, valueAsset } from "../lib/portfolio.ts";
 import { computeTradeFlow } from "../lib/tokenAnalytics.js";
@@ -57,12 +57,6 @@ function DexSummary({ point }: { point: DexListing }) {
 function MechanicsStrip({ detail }: { detail: Detail }) {
   const { listing: row, venue, mechanics } = detail;
   const flow = computeTradeFlow(detail.history);
-  const taxText =
-    row.source === "OpenFour"
-      ? "创作者激励模板（毕业后生效）"
-      : mechanics?.buyTax != null || mechanics?.sellTax != null
-        ? `项目税 买 ${mechanics.buyTax ?? 0}% / 卖 ${mechanics.sellTax ?? 0}%`
-        : "0% 无项目税（仅平台基础费）";
 
   return (
     <section className="cat-panel cat-mechanics" aria-label="合约与盘口体检">
@@ -84,9 +78,9 @@ function MechanicsStrip({ detail }: { detail: Detail }) {
           </strong>
         </div>
         <div>
-          <small>链上税率规则</small>
+          <small>{row.source === "OpenFour" ? "链上发行模板" : "链上税率规则"}</small>
           <strong className={mechanics?.buyTax || mechanics?.sellTax ? "cat-warn-text" : ""}>
-            {taxText}
+            {tradingRules(detail)}
           </strong>
         </div>
         <div>
@@ -218,7 +212,7 @@ function EmbeddedPosition({ detail }: { detail: Detail }) {
         )}
         {pos && (
           <div>
-            <small>已实现盈亏</small>
+            <small>已实现盈亏（不含 Gas）</small>
             <b className={pos.realized === 0n ? "" : pos.realized > 0n ? "cat-good" : "cat-bad"}>
               {displayBNB(pos.realized, true)} BNB
             </b>
@@ -233,8 +227,9 @@ function EmbeddedPosition({ detail }: { detail: Detail }) {
 function Quote({ detail, draft, remember, startSell }: { detail: Detail } & TradeReturn) {
   const { listing: row, venue } = detail;
   const { session } = useTradingAccount();
+  const [wallet] = useState(session?.account);
   const prior =
-    draft?.token === row.address && draft.venue === venue && draft.wallet === session?.account
+    draft?.token === row.address && draft.venue === venue && draft.wallet === wallet
       ? draft
       : undefined;
   const [buy, side] = useState(prior?.buy ?? !startSell);
@@ -256,8 +251,9 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
   const [editing, edit] = useState<string[] | null>(null);
   const [input, change] = useState(prior?.input ?? (startSell ? "" : "0.01"));
   useEffect(() => {
-    remember({ token: row.address, symbol: row.symbol, venue, wallet: session?.account, input, buy, bps });
-  }, [remember, row.address, row.symbol, venue, session?.account, input, buy, bps]);
+    if (wallet !== session?.account) return;
+    remember({ token: row.address, symbol: row.symbol, venue, wallet, input, buy, bps });
+  }, [remember, row.address, row.symbol, venue, wallet, session?.account, input, buy, bps]);
   const valid = validAmount(input);
   const enabled = venue !== "Unavailable";
   const { data, error, retry } = useRead<Estimate>(
@@ -406,7 +402,6 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
                 source={row.source}
                 venue={venue}
                 symbol={row.symbol}
-                spotPrice={row.price}
                 input={input}
                 valid={valid}
                 bps={bps}
@@ -432,7 +427,9 @@ export function TokenTerminal({ address, watch, ...trade }: { address: Address; 
   const { data, error, retry } = useRead<Detail>("token/" + address, 10000, 0, true);
   const [copied, copy] = useState(false);
   const [sideFilter, setSideFilter] = useState<"all" | "buy" | "sell">("all");
-  const { activities, pushToast } = useTradingAccount();
+  const { activities, pushToast, session } = useTradingAccount();
+  const wallet = session?.account;
+  const positionKey = `${address}:${wallet ?? "guest"}`;
   const last = activities.find((a) => a.token === address);
   useEffect(() => {
     if (last?.status === "confirmed") retry();
@@ -493,7 +490,7 @@ export function TokenTerminal({ address, watch, ...trade }: { address: Address; 
           </div>
           {point && <DexSummary point={point} />}
           <MechanicsStrip detail={data} />
-          <EmbeddedPosition detail={data} />
+          <EmbeddedPosition key={positionKey} detail={data} />
           <div className="cat-trade">
             <div className="cat-panel cat-plot">
               <PriceChart
@@ -504,7 +501,7 @@ export function TokenTerminal({ address, watch, ...trade }: { address: Address; 
                 candles={toCandles(data.history)}
               />
             </div>
-            <Quote key={data.venue} detail={data} {...trade} />
+            <Quote key={`${positionKey}:${data.venue}`} detail={data} {...trade} />
             <div className="cat-panel cat-history">
               <div className="cat-line">
                 <h2>最近成交</h2>

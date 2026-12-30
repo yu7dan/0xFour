@@ -2,6 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { getAddress, isAddress, type Address } from "viem";
 import { wbnb } from "../src/lib/bsc.ts";
 import type { DexBoard, DexListing, Listing, Snapshot } from "../src/lib/spot.ts";
+import { freshnessSec } from "./telemetry.ts";
 
 type Point = Pick<DexListing, "pairId" | "usd" | "volume24" | "change24" | "cap" | "liquidity" | "image"> & {
   address: Address;
@@ -130,9 +131,17 @@ export function createBoard(
   return () => {
     if (!task || Date.now() >= until) {
       until = Infinity;
-      task = collect().finally(() => {
-        until = Date.now() + 30000;
-      });
+      task = collect().then(
+        (board) => {
+          until = Date.now() + freshnessSec.dex * 1000;
+          return board;
+        },
+        (error) => {
+          // Bound upstream traffic during an outage without holding failures for the full board TTL.
+          until = Date.now() + 2000;
+          throw error;
+        },
+      );
     }
     return task;
   };

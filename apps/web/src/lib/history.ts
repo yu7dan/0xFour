@@ -12,7 +12,10 @@ export interface Activity {
   tax?: number;
   fill?: Fill;
   intent?: Hash;
-  status: "pending" | "confirmed" | "failed" | "unverified";
+  status: "pending" | "review" | "replaced" | "confirmed" | "failed" | "unverified";
+  nonce?: number;
+  replacement?: Hash;
+  networkFee?: string;
   token: string;
   time: number;
 }
@@ -27,6 +30,8 @@ export const actionLabel = {
 export const stateLabel = {
   unverified: "请核对链上记录",
   pending: "确认中",
+  review: "待核对",
+  replaced: "原交易已被替代",
   confirmed: "已确认",
   failed: "已回退",
 };
@@ -37,6 +42,9 @@ export const emptyHistory = (): History => ({ rows: [], tokens: [], saved: false
 export type Change =
   | { type: "record"; row: Activity }
   | { type: "settle"; row: Activity }
+  | { type: "tracking"; hash: Hash; status: "pending" | "review" }
+  | { type: "nonce"; hash: Hash; nonce: number }
+  | { type: "replacement"; hash: Hash; replacement: Hash }
   | { type: "import"; token: Address }
   | { type: "remember" }
   | { type: "clear" };
@@ -66,6 +74,14 @@ function cleanRow(input: unknown): Activity | undefined {
   )
     return;
   const row: Activity = { hash: id, action, token, time, status };
+  const { nonce, replacement, networkFee } = input as Activity;
+  if (typeof nonce === "number" && Number.isSafeInteger(nonce) && nonce >= 0) row.nonce = nonce;
+  if (status === "replaced") {
+    if (!hash(replacement) || replacement.toLowerCase() === id.toLowerCase()) return;
+    row.replacement = replacement;
+  }
+  if (status !== "pending" && status !== "review" && status !== "replaced" && uint(networkFee))
+    row.networkFee = networkFee;
   if (action === "create") {
     if (typeof requestId === "string" && /^\d{1,78}$/.test(requestId)) row.requestId = requestId;
     if (source === "OpenFour") row.source = source;
@@ -102,7 +118,7 @@ function clean(rows: unknown, tokens: unknown, saved: boolean): History {
       const id = r.hash.toLowerCase();
       if (seen.has(id)) return false;
       seen.add(id);
-      return r.status === "pending" || ++finished <= HISTORY_LIMIT;
+      return r.status === "pending" || r.status === "review" || ++finished <= HISTORY_LIMIT;
     });
   const unique = new Set<Address>();
   if (Array.isArray(tokens))
@@ -151,17 +167,26 @@ function apply(current: History, change: Change): History {
     case "record":
       if (current.rows.some((a) => a.hash.toLowerCase() === change.row.hash.toLowerCase())) return current;
       return clean([change.row, ...current.rows], current.tokens, current.saved);
-    case "settle":
-      return clean(
-        current.rows.map((a) => (a.hash === change.row.hash && a.status === "pending" ? change.row : a)),
-        current.tokens,
-        current.saved,
-      );
+    case "nonce":
+    case "tracking":
+    case "replacement":
+    case "settle": {
+      const id = change.type === "settle" ? change.row.hash : change.hash;
+      const row = current.rows.find((a) => a.hash === id);
+      if (!row || (row.status !== "pending" && row.status !== "review")) return current;
+      let next: Activity;
+      if (change.type === "nonce") next = { ...row, nonce: change.nonce };
+      else if (change.type === "tracking") next = { ...row, status: change.status };
+      else if (change.type === "replacement") {
+        if (change.replacement.toLowerCase() === id.toLowerCase()) return current;
+        next = { ...row, status: "replaced", replacement: change.replacement };
+      } else next = change.row;
+      return clean(current.rows.map((a) => (a === row ? next : a)), current.tokens, current.saved);
+    }
   }
 }
 
-// The caller serializes read/modify/write across tabs. A late receipt can only
-// update an existing pending row and can never recreate cleared history.
+// A late receipt can resolve a pending or manually flagged transaction, never recreate cleared history.
 export function changeHistory(
   account: Address,
   previous: History,
@@ -178,8 +203,9 @@ export function changeHistory(
   let current = previous;
   if (disk.saved || previous.saved) current = disk;
   if (disk.saved && previous.saved && previous.warning) {
-    const combined = [...disk.rows, ...previous.rows].sort(
-      (a, b) => Number(a.status === "pending") - Number(b.status === "pending"),
+    const combined = [...previous.rows, ...disk.rows].sort(
+      (a, b) => Number(a.status === "pending" || a.status === "review") -
+        Number(b.status === "pending" || b.status === "review"),
     );
     current = clean(combined, [...disk.tokens, ...previous.tokens], true);
   }

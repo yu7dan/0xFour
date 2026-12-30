@@ -5,12 +5,13 @@ import { defaults, prepareTransfer, readAsset, type Asset, type TransferReview }
 import { HISTORY_LIMIT, TOKEN_LIMIT } from "../lib/history.ts";
 import { costMessage, displayBNB, position, valueAsset } from "../lib/portfolio.ts";
 import { approvalSnapshot, OrderError, type Session } from "../lib/orders.ts";
-import { checkTransferLinkage } from "../lib/privacyGuard.ts";
+import { usePublicDestination } from "./PublicDestination.js";
 import { prepareRevoke, type RevokeReview } from "../lib/revoke.ts";
 import { formatActivityCsv } from "../lib/exportHistory.ts";
 import { actionLabel, stateLabel, useTradingAccount, type Activity } from "./TradingAccount.js";
 import { PrivacyGuard } from "./PrivacyGuard.js";
 import { Icon } from "./UI.js";
+import { ReceiptRecovery } from "./ReceiptRecovery.js";
 import "../assets.css";
 
 const short = (a: string) => a.slice(0, 7) + "…" + a.slice(-5);
@@ -84,37 +85,23 @@ function Send({
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [extWallet, setExtWallet] = useState<Address | null>(null);
   const op = useRef<AbortController | null>(null);
   useEffect(() => () => op.current?.abort(), []);
-  useEffect(() => {
-    const provider = (window as Window & { ethereum?: { request: (a: { method: string }) => Promise<string[]> } })
-      .ethereum;
-    if (!provider) return;
-    provider
-      .request({ method: "eth_accounts" })
-      .then((list: string[]) => {
-        if (list?.[0] && isAddress(list[0])) setExtWallet(getAddress(list[0]));
-      })
-      .catch(() => {});
-  }, []);
-  const linkage = checkTransferLinkage({
-    sender: s.account,
-    recipientInput: to,
-    siblingWallets: accountWallets,
-    externalWallet: extWallet,
-  });
+  const destination = usePublicDestination(s.account, asset.token, to, accountWallets);
+  const { linkage } = destination;
   async function proceed() {
-    if (op.current || signing) return;
+    if (op.current || signing || !destination.allowed) return;
     const c = new AbortController();
     op.current = c;
     setBusy(true);
     setMessage("");
     try {
       if (review) {
-        await sign(s, review, c.signal);
+        await sign(s, review, c.signal, destination.recheck);
         if (!c.signal.aborted) close();
       } else {
+        await destination.recheck();
+        c.signal.throwIfAborted();
         const result = await prepareTransfer(s, asset, to, input);
         if (!c.signal.aborted) setReview(result);
       }
@@ -200,18 +187,19 @@ function Send({
           </b>
           <small>{linkage.detail}</small>
           {linkage.suggestPrivateSend && asset.token === zeroAddress && (
-            <button type="button" className="cat-hygiene-link" onClick={() => openPrivate(to.trim())}>
+            <button type="button" disabled={busy || signing} className="cat-hygiene-link" onClick={() => openPrivate(to.trim())}>
               改用 Hinkal 隐私提现 <Icon name="arrow-right" size={13} />
             </button>
           )}
         </div>
       )}
+      {destination.notice}
       {message && <span role="alert">{message}</span>}
       <div className="cat-line">
         <button disabled={busy} onClick={() => (review ? setReview(undefined) : close())}>
           {review ? "修改" : "取消"}
         </button>
-        <button disabled={busy || signing || !input || !to} onClick={proceed} className="cat-cta">
+        <button disabled={busy || signing || !input || !to || !destination.allowed} onClick={proceed} className="cat-cta">
           {busy ? "处理中…" : review ? "确认并在钱包签名" : "核对转账"}
         </button>
       </div>
@@ -263,8 +251,8 @@ function HistoryControl({ s }: { s: Session }) {
               ? "在此站点保存交易哈希、成交明细和手动添加的代币，退出后仍保留。下次登录同一钱包可恢复持仓成本。记录在本机未加密，共用设备请勿开启。"
               : "将清除当前钱包的交易记录和手动添加的代币，关闭本机保存。持仓成本可能无法恢复。链上资产、钱包和隐私转账订单不受影响。"}
           </p>
-          {confirm === "clear" && rows.some((r) => r.status === "pending") && (
-            <p role="alert">仍有交易在确认中，清除会停止跟踪，请先保留交易哈希。</p>
+          {confirm === "clear" && rows.some((r) => r.status === "pending" || r.status === "review") && (
+            <p role="alert">仍有未核对的交易。清除会停止跟踪，请先保留交易哈希。</p>
           )}
           <div className="cat-line">
             <button disabled={busy} onClick={() => ask(undefined)}>
@@ -381,12 +369,13 @@ function ApprovalDetails({ s, row, latest }: { s: Session; row: Activity; latest
   );
 }
 
-type ActivityFilter = "all" | "trade" | "create" | "approve" | "transfer";
+type ActivityFilter = "all" | "unresolved" | "trade" | "create" | "approve" | "transfer";
 function ActivityList({ rows, s }: { rows: Activity[]; s: Session }) {
   const { pushToast } = useTradingAccount();
   const [limit, more] = useState(10);
   const [filter, setFilter] = useState<ActivityFilter>("all");
-  const visible = rows.filter((a) => {
+  const unresolved = rows.filter((a) => a.status === "pending" || a.status === "review" || a.status === "unverified");
+  const visible = filter === "unresolved" ? unresolved : rows.filter((a) => {
     if (filter === "all") return true;
     if (filter === "trade") return a.action === "buy" || a.action === "sell";
     if (filter === "approve") return a.action === "approve" || a.action === "revoke";
@@ -418,13 +407,14 @@ function ActivityList({ rows, s }: { rows: Activity[]; s: Session }) {
       </div>
       <p>
         显示当前钱包在此提交的最近 {HISTORY_LIMIT}{" "}
-        条已结束记录及待确认交易。恢复记录只查询链上状态，不会重新提交。导出文件仅含公开交易，不包含隐私订单。
+        条已结束记录及确认中和待核对的交易。CSV 含完整钱包地址、交易哈希及浏览器链接，请谨慎分享。隐私订单不会导出。
       </p>
       {rows.length > 0 && (
         <div className="cat-act-filters" role="group" aria-label="活动筛选">
           {(
             [
               ["all", "全部"],
+              ["unresolved", `需关注 · ${unresolved.length}`],
               ["trade", "交易"],
               ["create", "发行"],
               ["approve", "授权"],
@@ -460,6 +450,9 @@ function ActivityList({ rows, s }: { rows: Activity[]; s: Session }) {
                   </a>
                 )}
                 <small>{new Date(a.time).toLocaleString("zh-CN")}</small>
+                {a.networkFee && <small title={formatEther(BigInt(a.networkFee)) + " BNB"}>
+                  网络费 {displayBNB(BigInt(a.networkFee))} BNB
+                </small>}
               </div>
               <div>
                 <b className={a.status === "confirmed" ? "cat-good" : ""}>{stateLabel[a.status]}</b>
@@ -469,6 +462,7 @@ function ActivityList({ rows, s }: { rows: Activity[]; s: Session }) {
                 </a>
               </div>
             </div>
+            <ReceiptRecovery s={s} row={a} />
             {a.action === "approve" && (
               <ApprovalDetails
                 s={s}
@@ -592,6 +586,7 @@ function Holdings({ s }: { s: Session }) {
     }
   }
   const native = assets[zeroAddress];
+  const launches = activities.filter((a) => a.action === "create" && a.status === "confirmed" && isAddress(a.token));
   const holdings = tokens
     .slice(1)
     .sort((a, b) => Number(!!assets[b]?.balance) - Number(!!assets[a]?.balance));
@@ -721,6 +716,30 @@ function Holdings({ s }: { s: Session }) {
         balanceWei={native?.balance}
         openPrivate={!reviewMode ? () => show("private") : undefined}
       />
+      {launches.length > 0 && (
+        <section className="cat-panel cat-launches">
+          <div className="cat-line">
+            <h2><Icon name="rocket" />我的发行</h2>
+            <a href="#/issue">去发币 <Icon name="arrow-right" size={14} /></a>
+          </div>
+          <p>当前钱包在此保留的 {launches.length} 笔成功发行。分享前请核对完整合约地址。</p>
+          {launches.map((row) => {
+            const token = getAddress(row.token);
+            const asset = assets[token];
+            return (
+              <details key={row.hash}>
+                <summary><bdi>{asset?.symbol || short(token)}</bdi> · {row.source ?? "Classic"} · {new Date(row.time).toLocaleDateString("zh-CN")}</summary>
+                <code>{token}</code>
+                <div className="cat-allowance">
+                  <CopyAddress address={token} />
+                  <a href={"#/bsc/" + token}>查看行情与交易</a>
+                  <a href={"https://bscscan.com/tx/" + row.hash} target="_blank" rel="noreferrer">发行回执</a>
+                </div>
+              </details>
+            );
+          })}
+        </section>
+      )}
       <section className="cat-panel">
         <div className="cat-line">
           <h2>代币余额</h2>

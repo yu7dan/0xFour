@@ -17,7 +17,7 @@ import {
   transferId,
 } from "../src/lib/funds.ts";
 import { type Session } from "../src/lib/orders.ts";
-import { wbnb } from "../src/lib/bsc.ts";
+import { manager, wbnb } from "../src/lib/bsc.ts";
 
 const account = "0x1111111111111111111111111111111111111027";
 const to = "0x2222222222222222222222222222222222221027";
@@ -83,6 +83,17 @@ describe("ordinary BSC wallet transfers", () => {
     const native = await readAsset(session, zeroAddress);
     await expect(prepareTransfer(session, native, to, "1")).rejects.toThrow("网络费");
     await expect(prepareTransfer(session, asset, to, "2")).rejects.toThrow("余额");
+    expect(state.send).not.toHaveBeenCalled();
+  });
+  it("stops native and token transfers at protocol destinations and on a changed pre-sign check", async () => {
+    const { session, state, signal } = setup();
+    for (const token of [zeroAddress, wbnb] as const) {
+      const asset = await readAsset(session, token);
+      await expect(prepareTransfer(session, asset, manager, "0.1")).rejects.toThrow("不能直接转账");
+      const reviewed = await prepareTransfer(session, asset, to, "0.1");
+      await expect(sendTransfer(session, reviewed, signal, async () => { throw Error("关联风险已变化"); }))
+        .rejects.toThrow("关联风险已变化");
+    }
     expect(state.send).not.toHaveBeenCalled();
   });
   it("only sends after review and uses direct transfer without approval", async () => {

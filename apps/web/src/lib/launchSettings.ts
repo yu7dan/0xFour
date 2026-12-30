@@ -1,4 +1,5 @@
 import { isAddress, zeroAddress } from "viem";
+import { protocolDestination } from "./privacyGuard.ts";
 
 export const tags = [
   "Meme",
@@ -63,6 +64,8 @@ export function taxProblem(t: Tax) {
       t.recipientAddress === zeroAddress)
   )
     return "请填写能接收 BNB 的收款钱包地址。";
+  if (t.recipientRate > 0 && protocolDestination(t.recipientAddress))
+    return "不能将协议合约设为分税收款钱包，税款可能无法找回。";
   return "";
 }
 // Project only the supported fields, discarding inactive branches and unknown JSON keys.

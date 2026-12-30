@@ -1,8 +1,7 @@
 // Deterministic privacy hygiene & self-linkage risk analyzer for 0xcat.
 // Operates strictly on local session state and on-chain readings; never uploads addresses or logs linkages.
-import { formatGwei, isAddress, isAddressEqual, type Address } from "viem";
-import { core, manager, router } from "./bsc.ts";
-import { pool as hinkalPool } from "./hinkal.ts";
+import { formatGwei, getAddress, isAddress, isAddressEqual, zeroAddress, type Address } from "viem";
+import { core, factory, helper, manager, router, tools, wbnb } from "./bsc.ts";
 import type { Activity } from "./history.ts";
 
 export interface AccountWalletInfo {
@@ -21,95 +20,144 @@ export interface LinkageWarning {
   matchedAlias?: string;
 }
 
-const KNOWN_CONTRACTS: { address: Address; label: string }[] = [
-  { address: manager, label: "Four.meme Classic 交易合约" },
-  { address: core, label: "OpenFour Core 交易合约" },
-  { address: router, label: "PancakeSwap V2 路由合约" },
-  { address: hinkalPool, label: "Hinkal 入池合约（请通过隐私转账流程交互）" },
-];
+export const pool = getAddress("0x7cb60446d7635C68EDf1c568cac74A1f98c1Cfa4");
+export const usdt = getAddress("0x55d398326f99059ff775485246999027b3197955");
+export const usdc = getAddress("0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d");
+const contracts = new Map([
+  [manager.toLowerCase(), "Four.meme Classic 交易合约"],
+  [helper.toLowerCase(), "Four.meme 查询合约"],
+  [core.toLowerCase(), "OpenFour Core 交易合约"],
+  [tools.toLowerCase(), "OpenFour Tools 查询合约"],
+  [router.toLowerCase(), "PancakeSwap V2 路由合约"],
+  [factory.toLowerCase(), "PancakeSwap V2 工厂合约"],
+  [pool.toLowerCase(), "Hinkal 入池合约"],
+  [wbnb.toLowerCase(), "WBNB 合约"],
+  [usdt.toLowerCase(), "USDT 合约"],
+  [usdc.toLowerCase(), "USDC 合约"],
+]);
 
-export function checkTransferLinkage(params: {
-  sender: Address;
+export function protocolDestination(address: string) {
+  return contracts.get(address.toLowerCase());
+}
+
+interface Recipient {
   recipientInput: string;
-  siblingWallets?: AccountWalletInfo[];
-  externalWallet?: Address | null;
-}): LinkageWarning | null {
+  siblingWallets?: readonly AccountWalletInfo[];
+  externalWallets?: readonly Address[];
+}
+
+export function checkTransferLinkage(
+  params: Recipient & { sender?: Address; token?: Address },
+): LinkageWarning | null {
   const raw = params.recipientInput.trim();
   if (!isAddress(raw)) return null;
 
-  if (isAddressEqual(raw, params.sender)) {
-    return {
-      severity: "info",
-      code: "self_transfer",
-      title: "收款地址与当前发送钱包相同",
-      detail: "向自己公开转账不会移动资金，只会消耗 BNB 网络费。",
-      suggestPrivateSend: false,
-    };
-  }
-
-  const contract = KNOWN_CONTRACTS.find((c) => isAddressEqual(c.address, raw));
+  const contract =
+    protocolDestination(raw) ??
+    (params.token && params.token !== zeroAddress && isAddressEqual(raw, params.token) ? "当前代币合约" : null);
   if (contract) {
     return {
       severity: "critical",
       code: "protocol_contract",
       title: "目标地址是已知协议合约",
-      detail: `该地址是 ${contract.label}，直接公开转账极可能导致资产无法找回。`,
+      detail: `该地址是 ${contract}，已阻止直接转账，以免资产无法找回。`,
       suggestPrivateSend: false,
     };
   }
 
-  const sibling = params.siblingWallets?.find(
-    (w) => !isAddressEqual(w.address, params.sender) && isAddressEqual(w.address, raw),
-  );
-  if (sibling) {
+  if (params.sender && isAddressEqual(raw, params.sender)) {
     return {
-      severity: "critical",
-      code: "sibling_wallet_link",
-      title: `同账户钱包直转风险（${sibling.alias}）`,
-      detail: `该地址是您同账户内的「${sibling.alias}」。公开直转会在 BSC 链上永久建立两个交易身份的直接关联；如需保持地址隔离，请改用「隐私提现」。`,
-      suggestPrivateSend: true,
-      matchedAlias: sibling.alias,
+      severity: "info",
+      code: "self_transfer",
+      title: "收款地址与当前发送钱包相同",
+      detail: "不能转给当前发送钱包，请更换收款地址。",
+      suggestPrivateSend: false,
     };
   }
 
-  if (params.externalWallet && isAddressEqual(params.externalWallet, raw)) {
+  const sibling = params.siblingWallets?.find((w) => isAddressEqual(w.address, raw));
+  if (sibling) {
+    const alias = sibling.hidden ? "已隐藏的钱包" : sibling.alias;
+    return {
+      severity: "critical",
+      code: "sibling_wallet_link",
+      title: `同账户钱包直转风险（${alias}）`,
+      detail: "公开直转会在 BSC 链上永久关联这两个交易钱包。",
+      suggestPrivateSend: !params.token || params.token === zeroAddress,
+      matchedAlias: alias,
+    };
+  }
+
+  if (params.externalWallets?.some((wallet) => isAddressEqual(wallet, raw))) {
     return {
       severity: "high",
       code: "external_wallet_link",
       title: "公开转出至浏览器外部钱包",
-      detail:
-        "该地址与当前浏览器连接的外部钱包一致。公开转出会在链上暴露主钱包与交易钱包的直接关系；如需减少关联，请改用「隐私提现」。",
-      suggestPrivateSend: true,
+      detail: "该地址与浏览器连接的外部钱包一致。公开转出会在链上永久关联外部钱包与交易钱包。",
+      suggestPrivateSend: !params.token || params.token === zeroAddress,
     };
   }
 
   return null;
 }
 
-export function checkTaxRecipientPrivacy(params: {
-  recipientInput: string;
-  currentWallet?: Address;
-  siblingWallets?: AccountWalletInfo[];
-}): { severity: "high" | "info"; message: string } | null {
-  const raw = params.recipientInput.trim();
-  if (!isAddress(raw)) return null;
-
-  if (params.currentWallet && isAddressEqual(raw, params.currentWallet)) {
-    return {
-      severity: "info",
-      message: "收款钱包与当前公开发行地址一致：该地址将写入链上模板参数并永久公开。",
-    };
+export function checkTaxRecipientPrivacy(params: Recipient & { currentWallet?: Address }) {
+  const match = checkTransferLinkage({ ...params, sender: params.currentWallet });
+  if (!match) return null;
+  let message: string;
+  switch (match.code) {
+    case "protocol_contract":
+      message = "不能将协议合约设为分税收款钱包，税款可能无法找回。";
+      break;
+    case "self_transfer":
+      message = "收款钱包与当前发行地址一致，该地址将作为分税钱包永久公开。";
+      break;
+    case "sibling_wallet_link":
+      message = `公开分税会在链上永久关联发行钱包和同账户内的「${match.matchedAlias}」。`;
+      break;
+    case "external_wallet_link":
+      message = "收款地址与浏览器连接的外部钱包一致。公开分税会在链上永久关联发行钱包与外部钱包。";
   }
+  return {
+    code: match.code,
+    severity: match.code === "sibling_wallet_link" ? ("high" as const) : match.severity,
+    message,
+  };
+}
 
-  const sibling = params.siblingWallets?.find((w) => isAddressEqual(w.address, raw));
-  if (sibling) {
-    return {
-      severity: "high",
-      message: `该收款地址属于同账户内的「${sibling.alias}」：将其设为公开分税地址会把发币钱包与「${sibling.alias}」永久关联在链上。`,
-    };
+export interface ExternalAccounts {
+  available: boolean;
+  addresses: readonly Address[];
+}
+
+// A failed or malformed read must never turn an already detected link into a clean result.
+export function externalAccounts(value: unknown, previous?: ExternalAccounts): ExternalAccounts {
+  const addresses: Address[] = [];
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (typeof item === "string" && isAddress(item, { strict: false })) addresses.push(getAddress(item));
+    }
+    if (addresses.length === value.length) return { available: true, addresses };
   }
+  return { available: false, addresses: [...new Set([...addresses, ...(previous?.addresses ?? [])])] };
+}
 
-  return null;
+export function publicDestination(
+  sender: Address,
+  kind: Address | "tax",
+  recipientInput: string,
+  siblingWallets: readonly AccountWalletInfo[],
+  external?: ExternalAccounts,
+) {
+  const params = { recipientInput, siblingWallets, externalWallets: external?.addresses };
+  const linkage = kind === "tax" ? null : checkTransferLinkage({ ...params, sender, token: kind });
+  const taxNotice = kind === "tax" ? checkTaxRecipientPrivacy({ ...params, currentWallet: sender }) : null;
+  const code = linkage?.code ?? taxNotice?.code;
+  const blocked = code === "protocol_contract" || linkage?.code === "self_transfer";
+  const requiresConsent = !!code && !blocked;
+  const key = [sender, kind, recipientInput.trim().toLowerCase(), code, external?.available,
+    external?.addresses.join(",")].join(":");
+  return { key, blocked, requiresConsent, linkage, taxNotice };
 }
 
 export interface HygieneCheck {
@@ -158,7 +206,9 @@ export function assessWalletHygiene(params: {
   else if (estimatedSwaps < 3) gasStatus = "tight";
 
   const pendingCount = params.activities.filter((a) => a.status === "pending").length;
-  const unverifiedCount = params.activities.filter((a) => a.status === "unverified").length;
+  const unverifiedCount = params.activities.filter(
+    (a) => a.status === "unverified" || a.status === "review",
+  ).length;
   const confirmedApprovalCount = params.activities.filter(
     (a) => a.action === "approve" && a.status === "confirmed",
   ).length;
@@ -195,7 +245,7 @@ export function assessWalletHygiene(params: {
       id: "unverified",
       status: "risk",
       label: `${unverifiedCount} 条链上记录待人工核对`,
-      detail: "存在未匹配预期事件的交易，请先在下方活动列表核对 BscScan 回执，切勿盲目重试。",
+      detail: "部分交易的链上结果尚未核实，请先在下方活动列表核对 BscScan 回执，切勿盲目重试。",
     });
   } else if (pendingCount > 0) {
     checks.push({

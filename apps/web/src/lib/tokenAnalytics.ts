@@ -53,46 +53,45 @@ export function computeTradeFlow(trades: Trade[]): TradeFlowSummary {
   };
 }
 
+export interface QuotePrice {
+  bnb: bigint;
+  tokens: bigint;
+}
+
 export interface PriceImpact {
+  reference: QuotePrice;
   pct: number;
   level: "normal" | "caution" | "high";
   label: string;
 }
 
-// Compares effective execution price against observed spot price, adjusting for
-// disclosed project tax so tax rates are not misreported as liquidity price impact.
-export function computePriceImpact(params: {
-  spotPriceBnb?: string | null;
-  bnbAmount: number;
-  tokenAmount: number;
-  buy: boolean;
-  taxPct?: number;
-}): PriceImpact | null {
-  const spot = Number(params.spotPriceBnb);
+// Compare same-side quotes with identical fee treatment. Keep raw units until
+// after the thresholds so a one-wei difference at 10% is significant.
+export function computePriceImpact(
+  buy: boolean,
+  execution: QuotePrice,
+  reference: QuotePrice,
+): PriceImpact | null {
   if (
-    !Number.isFinite(spot) ||
-    spot <= 0 ||
-    !Number.isFinite(params.bnbAmount) ||
-    params.bnbAmount <= 0 ||
-    !Number.isFinite(params.tokenAmount) ||
-    params.tokenAmount <= 0
-  ) {
-    return null;
-  }
-  const taxFactor = params.taxPct && params.taxPct > 0 && params.taxPct < 100 ? 1 - params.taxPct / 100 : 1;
-  const execPrice = params.bnbAmount / params.tokenAmount;
-  const rawDiff = params.buy
-    ? (execPrice * taxFactor - spot) / spot
-    : (spot - execPrice / taxFactor) / spot;
-  const pct = Math.max(0, rawDiff * 100);
-  if (!Number.isFinite(pct)) return null;
-  const level: PriceImpact["level"] = pct >= 10 ? "high" : pct >= 3 ? "caution" : "normal";
-  const label = pct < 0.01 ? "< 0.01%" : pct.toFixed(pct >= 10 ? 1 : 2) + "%";
-  return { pct, level, label };
+    reference.bnb <= 0n ||
+    reference.tokens <= 0n ||
+    reference.bnb >= execution.bnb ||
+    reference.tokens >= execution.tokens
+  ) return null;
+  const actual = execution.bnb * reference.tokens;
+  const baseline = reference.bnb * execution.tokens;
+  const adverse = buy ? actual - baseline : baseline - actual;
+  const scaled = adverse > 0n ? adverse * 100n : 0n;
+  const pct = Number(scaled) / Number(baseline);
+  const level = scaled >= baseline * 10n ? "high" : scaled >= baseline * 3n ? "caution" : "normal";
+  const label = pct < 0.01 ? "< 0.01%" : pct.toFixed(level === "high" ? 1 : 2) + "%";
+  return { reference, pct, level, label };
 }
 
-export function quoteCountdown(created: number, now: number, ttlMs = 30000) {
-  const remainingMs = Math.max(0, created + ttlMs - now);
+export const quoteLifetimeMs = 30000;
+
+export function quoteCountdown(created: number, now: number, ttlMs = quoteLifetimeMs) {
+  const remainingMs = now < created ? 0 : Math.max(0, created + ttlMs - now);
   return {
     remainingSec: Math.ceil(remainingMs / 1000),
     progress: Math.max(0, Math.min(1, remainingMs / ttlMs)),

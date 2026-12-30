@@ -121,6 +121,8 @@ type Row = { hash: string; action: string; status: string; fill?: Fill; tax?: nu
 export function costMessage(rows: Row[]) {
   const active = rows.filter((r) => r.action !== "approve" && r.action !== "revoke" && r.status !== "failed");
   if (active.some((r) => r.status === "pending")) return "交易确认中，盈亏待更新";
+  if (active.some((r) => r.status === "review" || r.status === "replaced"))
+    return "成本未知 · 请核对原交易及替代交易的实际结果";
   if (active.some((r) => r.status === "unverified")) return "成本未知 · 请先核对未匹配的链上记录";
   if (active.some((r) => r.tax && !r.fill)) return "成本未知 · 有税成交的实际 BNB 收支未能核对";
   if (active.some((r) => r.action === "transfer")) return "成本未知 · 持仓包含转出记录，无法只按买卖计算";

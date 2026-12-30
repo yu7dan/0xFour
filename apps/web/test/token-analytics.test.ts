@@ -83,36 +83,39 @@ describe("token analytics (flow, price impact, countdown, filtering)", () => {
     expect(flow.largestTradeBnb).toBe(0.6);
   });
 
-  it("classifies execution price impact cleanly without double-counting disclosed project tax", () => {
-    expect(computePriceImpact({ spotPriceBnb: null, bnbAmount: 1, tokenAmount: 100, buy: true })).toBeNull();
-
-    // Spot = 0.001 BNB/token. Buy 1 BNB -> 995 tokens (exec ~0.001005 -> ~0.5% impact)
-    const normal = computePriceImpact({ spotPriceBnb: "0.001", bnbAmount: 1, tokenAmount: 995, buy: true });
-    expect(normal?.level).toBe("normal");
-
-    // Buy with 5% tax: 1 BNB -> 950 tokens (exec 0.0010526; tax-adjusted 0.001000 -> ~0% impact!)
-    const taxedNormal = computePriceImpact({
-      spotPriceBnb: "0.001",
-      bnbAmount: 1,
-      tokenAmount: 950,
-      buy: true,
-      taxPct: 5,
+  it("compares same-side quotes without double-counting project tax", () => {
+    const reference = { bnb: 1n, tokens: 950n };
+    expect(computePriceImpact(true, { bnb: 100n, tokens: 95000n }, reference)).toMatchObject({
+      level: "normal",
+      pct: 0,
     });
-    expect(taxedNormal?.level).toBe("normal");
+    expect(computePriceImpact(true, { bnb: 105n, tokens: 95000n }, reference)?.level).toBe("caution");
+    expect(computePriceImpact(false, { bnb: 85n, tokens: 95000n }, reference)).toMatchObject({
+      level: "high",
+      pct: 15,
+    });
+  });
 
-    // Caution (5% price impact)
-    const caution = computePriceImpact({ spotPriceBnb: "0.001", bnbAmount: 1.05, tokenAmount: 1000, buy: true });
-    expect(caution?.level).toBe("caution");
+  it.each([true, false])("requires consent at exactly 10% with raw integer prices (buy=%s)", (buy) => {
+    const reference = { bnb: 10n ** 18n, tokens: 10n ** 27n };
+    const tokens = reference.tokens * 100n;
+    const bnb = reference.bnb * (buy ? 110n : 90n);
+    expect(computePriceImpact(buy, { bnb, tokens }, reference)?.level).toBe("high");
+    expect(computePriceImpact(buy, { bnb: bnb + (buy ? -1n : 1n), tokens }, reference)?.level).toBe("caution");
+  });
 
-    // High (>= 10% price impact on sell)
-    const high = computePriceImpact({ spotPriceBnb: "0.001", bnbAmount: 0.85, tokenAmount: 1000, buy: false });
-    expect(high?.level).toBe("high");
-    expect(high?.pct).toBeCloseTo(15, 1);
+  it("rejects a zero or non-small reference instead of reporting a safe price", () => {
+    const order = { bnb: 10n, tokens: 1000n };
+    expect(computePriceImpact(true, order, { bnb: 0n, tokens: 10n })).toBeNull();
+    expect(computePriceImpact(false, order, { bnb: 1n, tokens: 0n })).toBeNull();
+    expect(computePriceImpact(true, order, order)).toBeNull();
   });
 
   it("tracks 30s quote freshness countdown accurately", () => {
     expect(quoteCountdown(1000, 1000, 30000)).toEqual({ remainingSec: 30, progress: 1, expired: false });
     expect(quoteCountdown(1000, 16000, 30000)).toEqual({ remainingSec: 15, progress: 0.5, expired: false });
+    expect(quoteCountdown(1000, 999).expired).toBe(true);
+    expect(quoteCountdown(1000, 31000).expired).toBe(true);
     expect(quoteCountdown(1000, 32000, 30000)).toEqual({ remainingSec: 0, progress: 0, expired: true });
   });
 

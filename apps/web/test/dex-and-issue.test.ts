@@ -47,6 +47,24 @@ const listing: Listing = {
 };
 afterEach(() => vi.unstubAllGlobals());
 describe("DEX Screener observations", () => {
+  it("limits retries during a DEX outage and serves recovered prices before the next board refresh", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(10000);
+    try {
+      const board = createBoard(
+        async () => ({ from: 1, to: 2, timestamp: 3, listings: [listing] }),
+        async () => [],
+        async () => new Map(),
+      );
+      vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
+      await expect(board()).rejects.toThrow("dex_unavailable");
+      vi.stubGlobal("fetch", async () => Response.json([curve]));
+      await expect(board()).rejects.toThrow("dex_unavailable");
+      clock.mockReturnValue(12500);
+      expect((await board()).listings[0]).toMatchObject({ address: addr, usd: 0.000012 });
+    } finally {
+      clock.mockRestore();
+    }
+  });
   it("serves a listed icon on another instance and rejects a different key, signature or origin", async () => {
     const key = "example_Logo123";
     const point = parsePoint({

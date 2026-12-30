@@ -95,7 +95,7 @@ export function TaxControls({
   tax: Tax;
   update: (patch: Tax) => void;
   address?: string;
-  privacyNotice?: { severity: "high" | "info"; message: string } | null;
+  privacyNotice?: { severity: "critical" | "high" | "info"; message: string } | null;
 }) {
   const sum = total(t);
   const problem = taxProblem(t);
@@ -191,7 +191,7 @@ export function TaxControls({
             spellCheck={false}
           />
           <small>收款地址会公开，请确认你希望使用这个地址。</small>
-          {privacyNotice && (
+          {privacyNotice && privacyNotice.message !== problem && (
             <small
               className={privacyNotice.severity === "high" ? "cat-warn-text" : undefined}
               role="status"

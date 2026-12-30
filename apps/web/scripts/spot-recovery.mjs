@@ -93,6 +93,17 @@ export async function testRecovery({
     await preview.getByText(/发行交易已广播/).waitFor();
     assert.equal(await preview.getByText("查看交易").getAttribute("href"), "https://bscscan.com/tx/" + hash);
     assert.equal(await p.locator(".cat-issue fieldset:disabled").count(), 1);
+    if (mode === "Classic") {
+      await p.locator(".cat-bar a[href='#/wallet']").click();
+      await p.locator(".cat-recovery summary").click();
+      await click("我已核对，转入待核对");
+      await p.locator("a[href='#/issue']:visible").first().click();
+      await p.locator(".cat-issue fieldset:enabled").waitFor();
+      await p.locator(".cat-bar a[href='#/wallet']").click();
+      await click("恢复查询原交易");
+      await p.locator("a[href='#/issue']:visible").first().click();
+      await preview.getByText(/发行交易已广播/).waitFor();
+    }
     const event = (open ? openEvents : classicEvents)[0];
     const data = encodeAbiParameters(
       event.inputs.filter((i) => !i.indexed),
@@ -142,6 +153,11 @@ export async function testRecovery({
       const link = preview.getByText("进入交易页");
       await link.waitFor();
       assert.equal((await link.getAttribute("href")).toLowerCase(), "#/bsc/" + token.toLowerCase());
+      await p.locator(".cat-bar a[href='#/wallet']").click();
+      await p.locator(".cat-launches summary").click();
+      assert.equal((await p.locator(".cat-launches code").innerText()).toLowerCase(), token.toLowerCase());
+      assert.equal(await p.getByText("发行回执", { exact: true }).getAttribute("href"), "https://bscscan.com/tx/" + hash);
+      await noOverflow();
     }
     assert.equal(sends(), 8);
     console.log("Fixture creation recovery PASS", mode);
