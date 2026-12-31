@@ -27,7 +27,7 @@ export function LoginDialog({ close, start, loading }: Props) {
       }}
     >
       <div className="cat-line">
-        <img src="/orbit-cat.svg" width={44} height={44} alt="" />
+        <img className="cat-login-mark" src="/brand/cat-logo.png" width={44} height={44} alt="" />
         <button aria-label="关闭" onClick={close}>
           <Icon name="x" size={19} />
         </button>

@@ -2034,3 +2034,10 @@
 @media (prefers-reduced-motion: reduce) {
   .cat *, .cat *::before, .cat *::after { animation: none !important; transition: none !important; }
 }
+.cat-brand-mark, .cat-login-mark, .cat-vault-mark { object-fit: contain; }
+.cat-brand-mark { border-radius: 10px; }
+.cat-login-mark, .cat-vault-mark { border-radius: 18px; }
+@media (prefers-reduced-motion: no-preference) {
+  .cat-brand-mark, .cat-login-mark, .cat-vault-mark { animation: cat-brand-breathe 3.2s ease-in-out infinite; }
+}
+@keyframes cat-brand-breathe { 50% { filter: drop-shadow(0 0 8px #d4ff4e44); transform: translateY(-1px); } }

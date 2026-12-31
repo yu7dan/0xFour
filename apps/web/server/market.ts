@@ -34,7 +34,6 @@ import { applyRateHeaders, clientKey, SlidingWindowLimiter } from "./rateLimit.t
 import { telemetry, type RouteGroup } from "./telemetry.ts";
 import { SingleFlightCache } from "./cache.ts";
 import { metadata, peekMetadata } from "./metadata.ts";
-import { discoverFour, type FourDiscovery } from "./fourMarket.ts";
 import { createMarketIndex, type MarketIndex } from "./marketIndex.ts";
 import type { TradePage } from "../src/lib/spot.ts";
 
@@ -635,34 +634,8 @@ let latestBoard: Snapshot | undefined;
 function warm(address: Address) {
   void metadata(address).catch(() => undefined);
 }
-let lastFourDiscovery: FourDiscovery | undefined;
-let fourListings: Listing[] = [];
-let fourRefresh: Promise<void> | undefined;
 function withMetadata(row: Listing): Listing {
-  return { ...row, ...fourListings.find((candidate) => candidate.address.toLowerCase() === row.address.toLowerCase()), ...peekMetadata(row.address) };
-}
-async function refreshFourListings(snapshot: Snapshot) {
-  const discovery = await discoverFour().catch(() => undefined);
-  if (!discovery || discovery === lastFourDiscovery) return;
-  lastFourDiscovery = discovery;
-  const rows: Listing[] = [];
-  for (let i = 0; i < discovery.candidates.length && rows.length < 80; i += 12) {
-    const batch = await Promise.all(discovery.candidates.slice(i, i + 12).map(async (candidate) => {
-      try {
-        const resolved = await resolve(candidate.address, { from: snapshot.from, to: snapshot.to, timestamp: snapshot.timestamp, entries: new Map() });
-        return { ...resolved.listing, ...candidate };
-      } catch {
-        return undefined;
-      }
-    }));
-    for (const row of batch) if (row) rows.push(row);
-  }
-  fourListings = rows;
-}
-async function officialFourListings(snapshot: Snapshot) {
-  if (process.env.FOUR_MARKET_API === "0") return fourListings;
-  fourRefresh ??= refreshFourListings(snapshot).finally(() => { fourRefresh = undefined; });
-  return fourListings;
+  return { ...peekMetadata(row.address), ...row };
 }
 export async function boardSnapshot(): Promise<Snapshot> {
   marketIndex();
@@ -672,12 +645,6 @@ export async function boardSnapshot(): Promise<Snapshot> {
   } catch (error) {
     if (!latestBoard || Date.now() / 1000 - latestBoard.timestamp > 300) throw error;
     snapshot = { ...latestBoard, stale: true };
-  }
-  if (!snapshot.stale) {
-    const current = new Set(snapshot.listings.map((row) => row.address.toLowerCase()));
-    const official = await officialFourListings(snapshot);
-    const extra = official.filter((row) => !current.has(row.address.toLowerCase()));
-    if (extra.length) snapshot = { ...snapshot, listings: snapshot.listings.concat(extra) };
   }
   if (!snapshot.stale && snapshot !== latestBoard && (!latestBoard || latestBoard.to <= snapshot.to)) {
     latestBoard = snapshot;

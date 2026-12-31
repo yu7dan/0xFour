@@ -90,7 +90,7 @@ export function TopBar({
       <div className="cat-bar">
         <div>
           <a className="cat-brand" href="#/" onClick={() => search("")}>
-            <img src="/orbit-cat.svg" alt="" width="36" height="36" />
+            <img className="cat-brand-mark" src="/brand/cat-logo.png" alt="" width="36" height="36" />
             0xcat
           </a>
           <a

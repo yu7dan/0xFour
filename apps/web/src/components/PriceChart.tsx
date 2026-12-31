@@ -61,13 +61,13 @@ function createPlot(
   const sticks = line ? null : chart.addCandlestickSeries({
     priceFormat, borderVisible: false, upColor: up, downColor: down, wickUpColor: up, wickDownColor: down,
   });
-  // Whitespace alone does not break v4 lines. Draw all actual closes as points
-  // and suppress each connecting segment that would cross a missing bucket.
+  // Line mode follows observed trade prices directly. Gaps remain temporal gaps,
+  // but the observed path itself stays visually continuous.
   const dots = line ? chart.addLineSeries({
-    priceFormat, color: accent, lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 2,
+    priceFormat, color: accent, lineVisible: false, pointMarkersVisible: false, pointMarkersRadius: 2,
   }) : null;
   const path = line ? chart.addLineSeries({
-    priceFormat, color: accent, lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
+    priceFormat, color: accent, lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: true,
   }) : null;
   const volume = chart.addHistogramSeries({ priceScaleId: "volume", priceLineVisible: false, lastValueVisible: false });
   volume.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0.02 } });
@@ -92,9 +92,7 @@ function createPlot(
       time: c.time as UTCTimestamp, open: c.open / unit, high: c.high / unit, low: c.low / unit, close: c.close / unit,
     });
     const point = (c: Candle) => ({ time: c.time as UTCTimestamp, value: c.close / unit });
-    const segment = (c: Candle, i: number) => ({
-      ...point(c), color: next[i + 1] && next[i + 1]!.time > c.time + seconds ? "transparent" : accent,
-    });
+    const segment = (c: Candle) => point(c);
     const histogram = (c: Candle) => ({
       time: c.time as UTCTimestamp, value: c.volume, color: (c.close >= c.open ? up : down) + "80",
     });
@@ -117,16 +115,14 @@ function createPlot(
       if (range && previous.length) scale.setVisibleLogicalRange(anchoredRange(range, previous, next, seconds));
       else reset();
     } else {
-      if (start === previous.length && next[start]!.time > previous.at(-1)!.time + seconds) {
-        path?.update(segment(next[start - 1]!, start - 1));
-      }
+        path?.update(segment(next[start - 1]!));
       for (let i = start; i < next.length; i++) {
         const c = next[i]!;
         if (i < previous.length) volume.update(histogram(c));
         else addVolume(i, (v) => volume.update(v));
         sticks?.update(stick(c));
         dots?.update(point(c));
-        path?.update(segment(c, i));
+        path?.update(segment(c));
       }
     }
   }

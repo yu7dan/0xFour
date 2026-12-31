@@ -24,8 +24,6 @@
 | `BSC_MARKET_RPC` | Optional | Server only | Primary BSC mainnet RPC URL; falls back to public BSC endpoints (`publicnode`, `thirdweb`). |
 | `CAT_MARKET_DB` | Optional | Server only | SQLite path. Defaults to `0xcat-bsc-market.sqlite` in `RAILWAY_VOLUME_MOUNT_PATH` or the OS temporary directory for standalone deployments. Use `:memory:` for an isolated session. |
 | `CAT_ICON_SIGNING_KEY` | Recommended (multi-instance) | Server only (32-byte random secret) | HMAC key for `/api/spot/icon/*` proxy URLs. Never prefix with `VITE_`. |
-| `FOUR_MARKET_API` | Optional (`1`, default behavior) | Server only | The BFF queries Four's public token search/ranking endpoints for discovery. Candidates are verified on-chain. Disable only for a chain-only emergency comparison. |
-| `PORT` / `HOST` | Auto (`8790` / `0.0.0.0`) | Server only | Set automatically by Railway (`railway.json` checks `/api/spot/health`). |
 | `SERVE_STATIC` | `1` (set in Dockerfile) | Server only | Serves `apps/web/dist` alongside `/api/spot/` (`no-cache` for `index.html`, immutable cache for `/assets/*`). |
 | `REVIEW_ONLY` | Optional (`1` for read-only) | Server only | Routes `/api/spot/` through `server/review.ts`, rejecting write endpoints with HTTP 405. |
 

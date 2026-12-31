@@ -349,7 +349,7 @@ export function App() {
       <header>
         <nav>
           <button type="button" className="id" onClick={() => { window.location.hash = "#/"; }} title="返回 0xcat 主网" style={{ padding: "4px 6px" }}>
-            <img src="/orbit-cat.svg" alt="0xFour" width={28} height={28} />
+            <img src="/brand/cat-logo.png" alt="0xFour" width={28} height={28} />
             <b style={{ fontSize: 16, letterSpacing: "-0.03em" }}>0xFour · 测试网</b>
             <span className="pill sealed desk">Legacy</span>
           </button>

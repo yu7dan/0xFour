@@ -947,7 +947,7 @@ export function WalletSummary({
           ) : (
             !session && (
               <section className="cat-panel cat-vault cat-welcome">
-                <img src="/orbit-cat.svg" alt="" width="84" height="84" />
+                <img className="cat-vault-mark" src="/brand/cat-logo.png" alt="" width="84" height="84" />
                 <h2>{member ? "选择交易钱包" : "管理你的 BSC 资产"}</h2>
                 <p>
                   {member
