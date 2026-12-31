@@ -128,6 +128,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
       await login("email");
     }
     const click = (name) => p.getByRole("button", { name, exact: true }).click();
+    const walletTab = (name) => p.getByRole("tab", { name, exact: true }).click();
     async function login(method = "wallet") {
       const trigger = p.getByRole("button", { name: "登录", exact: true });
       await trigger.waitFor();
@@ -160,6 +161,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
       await click("普通收款");
       await p.getByAltText("本钱包的 BSC 收款地址二维码").waitFor();
       await noOverflow();
+      await p.getByRole("dialog", { name: "普通收款" }).getByRole("button", { name: "关闭" }).click();
       await click("隐私充值");
       await click("签名并获取报价");
       await p.getByText(/装有 BSC 钱包/).waitFor();
@@ -241,6 +243,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await p.locator(".cat-receipt").waitFor();
     assert.equal(sends, 1);
     await p.locator(".cat-bar a[href='#/wallet']").click();
+    await walletTab("活动");
     await p.getByText("确认中", { exact: true }).waitFor();
     assert.equal(
       await p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("0xcat.history.")).length),
@@ -251,6 +254,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await click("开启本机保存");
     await p.getByText("交易记录已在本机保存").waitFor();
     await reopen();
+    await p.getByRole("button", { name: /笔交易需关注/ }).click();
     await p.getByText("确认中", { exact: true }).waitFor();
     assert.equal(sends, 1);
     await p.locator(".cat-recovery summary").click();
@@ -261,10 +265,13 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await p.getByText("确认中", { exact: true }).waitFor();
     assert.equal(sends, 1, "resuming a receipt cannot send a new trade");
     await rpc("anvil_mine", ["0x3"]);
+    await click("全部");
     await p.getByText("已确认", { exact: true }).waitFor();
     await reopen();
+    await walletTab("活动");
     await p.getByText("已确认", { exact: true }).waitFor();
     assert.equal(sends, 1);
+    await walletTab("持仓");
     const position = p.locator(".cat-position");
     await position.getByText("持仓成本").waitFor();
     await position.getByText("浮动盈亏").waitFor();
@@ -291,6 +298,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await trade("卖出");
     // Leave immediately, while the approval and swap are in flight.
     await p.locator(".cat-bar a[href='#/wallet']").click();
+    await walletTab("活动");
     const sale = p.locator(".cat-asset-row").filter({ hasText: "卖出 ·" });
     try {
       await sale.getByText("确认中", { exact: true }).waitFor();
@@ -307,16 +315,19 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     assert.equal(sends, 3);
     await rpc("anvil_mine", ["0x3"]);
     await sale.getByText("已确认", { exact: true }).waitFor();
+    await walletTab("持仓");
     await position.getByText("已实现盈亏").waitFor();
     assert.match(await position.innerText(), /−/);
     if (dir) await p.screenshot({ path: join(dir, "closed.png"), fullPage: true });
     await noOverflow();
     // Multi-wallet controls must never pick an external login address, move
     // balances, or silently change the spending account on hide / restore.
+    await click("管理钱包");
     const wallets = p.locator(".cat-members section");
     assert.equal(await wallets.count(), 1);
     await click("创建钱包");
     const second = wallets.nth(1);
+    await second.locator("summary").click();
     await second.getByText("重命名").click();
     await second.getByLabel("本机名称").fill("备用钱包");
     await second.getByText("保存", { exact: true }).click();
@@ -330,16 +341,21 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await second.getByText("隐藏", { exact: true }).click();
     await p.getByText("选择交易钱包", { exact: true }).waitFor();
     await click("查看已隐藏钱包");
+    await second.locator("summary").click();
     await second.getByText("恢复显示").click();
     await second.getByText("备用钱包", { exact: true }).waitFor();
     assert.equal(await p.locator(".cat-address code").count(), 0);
     await wallets.first().getByText("用于交易").click();
+    await wallets.first().getByText("当前钱包", { exact: true }).waitFor();
+    await click("关闭钱包管理");
+    await walletTab("活动");
     await sale.getByText("已确认", { exact: true }).waitFor();
     assert.equal((await p.locator(".cat-address code").innerText()).toLowerCase(), account.toLowerCase());
     assert.equal(sends, 3);
     await noOverflow();
     // Export is always explicit and scoped to the requested wallet, even
     // when another account is currently selected for trading.
+    await click("管理钱包");
     await second.getByText("导出私钥").click();
     await second.getByText("仅备份「备用钱包」").waitFor();
     await second.getByText("取消", { exact: true }).click();
@@ -425,8 +441,10 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await click("清除记录");
     if (dir) await p.screenshot({ path: join(dir, "remove.png"), fullPage: true });
     await click("确认清除");
+    await walletTab("活动");
     await p.getByText("暂无记录", { exact: true }).waitFor();
     await reopen();
+    await walletTab("活动");
     await p.getByText("暂无记录", { exact: true }).waitFor();
     if (dir) await p.screenshot({ path: join(dir, "cleared.png"), fullPage: true });
     assert.equal(await p.locator(".cat-position").count(), 0);
@@ -442,10 +460,12 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await p.locator(".cat-receipt").waitFor();
     await rpc("anvil_mine", ["0x3"]);
     await p.locator(".cat-bar a[href='#/wallet']").click();
+    await walletTab("活动");
     await p.getByText("已确认", { exact: true }).waitFor();
     await click("清除记录");
     await click("确认清除");
     await p.getByText("暂无记录", { exact: true }).waitFor();
+    await walletTab("持仓");
     await click("添加代币");
     await p.getByPlaceholder("0x…").fill(token);
     await p.locator(".cat-fund-form").getByRole("button", { name: "添加代币", exact: true }).click();
@@ -473,6 +493,23 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
         receipts,
       });
     }
+    await p.addInitScript(() => { window.forkManyWallets = true; });
+    await p.goto(url + "/#/wallet");
+    await p.reload();
+    await login("email");
+    const members = p.locator("dialog.cat-members");
+    for (const width of [1440, 320, 390, 430]) {
+      await p.setViewportSize({ width, height: 812 });
+      if (width < 820) await click("管理钱包");
+      await members.locator("section").nth(19).waitFor();
+      assert.equal(await members.locator("section").count(), 20);
+      assert(await members.evaluate((el) => el.scrollHeight > el.clientHeight && el.clientHeight <= innerHeight));
+      await members.locator("section").last().locator("summary").click();
+      await noOverflow();
+      assert(await members.evaluate((el) => el.scrollTop > 0 && el.scrollWidth <= el.clientWidth));
+      if (width < 820) await click("关闭钱包管理");
+    }
+    console.log("20-wallet scrolling and responsive management PASS");
     assert.deepEqual(errors, []);
     console.log(
       "Local fork UI PASS: presets, funding return, wallet switch, buy, pending & confirmed restart, opt-in history, scoped removal, imported-token sell link, asset sale, approval, multi-wallet hide/restore, per-wallet export handoff, withdrawal, issuance draft",

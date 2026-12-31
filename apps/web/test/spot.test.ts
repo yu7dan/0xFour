@@ -67,19 +67,29 @@ describe("0xcat mainnet adapter", () => {
     const [snapshot, second] = await Promise.all([feed(), feed()]);
     expect(second).toBe(snapshot);
     expect(snapshot).toMatchObject({
-      from: 498,
+      from: 0,
       to: 1997,
       listings: [{ created: true, volume: "1", trades: 1, trend: [0.2] }],
     });
-    expect(chain.getLogs).toHaveBeenCalledTimes(4);
-    expect(chain.getLogs.mock.calls.map(([arg]) => [arg.fromBlock, arg.toBlock])).toEqual([
-      [498n, 1497n],
-      [1498n, 1997n],
-      [498n, 1497n],
-      [1498n, 1997n],
-    ]);
-    expect(chain.multicall).toHaveBeenCalledWith(expect.objectContaining({ blockNumber: 1997n }));
-  });
+    const scans = chain.getLogs.mock.calls.reduce((groups, call) => {
+      const address = String(call[0].address);
+      const pages = groups.get(address) ?? [];
+      pages.push(call);
+      groups.set(address, pages);
+      return groups;
+    }, new Map<string, unknown[][]>());
+    expect(scans.size).toBe(2);
+    for (const pages of scans.values()) {
+      let cursor = BigInt(snapshot.from);
+      for (const call of pages) {
+        const { fromBlock, toBlock } = call[0] as { fromBlock: bigint; toBlock: bigint };
+        expect(fromBlock).toBe(cursor);
+        expect(toBlock - fromBlock).toBeLessThan(1000n);
+        cursor = toBlock + 1n;
+      }
+      expect(cursor).toBe(BigInt(snapshot.to + 1));
+    }
+    });
   it("rejects chain 97 and malformed or over-precision amounts before quoting", async () => {
     for (const v of ["0", "-1", "+0.2", "1e3", "Infinity", "0.0000000000000000001", "", "1."])
       expect(validAmount(v)).toBe(false);
@@ -313,7 +323,6 @@ describe("search empty states", () => {
       address: "0x2C9355b92C0e2d6B3C0E1EA6bFD7e5E5e0f34444",
     });
     expect(emptySearchState("PEPE", false, false)).toMatchObject({ kind: "sample_miss" });
-    expect(emptySearchState("PEPE", false, false).message).toContain("1,500");
     expect(emptySearchState("", false, true)).toMatchObject({ kind: "empty" });
     expect(emptySearchState("", false, false, true).message).toContain("美元行情");
   });

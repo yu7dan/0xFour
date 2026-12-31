@@ -3,7 +3,8 @@ import { isAddress, isAddressEqual } from "viem";
 import { reviewMode } from "../lib/review.js";
 import { useTradingAccount } from "./TradingAccount.js";
 import { Icon } from "./UI.js";
-import { short } from "./SpotShared.js";
+import { short, tokenUrl } from "./SpotShared.js";
+import { clearRecent, rememberSearch, useRecent } from "../lib/recent.ts";
 import { displayBNB } from "../lib/portfolio.ts";
 
 export function TopBar({
@@ -29,6 +30,8 @@ export function TopBar({
     switchAccountWallet,
   } = useTradingAccount();
   const inputRef = useRef<HTMLInputElement>(null);
+  const [focused, focus] = useState(false);
+  const recent = useRecent();
   const menuRef = useRef<HTMLDivElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
@@ -107,13 +110,24 @@ export function TopBar({
           <a href="#/issue" aria-current={activeRoute === "issue" ? "page" : undefined}>
             发币
           </a>
-          <form onSubmit={submit}>
+          <form onSubmit={(event) => {
+            rememberSearch(query);
+            inputRef.current?.blur();
+            focus(false);
+            submit(event);
+          }} onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) focus(false);
+          }} onKeyDown={(event) => {
+            if (event.key === "Escape") focus(false);
+          }}>
             <Icon name="search" />
             <input
               ref={inputRef}
               type="search"
               aria-label="搜索"
               placeholder="搜索代币或粘贴合约地址"
+              autoComplete="off"
+              onFocus={() => focus(true)}
               value={query}
               onChange={(e) => search(e.target.value)}
             />
@@ -123,6 +137,30 @@ export function TopBar({
               </button>
             ) : (
               !query && <kbd className="cat-kbd" aria-hidden>/</kbd>
+            )}
+            {focused && !query && (
+              <div className="cat-recent" onMouseDown={(e) => e.preventDefault()}>
+                <div className="cat-line">
+                  <small>仅在当前页面记住浏览和搜索</small>
+                  <button type="button" onClick={() => clearRecent(!recent.enabled)}>{recent.enabled ? "关闭记录" : "开启记录"}</button>
+                </div>
+                {!!recent.searches.length && <div className="cat-recent-queries">
+                  {recent.searches.map((q) => <button type="button" key={q} onClick={() => {
+                    search(q);
+                    focus(false);
+                    inputRef.current?.blur();
+                    if (isAddress(q)) location.hash = tokenUrl(q);
+                    else location.hash = "#/";
+                  }}><bdi>{q}</bdi></button>)}
+                </div>}
+                {recent.visits.map(({ address, symbol, name }) => (
+                  <a key={address} href={tokenUrl(address)} onClick={() => { inputRef.current?.blur(); focus(false); }}>
+                    <bdi>{symbol || name}</bdi><small>{short(address)}</small>
+                  </a>
+                ))}
+                {(recent.visits.length > 0 || recent.searches.length > 0) &&
+                  <button type="button" onClick={() => clearRecent()}>清空浏览和搜索</button>}
+              </div>
             )}
           </form>
           <span>

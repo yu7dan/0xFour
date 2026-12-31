@@ -17,6 +17,15 @@ export interface Listing {
   block: number;
   created: boolean;
   trend: number[];
+  image?: string;
+  dexImage?: string;
+  launchedAt?: number;
+  observedAt?: number;
+  creator?: Address;
+  description?: string;
+  website?: string;
+  twitter?: string;
+  telegram?: string;
 }
 export interface Trade {
   tx: Hash;
@@ -33,6 +42,9 @@ export interface Snapshot {
   to: number;
   timestamp: number;
   listings: Listing[];
+  tape?: (Trade & { address: Address })[];
+  partial?: boolean;
+  stale?: boolean;
 }
 export interface TokenMechanics {
   venueContract: Address;
@@ -46,7 +58,14 @@ export interface TokenMechanics {
   sellVolume: string;
   netFlow: string;
 }
-export interface Detail extends Omit<Snapshot, "listings"> {
+export interface TradePage {
+  history: Trade[];
+  before: number;
+  gap: boolean;
+  hasOlder: boolean;
+}
+export interface Detail extends Omit<Snapshot, "listings" | "tape"> {
+  hasOlder?: boolean;
   listing: Listing;
   venue: Venue;
   pair?: Address;
@@ -105,7 +124,6 @@ export interface DexListing extends Listing {
   change24: number | null;
   cap: number | null;
   liquidity: number | null;
-  image?: string;
 }
 export interface DexBoard {
   fetched: number;
@@ -139,7 +157,7 @@ export function emptySearchState(
       address: getAddress(trimmed),
       message: dex
         ? "当前 24h 行情样本中未找到此合约，可直接按合约地址查链上详情。"
-        : "近期样本（近 1,500 块、最多 80 个活跃 BNB 内盘）中未找到此合约，可直接查链上详情。",
+        : "当前行情样本中未找到此合约，可按地址直接查链上详情。",
     };
   }
   if (trimmed) {
@@ -147,7 +165,7 @@ export function emptySearchState(
       kind: "sample_miss",
       message: dex
         ? "当前 24h 行情样本中未找到匹配项；粘贴完整 0x 合约地址可直接查链上详情。"
-        : "近期样本（近 1,500 块、最多 80 个活跃 BNB 内盘）中未找到匹配项；粘贴完整 0x 合约地址可直接查链上详情。",
+        : "当前行情样本中未找到匹配项，可粘贴完整合约地址查询。",
     };
   }
   return {

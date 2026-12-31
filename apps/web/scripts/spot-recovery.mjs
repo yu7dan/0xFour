@@ -21,6 +21,7 @@ export async function testRecovery({
   assert.match(await rpc("web3_clientVersion"), /^anvil/i);
   assert.equal(new URL(p.url()).hostname, "127.0.0.1");
   await p.setViewportSize({ width: 375, height: 812 });
+  const walletTab = (name) => p.getByRole("tab", { name, exact: true }).click();
   await click("100%");
   // Let the approval mine on the fork, but interrupt this tab before it can see that receipt.
   await p.evaluate(() => {
@@ -33,6 +34,7 @@ export async function testRecovery({
   await p.reload();
   await login("email");
   await p.locator(".cat-bar a[href='#/wallet']").click();
+  await walletTab("授权");
   await rpc("anvil_mine", ["0x3"]);
   await p.getByText(/目前只查到授权/).waitFor();
   await click("核对剩余额度");
@@ -52,11 +54,13 @@ export async function testRecovery({
   await p.getByText(/Classic · 剩余授权 0 枚/).waitFor();
   assert.equal(sends(), 6, "revoke should broadcast exactly one approve(spender, 0) tx");
   console.log("Fork on-chain allowance revoke and zero-allowance re-check PASS");
+  await walletTab("持仓");
   await p.locator(".cat-holding").getByRole("link", { name: "卖出", exact: true }).click();
   await click("100%");
   await trade("卖出");
   await p.locator(".cat-receipt").filter({ hasText: "卖出" }).waitFor();
   await p.locator(".cat-bar a[href='#/wallet']").click();
+  await walletTab("活动");
   await rpc("anvil_mine", ["0x3"]);
   await p.locator(".cat-asset-row").filter({ hasText: "卖出 ·" }).getByText("已确认").waitFor();
   await p.locator(".cat-allowance").first().getByRole("button", { name: "核对剩余额度", exact: true }).click();
@@ -95,11 +99,13 @@ export async function testRecovery({
     assert.equal(await p.locator(".cat-issue fieldset:disabled").count(), 1);
     if (mode === "Classic") {
       await p.locator(".cat-bar a[href='#/wallet']").click();
+      await p.getByRole("button", { name: /笔交易需关注/ }).click();
       await p.locator(".cat-recovery summary").click();
       await click("我已核对，转入待核对");
       await p.locator("a[href='#/issue']:visible").first().click();
       await p.locator(".cat-issue fieldset:enabled").waitFor();
       await p.locator(".cat-bar a[href='#/wallet']").click();
+      await walletTab("活动");
       await click("恢复查询原交易");
       await p.locator("a[href='#/issue']:visible").first().click();
       await preview.getByText(/发行交易已广播/).waitFor();
@@ -154,6 +160,7 @@ export async function testRecovery({
       await link.waitFor();
       assert.equal((await link.getAttribute("href")).toLowerCase(), "#/bsc/" + token.toLowerCase());
       await p.locator(".cat-bar a[href='#/wallet']").click();
+      await walletTab("发行");
       await p.locator(".cat-launches summary").click();
       assert.equal((await p.locator(".cat-launches code").innerText()).toLowerCase(), token.toLowerCase());
       assert.equal(await p.getByText("发行回执", { exact: true }).getAttribute("href"), "https://bscscan.com/tx/" + hash);

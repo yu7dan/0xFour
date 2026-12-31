@@ -10,7 +10,8 @@
 
 0xcat runs as a single standalone Node 24 container (`Dockerfile` + `railway.json`) that serves both the built SPA (`apps/web/dist`) and the same-origin `/api/spot/` BFF (`apps/web/server/start.ts` + `app.ts`):
 
-- **No database, keeper, relayer key, or transaction signer key is required.** All trades, transfers, and launches are signed client-side in the user's selected embedded wallet (or external paying wallet for Hinkal inbound funding).
+- The standalone process samples public trades in the background every 15 seconds. Node 24 includes SQLite. The local index retains up to 200,000 blocks and 4,096 listings per instance. Use one writer per file. Mount writable storage to keep history across container replacements. Without it, the index is temporary. No wallet activity or search text is stored in the index.
+- All trades, transfers, and launches are signed client-side in the user's selected embedded wallet (or external paying wallet for Hinkal inbound funding). No relayer or transaction signing key is needed.
 - **Issuance region note:** During testing, Four.meme's `public/config` returned HTTP 403 to a US-East Vercel serverless function while succeeding from a **Southeast Asia (Singapore)** Railway instance. Always verify `/api/spot/issue` and `/api/spot/issue/openfour` from the target hosting region before enabling writes.
 
 ### A.2 Full Standalone Deployment (Docker / Railway)
@@ -21,7 +22,9 @@
 | --- | --- | --- | --- |
 | `VITE_PRIVY_APP_ID` | Yes (build arg & env) | Public (browser) | Configure the exact deployment origin in the Privy dashboard. Enable email + external EVM wallet sign-in and automatic EVM embedded wallet creation. |
 | `BSC_MARKET_RPC` | Optional | Server only | Primary BSC mainnet RPC URL; falls back to public BSC endpoints (`publicnode`, `thirdweb`). |
+| `CAT_MARKET_DB` | Optional | Server only | SQLite path. Defaults to `0xcat-bsc-market.sqlite` in `RAILWAY_VOLUME_MOUNT_PATH` or the OS temporary directory for standalone deployments. Use `:memory:` for an isolated session. |
 | `CAT_ICON_SIGNING_KEY` | Recommended (multi-instance) | Server only (32-byte random secret) | HMAC key for `/api/spot/icon/*` proxy URLs. Never prefix with `VITE_`. |
+| `FOUR_MARKET_API` | Optional (`1`, default behavior) | Server only | The BFF queries Four's public token search/ranking endpoints for discovery. Candidates are verified on-chain. Disable only for a chain-only emergency comparison. |
 | `PORT` / `HOST` | Auto (`8790` / `0.0.0.0`) | Server only | Set automatically by Railway (`railway.json` checks `/api/spot/health`). |
 | `SERVE_STATIC` | `1` (set in Dockerfile) | Server only | Serves `apps/web/dist` alongside `/api/spot/` (`no-cache` for `index.html`, immutable cache for `/assets/*`). |
 | `REVIEW_ONLY` | Optional (`1` for read-only) | Server only | Routes `/api/spot/` through `server/review.ts`, rejecting write endpoints with HTTP 405. |

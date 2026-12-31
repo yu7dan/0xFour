@@ -23,6 +23,7 @@ import {
 } from "../lib/privateHistory.ts";
 import { useTradingAccount } from "./TradingAccount.js";
 import { Icon } from "./UI.js";
+import { FundingDialog } from "./Assets.js";
 
 type Review = { order: Quote; gas: bigint; source: Session };
 const accessByWallet = new WeakMap<Session, Map<Direction, Access>>();
@@ -119,7 +120,7 @@ export default function PrivateFunds({
   function showPayout(id: string, hash: string) {
     setPayouts((old) => (old[id] === hash ? old : { ...old, [id]: hash }));
   }
-  const section = useRef<HTMLElement>(null);
+  const section = useRef<HTMLDivElement>(null);
   const incoming = direction === "in";
   const eta = review ? Math.max(0, Math.ceil((review.order.created + 90000 - now) / 1000)) : 0;
   const updateRef = useRef(updated);
@@ -138,7 +139,6 @@ export default function PrivateFunds({
     if (preset.direction === "out" && preset.recipient) setTo(preset.recipient);
   }, [preset]);
   useEffect(() => {
-    if (active) section.current?.scrollIntoView({ block: "start" });
     if (!active) {
       setReview(undefined);
       setTo("");
@@ -170,7 +170,7 @@ export default function PrivateFunds({
   const waiting = rows.filter((r) => r.stage !== "completed" && r.stage !== "failed");
   const pending = waiting.map((r) => r.id + ":" + r.stage).join(",");
   useEffect(() => {
-    if (review) section.current?.scrollIntoView({ block: "start" });
+    if (review) section.current?.closest("dialog")?.scrollTo({ top: 0 });
   }, [review]);
   useEffect(() => {
     if (!pending) return;
@@ -310,20 +310,10 @@ export default function PrivateFunds({
     }
   }
   return (
-    <section className="cat-panel cat-private" ref={section}>
-      <div className="cat-line">
-        <h2>
-          <Icon name="shield-check" />
-          隐私转账
-        </h2>
-        <small>Hinkal · BNB</small>
-      </div>
-      {!active ? (
-        <>
-          <p>
-            隐私充值需要另一个持有 BNB 的浏览器钱包。Hinkal
-            会处理双方地址，出款需等待。普通二维码收款会公开转账关系。
-          </p>
+    <>
+      <div className="cat-fund-route cat-private-route">
+          <b><Icon name="shield-check" /> Hinkal 隐私转账</b>
+          <small>仅支持原生 BNB。Hinkal 可见双方地址，另收协议费，出款需等待。</small>
           <div className="cat-private-options">
             {s.kind === "embedded" && (
               <button
@@ -348,9 +338,10 @@ export default function PrivateFunds({
               {s.kind === "embedded" ? "隐私提现" : "隐私转出"}
             </button>
           </div>
-        </>
-      ) : (
-        <div className="cat-out">
+      </div>
+      {active && (
+        <FundingDialog title={incoming ? "Hinkal 隐私充值" : "Hinkal 隐私提现"} busy={signing || !!working} close={() => show(false)}>
+        <div className="cat-private cat-out" ref={section}>
           <div className="cat-line">
             <b>{incoming ? "从外部钱包充入" : "从当前钱包转出"}</b>
             <button disabled={signing} onClick={() => show(false)}>
@@ -447,9 +438,13 @@ export default function PrivateFunds({
               {working || (review ? "确认付款 · " + eta + "s" : "签名并获取报价")}
             </button>
           )}
+          {error && <p role="alert">{error}</p>}
+          {waiting.length > 0 && <small>还有 {waiting.length} 笔未完成订单，请先返回核对本机订单，避免重复付款。</small>}
         </div>
+        </FundingDialog>
       )}
-      {error && <p role="alert">{error}</p>}
+      {(saved || rows.length > 0 || (!active && error)) && <div className="cat-private cat-private-history">
+      {!active && error && <p role="alert">{error}</p>}
       {saved && (
         <a href={"https://bscscan.com/tx/" + saved} target="_blank" rel="noreferrer">
           查看刚提交的入池交易 <Icon name="external-link" />
@@ -457,7 +452,9 @@ export default function PrivateFunds({
       )}
       {rows.length > 0 && (
         <details open={!!waiting.length}>
-          <summary>本机订单 · {rows.length}</summary>
+          <summary className={waiting.length ? "cat-warn-text" : ""}>
+            本机订单 · {rows.length}{waiting.length > 0 && ` · ${waiting.length} 笔待核对`}
+          </summary>
           {working && !active && <p role="status">{working}</p>}
           <small>提交后可以离开页面。重新打开时可能需要原付款钱包签署查询会话。请勿公开分享订单编号。</small>
           {rows.map((row) => (
@@ -497,6 +494,7 @@ export default function PrivateFunds({
           {paused && waiting.length > 0 && <small>自动查询暂停。请手动更新进度。</small>}
         </details>
       )}
-    </section>
+      </div>}
+    </>
   );
 }

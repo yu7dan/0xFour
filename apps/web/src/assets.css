@@ -1,9 +1,9 @@
 .cat .cat-assets {
-  max-width: 1040px;
+  max-width: 1120px;
 }
 .cat-asset-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) clamp(290px, 30vw, 350px);
   gap: 20px;
   align-items: start;
 }
@@ -36,14 +36,14 @@
 .cat-assets .cat-vault {
   background: radial-gradient(ellipse at 84% -35%, #52633175, transparent 67%), var(--card);
 }
-.cat-vault strong {
+.cat-vault > strong {
   display: block;
   font-size: clamp(24px, 4vw, 36px);
   letter-spacing: -0.04em;
   margin: 10px 0 8px;
   font-variant-numeric: tabular-nums;
 }
-.cat-vault strong small {
+.cat-vault > strong small {
   font-size: 16px;
   letter-spacing: 0;
 }
@@ -70,32 +70,61 @@
   font-size: 13px;
   color: var(--lime);
 }
-.cat-fund-buttons {
-  display: flex;
-  gap: 10px;
-  margin: 20px 0 14px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.cat-fund-buttons button:not(.cat-cta) {
-  background: var(--soft);
-  padding: 10px 14px;
-  border-radius: 10px;
-}
-.cat-fund-buttons a {
-  margin-left: auto;
-}
-.cat-fund-form {
-  position: relative;
-  padding: 24px;
+.cat-funding {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  gap: 12px;
   margin-top: 16px;
+}
+.cat-fund-route {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 9px;
+  padding: 14px;
+  border: 1px solid var(--edge);
+  border-radius: 13px;
+  background: #101217;
+}
+.cat-fund-route b, .cat-hygiene > summary > *, .cat-pending span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.cat-fund-route small { line-height: 1.6; }
+.cat-private-route { background: #1b2118; border-color: #39482c; }
+.cat-private-route b, .cat-hygiene > summary b .icon { color: var(--lime); }
+.cat-fund-route .cat-private-options button {
+  justify-content: center;
+  min-height: 40px;
+  font-size: 13px;
+  gap: 5px;
+  color: inherit;
+}
+.cat-private-route .cat-private-options button { background: #303a25; color: var(--lime); }
+.cat-assets .cat-fund-form {
+  width: min(92vw, 570px);
+  max-height: 88dvh;
+  margin: auto;
+  padding: 0 24px 24px;
+  color: inherit;
+  overflow: auto;
+  overscroll-behavior: contain;
   overflow-wrap: anywhere;
 }
-.cat-fund-close {
-  position: absolute;
-  right: 15px;
-  top: 10px;
+.cat-fund-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 12px 0;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--edge);
+  background: var(--card);
+  color: var(--lime);
 }
+.cat-assets dialog:modal::backdrop { background: #05060bcc; backdrop-filter: blur(5px); }
+body:has(.cat-assets dialog:modal) { overflow: hidden; }
+.cat-assets .cat-fund-head button { min-width: 40px; min-height: 40px; color: var(--muted); }
+.cat-assets .cat-fund-form .cat-destination input[type="checkbox"] { width: 18px; height: 18px; padding: 0; }
 .cat-out {
   display: grid;
   gap: 14px;
@@ -221,11 +250,46 @@
 .cat-asset-row a {
   gap: 4px;
 }
+.cat-assets dialog.cat-members {
+  position: sticky;
+  inset: 88px auto auto;
+  margin: 16px 0 0;
+  width: 100%;
+  max-width: none;
+  max-height: calc(100dvh - 112px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 18px;
+  color: inherit;
+  box-shadow: none;
+  scrollbar-width: thin;
+  scroll-padding-top: 68px;
+  overflow-wrap: anywhere;
+}
+.cat-assets .cat-manage-wallets { display: none; }
+.cat-members .cat-member-actions {
+  position: sticky;
+  top: -1px;
+  z-index: 2;
+  padding-block: 8px;
+  background: var(--card);
+}
 .cat-assets .cat-members section {
-  padding: 15px;
+  padding: 12px 14px;
+  margin: 10px 0 0;
   background: #101116;
+  border: 1px solid var(--edge);
   border-radius: 12px;
 }
+.cat-assets .cat-members .cat-current-wallet { border-color: #455434; background: #191e18; }
+.cat-wallet-card bdi { min-width: 0; font-weight: 650; }
+.cat-wallet-card summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 8px 0; }
+.cat-wallet-card .cat-wallet-tools { justify-content: start; gap: 12px; }
+.cat-wallet-card .cat-wallet-tools button { padding: 4px 0; }
+.cat-members .cat-wallet-meta { flex: none; font-size: 12px; }
+.cat-members .cat-account-list > p { margin: 10px 0; }
+.cat-members .cat-account-list > h2 { min-height: 36px; }
+.cat-members .cat-wallet-card .cat-actions { margin: 0; }
 .cat-members .cat-out {
   margin-top: 10px;
 }
@@ -247,8 +311,7 @@
     grid-template-columns: 1fr;
     gap: 0;
   }
-  .cat-assets section.cat-panel,
-  .cat-assets .cat-fund-form {
+  .cat-assets section.cat-panel {
     padding: 18px;
   }
   .cat-welcome img {
@@ -258,31 +321,49 @@
   .cat-receive {
     flex-direction: column;
   }
-  .cat-fund-buttons {
-    gap: 8px;
-    font-size: 13px;
+  .cat-assets .cat-manage-wallets { display: flex; color: var(--lime); min-height: 42px; }
+  .cat-assets dialog.cat-members {
+    position: fixed;
+    inset: 0 0 0 auto;
+    height: 100dvh;
+    max-height: 100dvh;
+    width: min(94vw, 400px);
+    margin: 0;
+    padding: max(16px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom));
+    border-radius: 16px 0 0 16px;
   }
-  .cat-fund-buttons button {
-    padding: 10px;
-    font-size: 13px;
+  .cat-members .cat-manage-wallets { position: sticky; top: -1px; z-index: 3; float: right; width: 42px; background: var(--card); }
+  .cat-members .cat-member-actions { padding-right: 40px; }
+  .cat-assets .cat-out input { font-size: 16px; }
+  .cat-assets .cat-members button, .cat-assets .cat-wallet-card summary { min-height: 40px; }
+  .cat-assets .cat-wallet-card summary { padding: 12px 0; }
+  .cat-assets .cat-fund-form {
+    position: fixed;
+    inset: auto 0 0;
+    width: 100%;
+    max-width: none;
+    max-height: 92dvh;
+    padding: 0 18px max(20px, env(safe-area-inset-bottom));
+    border-radius: 18px 18px 0 0;
   }
   .cat-assets .cat-asset-row {
     gap: 8px;
     font-size: 13px;
   }
 }
-.cat-private {
+.cat-private-history {
+  grid-column: 1 / -1;
+  max-height: 42dvh;
+  overflow: auto;
   overflow-wrap: anywhere;
-  background: linear-gradient(120deg, #26223855, transparent 65%), var(--card);
 }
-.cat-private .cat-out,
 .cat-private details,
 .cat-private-row {
   margin-top: 16px;
   padding-top: 14px;
   border-top: 1px solid var(--edge);
 }
-.cat-private .cat-out {
+.cat-private.cat-out {
   grid-template-columns: minmax(0, 1fr);
 }
 .cat-private-options {
@@ -311,9 +392,10 @@
   color: inherit;
   cursor: pointer;
 }
-.cat-assets .cat-private-confirm input {
+.cat-assets .cat-private-confirm input[type="checkbox"] {
   width: 16px;
   height: 16px;
+  padding: 0;
   flex-shrink: 0;
   margin-top: 2px;
   accent-color: var(--lime);
@@ -352,13 +434,7 @@
     font-size: 13px;
   }
 }
-.cat-private {
-  scroll-margin-top: 90px;
-}
 @media (max-width: 760px) {
-  .cat-private {
-    scroll-margin-top: 118px;
-  }
   .cat-private code {
     font-size: 12px;
   }
@@ -529,7 +605,61 @@
   margin-bottom: 10px;
 }
 .cat-hygiene {
+  margin-top: 12px;
+  padding: 0 18px;
   background: linear-gradient(125deg, #1b223266, transparent 62%), var(--card);
+}
+.cat-hygiene > summary { cursor: pointer; min-height: 50px; list-style: none; }
+.cat-hygiene > summary::-webkit-details-marker { display: none; }
+.cat-hygiene[open] > summary small .icon { transform: rotate(180deg); }
+.cat-hygiene[open] { padding-bottom: 16px; }
+.cat-assets .cat-warn-text, .cat-assets .cat-attention .cat-asset-row b { color: #ffd177; }
+.cat-assets button.cat-pending {
+  margin-top: 12px;
+  padding: 12px 16px;
+  width: 100%;
+  border: 1px solid #5d472b;
+  background: #2c2419;
+  color: #ffd177;
+  font-size: 13px;
+}
+.cat-pending span { margin-left: auto; }
+.cat-assets section.cat-ledger { padding: 0; margin-top: 12px; }
+.cat-wallet-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-bottom: 1px solid var(--edge);
+  scroll-margin-top: 120px;
+}
+.cat-wallet-tabs button {
+  height: 48px;
+  border-radius: 0;
+  color: var(--muted);
+  justify-content: center;
+  padding: 0;
+}
+.cat-wallet-tabs button[aria-selected="true"] {
+  color: var(--lime);
+  background: #d4ff4e07;
+  box-shadow: inset 0 -2px var(--lime);
+}
+.cat-ledger [role="tabpanel"] {
+  max-height: min(70dvh, 720px);
+  padding: 16px clamp(14px, 3vw, 24px) 20px;
+  overflow: auto;
+}
+.cat-ledger [role="tabpanel"] > div > .cat-line:first-child { flex-wrap: wrap; }
+.cat-assets .cat-ledger .cat-line > button { padding: 6px; color: var(--lime); }
+@media (max-width: 420px) {
+  .cat-assets .cat-hygiene { padding-inline: 12px; }
+  .cat-hygiene > summary { font-size: 13px; flex-wrap: wrap; gap: 4px; }
+  .cat-assets button.cat-pending { padding: 11px; flex-wrap: wrap; }
+  .cat-fund-route { padding: 11px; }
+  .cat-assets .cat-history-control button { padding-inline: 6px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cat-assets button { transition: none; }
+  .cat-assets button:active { transform: none; }
 }
 .cat-hygiene-metrics {
   display: grid;

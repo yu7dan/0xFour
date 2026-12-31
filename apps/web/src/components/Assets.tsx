@@ -1,5 +1,5 @@
 import { reviewMode } from "../lib/review.js";
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { formatEther, formatUnits, getAddress, isAddress, zeroAddress, type Address } from "viem";
 import { defaults, prepareTransfer, readAsset, type Asset, type TransferReview } from "../lib/funds.ts";
 import { HISTORY_LIMIT, TOKEN_LIMIT } from "../lib/history.ts";
@@ -16,6 +16,32 @@ import "../assets.css";
 
 const short = (a: string) => a.slice(0, 7) + "…" + a.slice(-5);
 const balance = (asset: Asset) => formatUnits(asset.balance, asset.decimals);
+
+export function FundingDialog({ title, busy, close, children }: {
+  title: string;
+  busy: boolean;
+  close: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return (
+    <dialog ref={ref} className="cat-fund-form" aria-label={title} onCancel={(e) => {
+      e.preventDefault();
+      if (!busy) close();
+    }}>
+      <div className="cat-line cat-fund-head">
+        <b>{title}</b>
+        <button aria-label="关闭" disabled={busy} onClick={close}><Icon name="x" /></button>
+      </div>
+      {children}
+    </dialog>
+  );
+}
 
 function CopyAddress({ address }: { address: Address }) {
   const [status, set] = useState("");
@@ -251,7 +277,7 @@ function HistoryControl({ s }: { s: Session }) {
               ? "在此站点保存交易哈希、成交明细和手动添加的代币，退出后仍保留。下次登录同一钱包可恢复持仓成本。记录在本机未加密，共用设备请勿开启。"
               : "将清除当前钱包的交易记录和手动添加的代币，关闭本机保存。持仓成本可能无法恢复。链上资产、钱包和隐私转账订单不受影响。"}
           </p>
-          {confirm === "clear" && rows.some((r) => r.status === "pending" || r.status === "review") && (
+          {confirm === "clear" && rows.some(needsReview) && (
             <p role="alert">仍有未核对的交易。清除会停止跟踪，请先保留交易哈希。</p>
           )}
           <div className="cat-line">
@@ -369,16 +395,23 @@ function ApprovalDetails({ s, row, latest }: { s: Session; row: Activity; latest
   );
 }
 
-type ActivityFilter = "all" | "unresolved" | "trade" | "create" | "approve" | "transfer";
-function ActivityList({ rows, s }: { rows: Activity[]; s: Session }) {
+const needsReview = (a: Activity) => a.status === "pending" || a.status === "review" || a.status === "unverified";
+const walletTabs = ["持仓", "活动", "发行", "授权"] as const;
+type WalletTab = typeof walletTabs[number];
+type ActivityFilter = "all" | "unresolved" | "trade" | "transfer" | "approve";
+function ActivityList({ rows, s, filter, setFilter, unresolved }: {
+  rows: Activity[];
+  s: Session;
+  filter: ActivityFilter;
+  setFilter: (value: ActivityFilter) => void;
+  unresolved: Activity[];
+}) {
   const { pushToast } = useTradingAccount();
   const [limit, more] = useState(10);
-  const [filter, setFilter] = useState<ActivityFilter>("all");
-  const unresolved = rows.filter((a) => a.status === "pending" || a.status === "review" || a.status === "unverified");
-  const visible = filter === "unresolved" ? unresolved : rows.filter((a) => {
-    if (filter === "all") return true;
+  const approvals = filter === "approve";
+  const visible = filter === "all" ? rows : filter === "unresolved" ? unresolved : rows.filter((a) => {
     if (filter === "trade") return a.action === "buy" || a.action === "sell";
-    if (filter === "approve") return a.action === "approve" || a.action === "revoke";
+    if (approvals) return a.action === "approve" || a.action === "revoke";
     return a.action === filter;
   });
   function exportCsv() {
@@ -394,30 +427,28 @@ function ActivityList({ rows, s }: { rows: Activity[]; s: Session }) {
     pushToast?.("已导出公开交易对账单（不含隐私订单）", "good");
   }
   return (
-    <section className="cat-panel">
+    <div>
       <div className="cat-line">
         <h2>
-          <Icon name="history" /> 交易活动
+          <Icon name={approvals ? "shield-check" : "history"} /> {approvals ? "授权与撤销" : "交易活动"}
         </h2>
-        {rows.length > 0 && (
+        {!approvals && rows.length > 0 && (
           <button type="button" className="cat-export-btn" onClick={exportCsv}>
             导出对账 CSV
           </button>
         )}
       </div>
-      <p>
+      {approvals ? <p>仅列出当前钱包在此提交的授权与撤销。请核对链上剩余额度，授权成功不代表卖出成交。</p> : <p>
         显示当前钱包在此提交的最近 {HISTORY_LIMIT}{" "}
         条已结束记录及确认中和待核对的交易。CSV 含完整钱包地址、交易哈希及浏览器链接，请谨慎分享。隐私订单不会导出。
-      </p>
-      {rows.length > 0 && (
+      </p>}
+      {!approvals && rows.length > 0 && (
         <div className="cat-act-filters" role="group" aria-label="活动筛选">
           {(
             [
               ["all", "全部"],
               ["unresolved", `需关注 · ${unresolved.length}`],
               ["trade", "交易"],
-              ["create", "发行"],
-              ["approve", "授权"],
               ["transfer", "转账"],
             ] as const
           ).map(([val, label]) => (
@@ -435,11 +466,11 @@ function ActivityList({ rows, s }: { rows: Activity[]; s: Session }) {
           ))}
         </div>
       )}
-      {!visible.length && <small>{rows.length ? "该分类下暂无记录" : "暂无记录"}</small>}
+      {!visible.length && <small>{approvals ? "暂无授权记录" : rows.length ? "该分类下暂无记录" : "暂无记录"}</small>}
       {visible.slice(0, limit).map((a) => {
         const origIdx = rows.indexOf(a);
         return (
-          <div key={a.hash} className="cat-activity-item">
+          <div key={a.hash} className={"cat-activity-item" + (needsReview(a) ? " cat-attention" : "")}>
             <div className="cat-line cat-asset-row">
               <div>
                 {!a.token || a.token === zeroAddress ? (
@@ -480,7 +511,7 @@ function ActivityList({ rows, s }: { rows: Activity[]; s: Session }) {
           查看更多 · 还剩 {visible.length - limit} 条
         </button>
       )}
-    </section>
+    </div>
   );
 }
 const PrivateFunds = lazy(() => import("./PrivateFunds.js"));
@@ -497,7 +528,20 @@ function Profit({ label, value }: { label: string; value: bigint | null }) {
 }
 
 function Holdings({ s }: { s: Session }) {
-  const { activities, signing, history, editHistory } = useTradingAccount();
+  const { activities, signing, history, editHistory, accountWallets } = useTradingAccount();
+  const [tab, selectTab] = useState<WalletTab>("持仓");
+  const [filter, setFilter] = useState<ActivityFilter>("all");
+  const unresolved = activities.filter(needsReview);
+  const alias = accountWallets.find((w) => w.address === s.account && !w.hidden)?.alias;
+  const tabs = useRef<HTMLDivElement>(null);
+  function select(next: WalletTab, focusPending = false) {
+    selectTab(next);
+    setFilter(next === "授权" ? "approve" : focusPending ? "unresolved" : "all");
+    if (focusPending) {
+      tabs.current?.querySelector<HTMLButtonElement>("#wallet-tab-1")?.focus({ preventScroll: true });
+      tabs.current?.scrollIntoView({ block: "start" });
+    }
+  }
   const extra = history.tokens;
   const [assets, set] = useState<Record<string, (Asset & { value?: bigint | null }) | null>>({});
   const [panel, show] = useState<"receive" | "import" | "private" | Asset>();
@@ -506,8 +550,8 @@ function Holdings({ s }: { s: Session }) {
     recipient?: string;
     seq: number;
   }>();
-  const openPrivateWithdraw = (recipient?: string) => {
-    setPrivatePreset((prev) => ({ direction: "out", recipient, seq: (prev?.seq ?? 0) + 1 }));
+  const openPrivate = (direction: "in" | "out", recipient?: string) => {
+    setPrivatePreset((prev) => ({ direction, recipient, seq: (prev?.seq ?? 0) + 1 }));
     show("private");
   };
   const [query, change] = useState("");
@@ -594,15 +638,11 @@ function Holdings({ s }: { s: Session }) {
   const total = priced.reduce((sum, a) => sum + (a?.value ?? 0n), 0n);
   const missing = priced.filter((a) => a === null || a?.value === null).length;
   const pricing = priced.some((a) => a !== null && a?.value === undefined);
-  const form = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (panel) form.current?.scrollIntoView({ block: "nearest" });
-  }, [panel]);
   return (
     <>
       <section className="cat-panel cat-vault">
         <div className="cat-line">
-          <small>内置交易钱包 · 可用余额</small>
+          <small><bdi>{alias || "交易钱包"}</bdi> · BSC 主网 · 可用余额</small>
           <button disabled={loading} aria-label="刷新资产" onClick={() => refresh((v) => v + 1)}>
             <Icon name="refresh-cw" />
           </button>
@@ -623,60 +663,46 @@ function Holdings({ s }: { s: Session }) {
         {missing > 0 && <small>{missing} 项资产暂时无法估值，未计入合计</small>}
         {!reviewMode && native?.balance === 0n && (
           <p className="cat-first-funds" role="status">
-            这个内置钱包还没有 BNB。登录用的外部钱包不会自动转入资产。请在 BSC 网络充值原生
-            BNB，买卖和发币都需要预留网络费。 普通收款会公开地址关联，也可以在下方选择隐私充值。
+            这个内置钱包还没有 BNB。登录钱包不会自动转入资产，请在 BSC 充值原生 BNB 并预留网络费。
           </p>
-        )}
-        {!reviewMode && (
-          <small className="cat-public-warn">
-            公开路径提示：普通收款与转出在链上公开可见；买卖、授权和发币均需在当前内置钱包预留 BNB 网络费。
-          </small>
         )}
         <div className="cat-line cat-address">
           <code>{s.account}</code>
           <CopyAddress address={s.account} />
         </div>
         {!reviewMode && (
-          <div className="cat-fund-buttons">
-            <button className="cat-cta" disabled={signing || adding} onClick={() => show("receive")}>
-              <Icon name="arrow-down" />
-              普通收款
-            </button>
-            <button
-              disabled={signing || adding || !native?.balance}
-              onClick={() => show(native ?? undefined)}
-            >
-              <Icon name="arrow-up-right" />
-              转出 BNB
-            </button>
-            <a href="#/">
-              去交易 <Icon name="arrow-right" />
-            </a>
+          <div className="cat-funding">
+            <div className="cat-fund-route">
+              <b><Icon name="globe" /> 公开转账</b>
+              <small>双方地址与金额在链上公开可见。请预留 BNB 网络费。</small>
+              <div className="cat-private-options">
+                <button disabled={signing || adding} onClick={() => show("receive")}>
+                  <Icon name="arrow-down" /> 普通收款
+                </button>
+                <button disabled={signing || adding || !native?.balance} onClick={() => show(native ?? undefined)}>
+                  <Icon name="arrow-up-right" /> 转出 BNB
+                </button>
+              </div>
+            </div>
+            <Suspense fallback={<small>正在加载隐私转账…</small>}>
+              <PrivateFunds
+                s={s}
+                active={panel === "private"}
+                preset={privatePreset}
+                show={(next) => show(next ? "private" : undefined)}
+                updated={() => refresh((v) => v + 1)}
+              />
+            </Suspense>
           </div>
         )}
         <HistoryControl s={s} />
       </section>
-      {!reviewMode && (
-        <Suspense fallback={<p>正在加载隐私转账…</p>}>
-          <PrivateFunds
-            s={s}
-            active={panel === "private"}
-            preset={privatePreset}
-            show={(next) => show(next ? "private" : undefined)}
-            updated={() => refresh((v) => v + 1)}
-          />
-        </Suspense>
-      )}
-      {!reviewMode && panel && panel !== "private" && (
-        <div className="cat-panel cat-fund-form" ref={form}>
-          <button
-            aria-label="关闭"
-            disabled={signing || adding}
-            className="cat-fund-close"
-            onClick={() => show(undefined)}
-          >
-            <Icon name="x" />
-          </button>
+      {panel && panel !== "private" && (panel === "import" || !reviewMode) && (
+        <FundingDialog
+          title={panel === "receive" ? "普通收款" : panel === "import" ? "代币管理" : "公开转账"}
+          busy={signing || adding}
+          close={() => show(undefined)}
+        >
           {panel === "receive" ? (
             <Receive address={s.account} />
           ) : panel === "import" ? (
@@ -706,23 +732,56 @@ function Holdings({ s }: { s: Session }) {
               s={s}
               asset={panel}
               close={() => show(undefined)}
-              openPrivate={(recipient) => openPrivateWithdraw(recipient)}
+              openPrivate={(recipient) => openPrivate("out", recipient)}
             />
           )}
-        </div>
+        </FundingDialog>
+      )}
+      {unresolved.length > 0 && (
+        <button className="cat-pending" onClick={() => select("活动", true)}>
+          <Icon name="triangle-alert" /> {unresolved.length} 笔交易需关注
+          <span>核对进度 <Icon name="arrow-right" size={14} /></span>
+        </button>
       )}
       <PrivacyGuard
         s={s}
         balanceWei={native?.balance}
-        openPrivate={!reviewMode ? () => show("private") : undefined}
+        openPrivate={!reviewMode ? () => openPrivate(s.kind === "embedded" ? "in" : "out") : undefined}
       />
-      {launches.length > 0 && (
-        <section className="cat-panel cat-launches">
+      <section className="cat-panel cat-ledger">
+        <div role="tablist" aria-label="钱包记录" className="cat-wallet-tabs" ref={tabs}>
+          {walletTabs.map((label, index) => (
+            <button
+              key={label}
+              role="tab"
+              id={`wallet-tab-${index}`}
+              aria-controls="wallet-panel"
+              aria-selected={tab === label}
+              tabIndex={tab === label ? 0 : -1}
+              onClick={() => select(label)}
+              onKeyDown={(event) => {
+                const count = walletTabs.length;
+                const next = event.key === "ArrowRight" ? (index + 1) % count
+                  : event.key === "ArrowLeft" ? (index + count - 1) % count
+                  : event.key === "Home" ? 0 : event.key === "End" ? count - 1 : -1;
+                if (next < 0) return;
+                event.preventDefault();
+                select(walletTabs[next]!);
+                tabs.current?.querySelector<HTMLButtonElement>(`#wallet-tab-${next}`)?.focus();
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div role="tabpanel" id="wallet-panel" aria-labelledby={`wallet-tab-${walletTabs.indexOf(tab)}`} key={tab}>
+      {tab === "发行" && (
+        <div className="cat-launches">
           <div className="cat-line">
             <h2><Icon name="rocket" />我的发行</h2>
             <a href="#/issue">去发币 <Icon name="arrow-right" size={14} /></a>
           </div>
-          <p>当前钱包在此保留的 {launches.length} 笔成功发行。分享前请核对完整合约地址。</p>
+          <p>{launches.length ? `当前钱包在此保留的 ${launches.length} 笔成功发行。分享前请核对完整合约地址。` : "当前钱包还没有保留的成功发行记录。"}</p>
           {launches.map((row) => {
             const token = getAddress(row.token);
             const asset = assets[token];
@@ -738,11 +797,12 @@ function Holdings({ s }: { s: Session }) {
               </details>
             );
           })}
-        </section>
+        </div>
       )}
-      <section className="cat-panel">
+      {tab === "持仓" && <div>
         <div className="cat-line">
           <h2>代币余额</h2>
+          {!reviewMode && <a className="cat-trade-asset" href="#/">去交易 <Icon name="arrow-right" size={14} /></a>}
           <button
             disabled={signing || adding}
             onClick={() => {
@@ -828,8 +888,12 @@ function Holdings({ s }: { s: Session }) {
             </div>
           );
         })}
+      </div>}
+      {(tab === "活动" || tab === "授权") && (
+        <ActivityList key={filter} rows={activities} s={s} filter={filter} setFilter={setFilter} unresolved={unresolved} />
+      )}
+        </div>
       </section>
-      <ActivityList rows={activities} s={s} />
     </>
   );
 }
@@ -844,6 +908,22 @@ export function WalletSummary({
   back?: { href: string; label: string };
 }) {
   const { session, member, message } = useTradingAccount();
+  const members = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = members.current;
+    if (!dialog || !active || !member) return;
+    const mobile = window.matchMedia("(max-width: 820px)");
+    function layout() {
+      dialog!.close();
+      if (!mobile.matches) dialog!.show();
+    }
+    layout();
+    mobile.addEventListener("change", layout);
+    return () => {
+      mobile.removeEventListener("change", layout);
+      dialog.close();
+    };
+  }, [active, member]);
   return (
     <div hidden={!active} className="cat-wallets cat-assets">
       {back && (
@@ -854,6 +934,11 @@ export function WalletSummary({
       )}
       <div className="cat-line">
         <h1>我的资产</h1>
+        {member && (
+          <button className="cat-manage-wallets" aria-haspopup="dialog" onClick={() => members.current?.showModal()}>
+            <Icon name="wallet" /> 管理钱包
+          </button>
+        )}
       </div>
       <div className={member ? "cat-asset-grid" : "cat-single-wallet"}>
         <div>
@@ -876,9 +961,18 @@ export function WalletSummary({
           )}
           {message && <p role="alert">{message}</p>}
         </div>
-        <section hidden={!member} className="cat-panel cat-members">
-          {children}
-        </section>
+        {children && (
+          <dialog ref={members} className="cat-panel cat-members" aria-label="管理钱包" onClick={(event) => {
+            if (event.target !== event.currentTarget || !event.currentTarget.matches(":modal")) return;
+            const bounds = event.currentTarget.getBoundingClientRect();
+            if (event.clientX < bounds.left || event.clientY < bounds.top) event.currentTarget.close();
+          }}>
+            <button aria-label="关闭钱包管理" className="cat-manage-wallets" onClick={() => members.current?.close()}>
+              <Icon name="x" />
+            </button>
+            {children}
+          </dialog>
+        )}
       </div>
     </div>
   );

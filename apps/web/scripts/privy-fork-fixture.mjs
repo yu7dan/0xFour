@@ -42,6 +42,19 @@ export function PrivyProvider({ config, children }) {
         },
       }),
     });
+  if (window.forkManyWallets) {
+    for (let i = wallets.length - 1; i < 20; i++) {
+      const address = "0x" + (i + 1000).toString(16).padStart(40, "0");
+      wallets.push({ ...wallet, address, walletIndex: i, getEthereumProvider: async () => ({
+        ...window.forkProvider,
+        request: async (request) => {
+          if (request.method === "eth_accounts") return [address];
+          if (request.method === "eth_sendTransaction") throw Error("fixture additional wallet is read-only");
+          return window.forkRpc(request);
+        },
+      }) });
+    }
+  }
   return createElement(
     C.Provider,
     {

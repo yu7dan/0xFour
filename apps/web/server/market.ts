@@ -33,6 +33,17 @@ import { createBoard, getIcon } from "./dex.ts";
 import { applyRateHeaders, clientKey, SlidingWindowLimiter } from "./rateLimit.ts";
 import { telemetry, type RouteGroup } from "./telemetry.ts";
 import { SingleFlightCache } from "./cache.ts";
+import { metadata, peekMetadata } from "./metadata.ts";
+import { discoverFour, type FourDiscovery } from "./fourMarket.ts";
+import { createMarketIndex, type MarketIndex } from "./marketIndex.ts";
+import type { TradePage } from "../src/lib/spot.ts";
+
+let index: MarketIndex | undefined;
+function marketIndex() {
+  return index ??= createMarketIndex(process.env.CAT_MARKET_DB || ":memory:");
+}
+const failures = { head: 0, classicLogs: 0, openLogs: 0, classicReads: 0, openReads: 0, index: 0, history: 0 };
+const blockTimes = new SingleFlightCache<number>({ maxEntries: 4096, ttlMs: 3600000 });
 
 const archiveUrl = "https://56.rpc.thirdweb.com";
 const currentUrl = "https://bsc-rpc.publicnode.com";
@@ -79,7 +90,12 @@ type Entry = {
   ticks: Tick[];
   creatorIncentives?: boolean;
 };
-type Frame = Omit<Snapshot, "listings"> & { entries: Map<Address, Entry> };
+type Frame = Pick<Snapshot, "from" | "to" | "timestamp"> & {
+  entries: Map<Address, Entry>;
+  missing?: Set<Listing["source"]>;
+  hash?: string;
+  parent?: { block: number; hash: string };
+};
 const unit = 10n ** 18n;
 const priceOf = (cost: bigint, amount: bigint) => formatEther((cost * unit) / amount);
 function record(
@@ -118,8 +134,8 @@ function stats(entry: Entry) {
 async function head() {
   if ((await rpc.getChainId()) !== 56) throw new Error("chain");
   const blockNumber = (await rpc.getBlockNumber({ cacheTime: 0 })) - 3n;
-  const { timestamp } = await rpc.getBlock({ blockNumber });
-  const result = { to: Number(blockNumber), timestamp: Number(timestamp) };
+  const { timestamp, hash } = await rpc.getBlock({ blockNumber });
+  const result = { to: Number(blockNumber), timestamp: Number(timestamp), hash };
   telemetry.recordBscHead(result.to, result.timestamp);
   return result;
 }
@@ -131,31 +147,61 @@ async function latestBlock() {
   telemetry.recordBscHead(result.to, result.timestamp);
   return result;
 }
-const windowSize = 1500;
+const windowSize = 6000;
+const backfillSize = 1500;
 async function rangedLogs<T>(
   start: number,
   to: number,
   read: (fromBlock: bigint, toBlock: bigint) => Promise<T[]>,
 ) {
-  const pages: Promise<T[]>[] = [];
-  for (let i = start; i <= to; i += 1000) pages.push(read(BigInt(i), BigInt(Math.min(i + 999, to))));
-  return (await Promise.all(pages)).flat();
+  const rows: T[] = [];
+  for (let i = start; i <= to; i += 3000) {
+    const pages: Promise<T[]>[] = [];
+    for (let j = i; j <= to && j < i + 3000; j += 1000) {
+      pages.push(read(BigInt(j), BigInt(Math.min(j + 999, to))));
+    }
+    for (const page of await Promise.all(pages)) for (const row of page) rows.push(row);
+  }
+  return rows;
 }
 async function loadFrame(previous?: Frame): Promise<Frame> {
-  const { to, timestamp } = await head();
-  if (previous && to <= previous.to) return previous;
-  const from = to - windowSize + 1;
-  const start = Math.max(from, (previous?.to ?? 0) + 1);
-  const [classic, open] = await Promise.all([
-    rangedLogs(start, to, (fromBlock, toBlock) =>
+  const { to, timestamp, hash } = await head().catch((error) => { failures.head++; throw error; });
+  if (previous && to <= previous.to && (to < previous.to || hash === previous.hash)) return previous;
+  let checkpoint: ReturnType<MarketIndex["checkpoint"]>;
+  try { checkpoint = index?.checkpoint(); }
+  catch { failures.index++; }
+  let parent: Frame["parent"];
+  if (checkpoint && checkpoint.block <= to) {
+    const block = await rpc.getBlock({ blockNumber: BigInt(checkpoint.block) }).catch(() => undefined);
+    if (block) parent = { block: checkpoint.block, hash: block.hash };
+    else failures.index++;
+    if (parent && parent.hash !== checkpoint.hash) {
+      previous = undefined;
+      blockTimes.clear();
+      backfills.clear();
+      latestBoard = undefined;
+      cache.clear();
+    }
+  }
+  const from = Math.max(0, to - windowSize + 1);
+  const start = Math.max(from, (previous?.to ?? -1) + 1);
+  const [classicResult, openResult] = await Promise.allSettled([
+    rangedLogs(previous?.missing?.has("Classic") ? from : start, to, (fromBlock, toBlock) =>
       rpc.getLogs({ address: manager, events: classicEvents, fromBlock, toBlock, strict: true }),
     ),
-    rangedLogs(start, to, (fromBlock, toBlock) =>
+    rangedLogs(previous?.missing?.has("OpenFour") ? from : start, to, (fromBlock, toBlock) =>
       rpc.getLogs({ address: core, events: openEvents, fromBlock, toBlock, strict: true }),
     ),
   ]);
+  const missing = new Set<Listing["source"]>();
+  if (classicResult.status === "rejected") { failures.classicLogs++; missing.add("Classic"); }
+  if (openResult.status === "rejected") { failures.openLogs++; missing.add("OpenFour"); }
+  if (missing.size === 2) throw new MarketError(503, "logs_unavailable");
+  const classic = classicResult.status === "fulfilled" ? classicResult.value : [];
+  const open = openResult.status === "fulfilled" ? openResult.value : [];
   const entries = new Map<Address, Entry>();
   for (const [key, item] of previous?.entries ?? []) {
+    if (missing.has(item.source)) continue;
     const ticks = item.ticks.filter((t) => t.block >= from);
     const created = item.created && item.block >= from;
     if (created || ticks.length)
@@ -185,7 +231,7 @@ async function loadFrame(previous?: Frame): Promise<Frame> {
       e.creatorIncentives = matchesCreatorPreset(l.args);
     } else record(e, l, l.args.isBuy, l.args.curveQuoteAmount, l.args.tokenAmount);
   }
-  return { from, to, timestamp, entries };
+  return { from, to, timestamp, entries, missing, hash, parent };
 }
 
 function label(s: string) {
@@ -194,7 +240,7 @@ function label(s: string) {
     .trim()
     .slice(0, 80);
 }
-async function readClassic(entries: Entry[], blockNumber: bigint): Promise<Listing[]> {
+async function readClassic(entries: Entry[], blockNumber: bigint, failed?: () => void): Promise<Listing[]> {
   if (!entries.length) return [];
   const calls = entries.flatMap(
     ({ address }) =>
@@ -207,6 +253,8 @@ async function readClassic(entries: Entry[], blockNumber: bigint): Promise<Listi
   );
   const results = await rpc.multicall({ contracts: calls, blockNumber, batchSize: 4096 });
   return entries.flatMap((entry, i) => {
+    if (results[i * 4]?.status === "failure" || results[i * 4 + 1]?.status === "failure" ||
+        results[i * 4 + 2]?.status === "failure" || results[i * 4 + 3]?.status === "failure") failed?.();
     const info = results[i * 4]?.result;
     const name = results[i * 4 + 1]?.result,
       symbol = results[i * 4 + 2]?.result;
@@ -256,6 +304,7 @@ async function readOpen(entry: Entry, blockNumber: bigint) {
   const listing: Listing = {
     address: entry.address,
     source: "OpenFour",
+    creator: data[1],
     presetId: String(data[2]),
     block: Number(data[16]),
     created: entry.created,
@@ -277,7 +326,7 @@ async function frame() {
   if (last && Date.now() < expiry) return last;
   refreshing ??= loadFrame(last)
     .then((f) => {
-      expiry = Date.now() + 8000;
+      expiry = Date.now() + 5000;
       last = f;
       return f;
     })
@@ -299,22 +348,42 @@ function cached<T extends Snapshot | Detail>(key: string, load: () => Promise<T>
   return p;
 }
 export async function feed() {
-  const { from, to, timestamp, entries } = await frame();
+  const f = await frame();
+  const { from, to, timestamp, entries } = f;
   return cached(String(to), async (): Promise<Snapshot> => {
+    let partial = !!f.missing?.size;
+    function classicFailure() { failures.classicReads++; partial = true; }
     const recent = [...entries.values()]
       .sort((a, b) => (b.ticks.at(-1)?.block ?? b.block) - (a.ticks.at(-1)?.block ?? a.block))
-      .slice(0, 80);
+      .slice(0, 160);
     const [classic, open] = await Promise.all([
       readClassic(
         recent.filter((e) => e.source === "Classic"),
-        BigInt(to),
-      ),
-      Promise.all(recent.filter((e) => e.source === "OpenFour").map((e) => readOpen(e, BigInt(to)))),
+        BigInt(to), classicFailure,
+      ).catch(() => { classicFailure(); return []; }),
+      Promise.all(recent.filter((e) => e.source === "OpenFour").map((e) =>
+        readOpen(e, BigInt(to)).catch(() => { failures.openReads++; partial = true; }),
+      )),
     ]);
     const listings = [...classic, ...open.flatMap((o) => (o ? [o.listing] : []))].sort(
       (a, b) => b.block - a.block,
     );
-    return { from, to, timestamp, listings };
+    if (partial && !listings.length) throw new MarketError(503, "markets_incomplete");
+    const trades = new Map<Address, Trade[]>();
+    const tape: NonNullable<Snapshot["tape"]> = [];
+    for (const { address } of listings) {
+      const ticks = history(entries.get(address)!);
+      trades.set(address, ticks);
+      for (const t of ticks.slice(-40)) tape.push({ ...t, address });
+    }
+    tape.sort((a, b) => b.block - a.block || b.index - a.index);
+    if (tape.length > 40) tape.length = 40;
+    const snapshot = { from, to, timestamp, listings, tape, partial };
+    if (index && last === f) {
+      try { index.record(snapshot, trades, f.parent, f.hash); }
+      catch { failures.index++; }
+    }
+    return snapshot;
   });
 }
 
@@ -396,13 +465,8 @@ async function classicTaxes(address: Address, blockNumber: bigint) {
   return { buyTax: rate(buy.result), sellTax: rate(sell.result) };
 }
 
-async function loadDetail(
-  address: Address,
-  f: Frame,
-  tipLogStart?: number,
-): Promise<Detail> {
-  const { from, to, timestamp } = f;
-  const result = await resolve(address, f);
+async function readTrades(address: Address, result: { listing: Listing; pair?: Address }, f: Frame, tipLogStart?: number) {
+  const { from, to } = f;
   const market: Entry = { address, block: 0, created: false, source: result.listing.source, ticks: [] };
   if (result.pair) {
     const pairAddress = result.pair;
@@ -459,28 +523,46 @@ async function loadDetail(
   } else {
     market.ticks = f.entries.get(address)?.ticks ?? [];
   }
-  const trades = history(market);
-  // Some BSC endpoints omit blockTimestamp from eth_getLogs.
+  return history(market);
+}
+
+async function timestamps(trades: Trade[]) {
   const missing = [...new Set(trades.filter((t) => !t.time).map((t) => t.block))];
+  if (!missing.length) return;
+  const times = new Map<number, number>();
   for (let i = 0; i < missing.length; i += 6) {
     await Promise.all(
       missing.slice(i, i + 6).map(async (n) => {
-        const block = await rpc.getBlock({ blockNumber: BigInt(n) });
-        for (const t of trades) if (t.block === n) t.time = Number(block.timestamp);
+        const time = await blockTimes.getOrLoad(String(n), async () =>
+          Number((await rpc.getBlock({ blockNumber: BigInt(n) })).timestamp));
+        times.set(n, time);
       }),
     );
+  }
+  for (const t of trades) if (!t.time) t.time = times.get(t.block)!;
+}
+
+async function loadDetail(address: Address, f: Frame, tipLogStart?: number): Promise<Detail> {
+  const { from, to, timestamp } = f;
+  const result = await resolve(address, f);
+  const incomplete = !result.pair && f.missing?.has(result.listing.source);
+  const trades = await readTrades(address, result, f, incomplete ? from : tipLogStart);
+  await timestamps(trades);
+  if (index && !tipLogStart && f === last) {
+    try { index.recordRange(address, result.pair, from, to, trades); }
+    catch { failures.index++; }
   }
   let buyCount = 0,
     sellCount = 0,
     buyWei = 0n,
     sellWei = 0n;
-  for (const tick of market.ticks) {
+  for (const tick of trades) {
     if (tick.buy) {
       buyCount++;
-      buyWei += tick.cost;
+      buyWei += parseEther(tick.bnb);
     } else {
       sellCount++;
-      sellWei += tick.cost;
+      sellWei += parseEther(tick.bnb);
     }
   }
   const netWei = buyWei - sellWei;
@@ -497,7 +579,7 @@ async function loadDetail(
   const taxes = classic ? await classicTaxes(address, BigInt(to)).catch(() => undefined) : undefined;
   const creatorIncentives = classic
     ? undefined
-    : await verifyCreatorPreset(result.listing, f.entries.get(address) ?? market).catch(() => null);
+    : await verifyCreatorPreset(result.listing, f.entries.get(address)).catch(() => null);
   const mechanics: TokenMechanics = {
     venueContract: result.pair ?? (result.listing.source === "OpenFour" ? core : manager),
     remainingToGraduate,
@@ -510,7 +592,100 @@ async function loadDetail(
     sellVolume: formatEther(sellWei),
     netFlow: (netWei < 0n ? "-" : "") + formatEther(netWei < 0n ? -netWei : netWei),
   };
-  return { ...result, from, to, timestamp, history: trades.reverse(), mechanics };
+  const hasOlder = from > 0 && !result.listing.created &&
+    (result.listing.source === "Classic" || result.listing.block < from);
+  return { ...result, from, to, timestamp, history: trades.reverse(), mechanics, hasOlder };
+}
+
+// Only query verified venues. An empty scan still advances the exclusive block cursor.
+const backfills = new SingleFlightCache<TradePage>({ maxEntries: 64, ttlMs: 60000 });
+async function olderTrades(address: Address, params: URLSearchParams) {
+  const before = Number(params.get("before"));
+  if (!Number.isSafeInteger(before) || before <= 0) throw new MarketError(400, "invalid_cursor");
+  const store = marketIndex();
+  const latest = await detail(address);
+  const pair = latest.pair;
+  if (params.get("pair") !== (pair ?? null)) throw new MarketError(409, "venue_changed");
+  const floor = Math.max(1, latest.to - 192000, latest.listing.source === "OpenFour" ? latest.listing.block : 0);
+  if (before > latest.from) throw new MarketError(400, "invalid_cursor");
+  if (before <= floor) return { history: [], before, hasOlder: false, gap: false };
+  return backfills.getOrLoad(`${address}:${pair}:${before}`, async () => {
+    const start = Math.max(floor, store.coveredFrom(address, pair, before));
+    let canContinue = start > floor;
+    if (start === before) {
+      const from = Math.max(floor, before - backfillSize);
+      const listing = { ...latest.listing, created: false };
+      const range = { from, to: before - 1, timestamp: 0, entries: new Map<Address, Entry>() };
+      const trades = await readTrades(address, { listing, pair }, range, from);
+      store.recordRange(address, pair, from, range.to, trades);
+      canContinue = from > floor && !listing.created;
+    }
+    const page = store.history(address, pair, before, 500);
+    const covered = store.coveredFrom(address, pair, before);
+    // Do not jump across an unscanned gap just because the index has older trades.
+    const rows = page.history.filter((t) => t.block >= covered && t.block >= floor);
+    await timestamps(rows);
+    const cursor = rows[0]?.block ?? Math.max(covered, floor);
+    const hasOlder = cursor > floor && (cursor > covered || canContinue);
+    return { history: rows, before: cursor, hasOlder, gap: false };
+  }).catch((error) => { failures.history++; throw error; });
+}
+
+let latestBoard: Snapshot | undefined;
+function warm(address: Address) {
+  void metadata(address).catch(() => undefined);
+}
+let lastFourDiscovery: FourDiscovery | undefined;
+let fourListings: Listing[] = [];
+let fourRefresh: Promise<void> | undefined;
+function withMetadata(row: Listing): Listing {
+  return { ...row, ...fourListings.find((candidate) => candidate.address.toLowerCase() === row.address.toLowerCase()), ...peekMetadata(row.address) };
+}
+async function refreshFourListings(snapshot: Snapshot) {
+  const discovery = await discoverFour().catch(() => undefined);
+  if (!discovery || discovery === lastFourDiscovery) return;
+  lastFourDiscovery = discovery;
+  const rows: Listing[] = [];
+  for (let i = 0; i < discovery.candidates.length && rows.length < 80; i += 12) {
+    const batch = await Promise.all(discovery.candidates.slice(i, i + 12).map(async (candidate) => {
+      try {
+        const resolved = await resolve(candidate.address, { from: snapshot.from, to: snapshot.to, timestamp: snapshot.timestamp, entries: new Map() });
+        return { ...resolved.listing, ...candidate };
+      } catch {
+        return undefined;
+      }
+    }));
+    for (const row of batch) if (row) rows.push(row);
+  }
+  fourListings = rows;
+}
+async function officialFourListings(snapshot: Snapshot) {
+  if (process.env.FOUR_MARKET_API === "0") return fourListings;
+  fourRefresh ??= refreshFourListings(snapshot).finally(() => { fourRefresh = undefined; });
+  return fourListings;
+}
+export async function boardSnapshot(): Promise<Snapshot> {
+  marketIndex();
+  let snapshot: Snapshot;
+  try {
+    snapshot = await feed();
+  } catch (error) {
+    if (!latestBoard || Date.now() / 1000 - latestBoard.timestamp > 300) throw error;
+    snapshot = { ...latestBoard, stale: true };
+  }
+  if (!snapshot.stale) {
+    const current = new Set(snapshot.listings.map((row) => row.address.toLowerCase()));
+    const official = await officialFourListings(snapshot);
+    const extra = official.filter((row) => !current.has(row.address.toLowerCase()));
+    if (extra.length) snapshot = { ...snapshot, listings: snapshot.listings.concat(extra) };
+  }
+  if (!snapshot.stale && snapshot !== latestBoard && (!latestBoard || latestBoard.to <= snapshot.to)) {
+    latestBoard = snapshot;
+    for (const row of [...snapshot.listings].sort((a, b) => b.trades - a.trades)) warm(row.address);
+    if (snapshot.tape?.some((t) => !t.time)) void timestamps(snapshot.tape).catch(() => { failures.history++; });
+  }
+  telemetry.recordMarkets(snapshot.timestamp, snapshot.listings.length, snapshot.partial || snapshot.stale);
+  return { ...snapshot, listings: snapshot.listings.map(withMetadata) };
 }
 
 export async function detail(address: Address) {
@@ -628,7 +803,7 @@ export async function marketApi(req: IncomingMessage, res: ServerResponse, next:
   if (pathname === "/api/spot/health") return send(200, { ok: true });
   if (pathname === "/api/spot/status") {
     group = "status";
-    return send(200, telemetry.snapshot({ market: MARKET_CONCURRENCY_LIMIT, issue: 5 }));
+    return send(200, { ...telemetry.snapshot({ market: MARKET_CONCURRENCY_LIMIT, issue: 5 }), failures });
   }
   const key = pathname.match(/^\/api\/spot\/icon\/([a-zA-Z0-9_-]{8,100})$/)?.[1];
   const limiter = key ? iconLimiter : readLimiter;
@@ -657,19 +832,29 @@ export async function marketApi(req: IncomingMessage, res: ServerResponse, next:
       group = "dex";
       const board = await dexBoard();
       telemetry.recordDexBoard(board.fetched, board.partial, board.listings.length);
-      return send(200, board);
+      for (const row of board.listings) warm(row.address);
+      return send(200, { ...board, listings: board.listings.map((row) => ({ ...row, ...peekMetadata(row.address) })) });
     }
     if (pathname === "/api/spot/markets") {
       group = "markets";
-      const snapshot = await feed();
-      telemetry.recordMarkets(snapshot.timestamp, snapshot.listings.length);
+      const snapshot = await boardSnapshot();
       return send(200, snapshot);
     }
-    const [, action, token] = pathname.match(/^\/api\/spot\/(token|quote)\/(0x[0-9a-fA-F]{40})$/) ?? [];
+    if (pathname === "/api/spot/archive") {
+      const current = new Set(latestBoard?.listings.map((t) => t.address));
+      return send(200, { listings: marketIndex().archive(current, 1000) });
+    }
+    const [, action, token] = pathname.match(/^\/api\/spot\/(token|quote|history)\/(0x[0-9a-fA-F]{40})$/) ?? [];
     group = action === "quote" ? "quote" : "token";
     if (!token || !isAddress(token)) throw new MarketError(400, "invalid_token");
     const address = getAddress(token);
-    if (action === "token") return send(200, await detail(address));
+    if (action === "history") return send(200, await olderTrades(address, searchParams));
+    if (action === "token") {
+      marketIndex();
+      const result = await detail(address);
+      warm(address);
+      return send(200, { ...result, listing: withMetadata(result.listing) });
+    }
     const side = searchParams.get("side");
     if (side !== "buy" && side !== "sell") throw new MarketError(400, "invalid_side");
     return send(200, await estimate(address, side === "buy", searchParams.get("amount") ?? ""));

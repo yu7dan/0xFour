@@ -93,6 +93,18 @@ describe("DEX Screener observations", () => {
       vi.unstubAllEnvs();
     }
   });
+  it("uses the file signature when Four declares the wrong raster MIME", async () => {
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    const webp = Buffer.from("524946468000000057454250", "hex");
+    vi.stubGlobal("fetch", async () => new Response(webp, { headers: { "content-type": "image/png" } }));
+    vi.stubEnv("CAT_ICON_SIGNING_KEY", "fixture-four");
+    const { fourIconPath, getIcon } = await import("../server/dex.ts");
+    const source = "https://static.four.meme/market/12307xbqOMdfBQ.webp";
+    const image = fourIconPath(source)!;
+    const url = new URL(image, "https://preview.test");
+    expect(await getIcon(url.pathname.split("/").at(-1)!, url.searchParams.get("sig"))).toMatchObject({ type: "image/webp" });
+    expect(png.length).toBeGreaterThan(0);
+  });
   it("ignores lookalikes, other chains, invalid prices and other quote assets", () => {
     for (const change of [
       { chainId: "eth" },

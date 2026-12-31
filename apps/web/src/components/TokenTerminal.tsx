@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { formatEther, type Address } from "viem";
 import { reviewMode } from "../lib/review.js";
-import { toCandles, tradingRules, validAmount, type Detail, type DexBoard, type DexListing, type Estimate } from "../lib/spot.js";
+import { tradingRules, validAmount, type Detail, type DexBoard, type DexListing, type Estimate } from "../lib/spot.js";
+import { visitToken } from "../lib/recent.js";
 import { balances } from "../lib/orders.js";
 import { costMessage, displayBNB, position, valueAsset } from "../lib/portfolio.ts";
 import { computeTradeFlow } from "../lib/tokenAnalytics.js";
 import { OrderPanel } from "./OrderPanel.js";
-import { PriceChart } from "./PriceChart.js";
+import { TerminalHistory } from "./TerminalHistory.js";
 import { useTradingAccount } from "./TradingAccount.js";
 import { Icon } from "./UI.js";
 import {
@@ -19,7 +20,6 @@ import {
   short,
   Star,
   Sync,
-  time,
   Token,
   useRead,
   Waiting,
@@ -87,7 +87,7 @@ function MechanicsStrip({ detail }: { detail: Detail }) {
           <small>{row.graduated ? "迁移状态" : "距毕业还差"}</small>
           <strong>
             {row.graduated
-              ? "已毕业 · PCS V2"
+              ? detail.pair ? "已毕业 · PCS V2" : "已毕业 · 暂无可用池"
               : mechanics
                 ? `${fmt(mechanics.remainingToGraduate, 4)} BNB`
                 : `${fmt(row.raised, 4)} / ${fmt(row.target, 4)} BNB`}
@@ -424,9 +424,8 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
 }
 
 export function TokenTerminal({ address, watch, ...trade }: { address: Address; watch: Watch } & TradeReturn) {
-  const { data, error, retry } = useRead<Detail>("token/" + address, 10000, 0, true);
+  const { data, error, retry } = useRead<Detail>("token/" + address, 6000, 0, true);
   const [copied, copy] = useState(false);
-  const [sideFilter, setSideFilter] = useState<"all" | "buy" | "sell">("all");
   const { activities, pushToast, session } = useTradingAccount();
   const wallet = session?.account;
   const positionKey = `${address}:${wallet ?? "guest"}`;
@@ -441,9 +440,7 @@ export function TokenTerminal({ address, watch, ...trade }: { address: Address; 
       t.address === address &&
       (data?.pair ? t.pairId === data.pair.toLowerCase() : !row?.graduated && !t.graduated),
   );
-  const filteredTrades = (data?.history ?? []).filter((t) =>
-    sideFilter === "all" ? true : sideFilter === "buy" ? t.buy : !t.buy,
-  );
+  useEffect(() => { if (row) visitToken(row); }, [row?.address]);
   return (
     <>
       <div className="cat-heading">
@@ -457,7 +454,7 @@ export function TokenTerminal({ address, watch, ...trade }: { address: Address; 
       {data && row && (
         <>
           <div className="cat-panel cat-summary">
-            <Token row={point ?? row} showSource />
+            <Token row={point ? { ...row, dexImage: point.dexImage ?? point.image } : row} showSource />
             <Star watch={watch} address={address} />
             <button
               aria-label="复制合约地址"
@@ -492,69 +489,8 @@ export function TokenTerminal({ address, watch, ...trade }: { address: Address; 
           <MechanicsStrip detail={data} />
           <EmbeddedPosition key={positionKey} detail={data} />
           <div className="cat-trade">
-            <div className="cat-panel cat-plot">
-              <PriceChart
-                label={data.pair ? "PCS V2 / BNB" : row.source + " / BNB"}
-                pool={!!data.pair}
-                zh
-                theme="dark"
-                candles={toCandles(data.history)}
-              />
-            </div>
+            <TerminalHistory key={`${address}:${data.pair ?? row.source}`} detail={data} />
             <Quote key={`${positionKey}:${data.venue}`} detail={data} {...trade} />
-            <div className="cat-panel cat-history">
-              <div className="cat-line">
-                <h2>最近成交</h2>
-                <div className="cat-trade-filters">
-                  {(
-                    [
-                      ["all", "全部"],
-                      ["buy", "仅买"],
-                      ["sell", "仅卖"],
-                    ] as const
-                  ).map(([val, label]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      aria-pressed={sideFilter === val}
-                      onClick={() => setSideFilter(val)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                  <small>
-                    近 {fmt(data.to - data.from + 1)} 块 · {filteredTrades.length} 笔
-                  </small>
-                </div>
-              </div>
-              <div className="cat-deal cat-caption">
-                <span>时间</span>
-                <span>方向</span>
-                <span>代币数量</span>
-                <span>成交额 · BNB</span>
-                <span />
-              </div>
-              {filteredTrades.map((t) => (
-                <a
-                  className="cat-deal"
-                  key={t.tx + t.index}
-                  href={"https://bscscan.com/tx/" + t.tx}
-                  rel="noopener noreferrer"
-                  target="_blank"
-                >
-                  <span>{time(t.time)}</span>
-                  <span className={t.buy ? "cat-good" : "cat-bad"}>{t.buy ? "买入" : "卖出"}</span>
-                  <span>{fmt(t.amount)}</span>
-                  <span>{fmt(t.bnb)}</span>
-                  <Icon name="arrow-up-right" size={14} />
-                </a>
-              ))}
-              {!filteredTrades.length && (
-                <p className="cat-empty">
-                  {row.trades ? "当前筛选方向暂无成交" : "当前区块范围内暂无成交"}
-                </p>
-              )}
-            </div>
           </div>
         </>
       )}

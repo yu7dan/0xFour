@@ -114,6 +114,7 @@ export class ServerTelemetry {
   private bscTimestamp: number | null = null;
   private marketTimestamp: number | null = null;
   private marketListings: number | null = null;
+  private marketPartial = false;
   private dexListings: number | null = null;
   private readonly failed = new Set<"markets" | "dex" | Engine>();
   private dexFetched: number | null = null;
@@ -170,7 +171,8 @@ export class ServerTelemetry {
     }
   }
 
-  recordMarkets(timestamp: number, listings: number): void {
+  recordMarkets(timestamp: number, listings: number, partial = false): void {
+    this.marketPartial = partial;
     this.failed.delete("markets");
     this.marketTimestamp = timestamp;
     this.marketListings = listings;
@@ -203,7 +205,7 @@ export class ServerTelemetry {
     const openFourTermsAgeSec = ageSec(this.openFourTermsMs);
     const bsc = sampleState(lagSec, freshnessSec.block);
     const markets = boardState(
-      sampleState(marketAge, freshnessSec.block, this.failed.has("markets")), this.marketListings,
+      sampleState(marketAge, freshnessSec.block, this.failed.has("markets")), this.marketListings, this.marketPartial,
     );
     const dex = boardState(
       sampleState(dexAge, freshnessSec.dex, this.failed.has("dex")), this.dexListings, this.dexPartial === true,

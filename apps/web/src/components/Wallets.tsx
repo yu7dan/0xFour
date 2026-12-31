@@ -210,7 +210,7 @@ function WalletList({ userId }: { userId: string }) {
   }, [registerWalletSwitcher]);
   return (
     <>
-      <div className="cat-line">
+      <div className="cat-line cat-member-actions">
         <button
           className="cat-cta"
           disabled={busy}
@@ -245,46 +245,48 @@ function WalletList({ userId }: { userId: string }) {
         const hidden = prefs.hidden.includes(index);
         if (hidden && !showHidden) return null;
         const alias = prefs.aliases[index] || "钱包 " + (index + 1);
+        const current = session?.account.toLowerCase() === address.toLowerCase();
         const bal = bnbByAddr[address.toLowerCase()];
         return (
-          <section key={address} className="cat-panel">
+          <section key={address} className={current ? "cat-wallet-card cat-current-wallet" : "cat-wallet-card"}>
             <div className="cat-line">
-              <b>{alias}</b>
+              <bdi>{alias}</bdi>
               <span className="cat-wallet-meta">
-                {bal !== undefined && <small className="cat-wallet-bal">{displayBNB(bal)} BNB</small>}
+                {current && <span className="cat-good">当前钱包</span>}
                 {active === index ? (
-                  <span className="cat-good">登录首选</span>
+                  <small>登录首选</small>
                 ) : hidden ? (
                   <small>已隐藏</small>
                 ) : null}
               </span>
             </div>
-            <code>{address}</code>
-            <div className="cat-actions">
-              <button disabled={busy} onClick={() => run(() => navigator.clipboard.writeText(address))}>
-                复制地址
-              </button>
-              {!hidden && (
+            <div className="cat-line">
+              <code>{address.slice(0, 7)}…{address.slice(-5)}</code>
+              {bal !== undefined && <small className="cat-wallet-bal">{displayBNB(bal)} BNB</small>}
+            </div>
+            <div className="cat-line cat-wallet-tools">
+              {!hidden && !current && (
                 <button
-                  disabled={busy || !ready || session?.account.toLowerCase() === address.toLowerCase()}
-                  onClick={() =>
-                    run(async () => {
-                      const wallet = connected.find(
-                        (w) =>
-                          w.address.toLowerCase() === address.toLowerCase() &&
-                          (w.walletClientType === "privy" || w.walletClientType === "privy-v2"),
-                      );
-                      if (!wallet) throw Error();
-                      const next = await getSession(wallet);
-                      if (!mounted.current) return;
-                      save({ ...prefs, primary: index });
-                      choose(next);
-                    })
-                  }
+                  disabled={busy || !ready}
+                  onClick={() => void switchWalletRef.current(index)}
                 >
-                  {session?.account.toLowerCase() === address.toLowerCase() ? "当前钱包" : "用于交易"}
+                  用于交易
                 </button>
               )}
+              <button disabled={busy} onClick={() => run(async () => {
+                await navigator.clipboard.writeText(address);
+                pushToast?.("已复制钱包地址", "good");
+              })}>复制地址</button>
+            </div>
+            <details onToggle={(event) => {
+              if (!event.currentTarget.open) {
+                if (edit === index) editing(undefined);
+                if (exporting === index) askExport(undefined);
+              }
+            }}>
+              <summary>钱包详情</summary>
+              <code>{address}</code>
+              <div className="cat-actions">
               {!hidden && index !== active && (
                 <button disabled={busy} onClick={() => save({ ...prefs, primary: index })}>
                   设为首选
@@ -368,7 +370,8 @@ function WalletList({ userId }: { userId: string }) {
                   <button
                     className="cat-cta"
                     disabled={busy}
-                    onClick={() => {
+                    onClick={(event) => {
+                      event.currentTarget.closest<HTMLDialogElement>("dialog:modal")?.close();
                       askExport(undefined);
                       void run(() => exportWallet({ address }));
                     }}
@@ -378,6 +381,7 @@ function WalletList({ userId }: { userId: string }) {
                 </div>
               </div>
             )}
+            </details>
           </section>
         );
       })}

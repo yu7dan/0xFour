@@ -1,5 +1,5 @@
 // Shared market/terminal display primitives and polling hook for 0xcat.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isAddress, type Address } from "viem";
 import { Icon } from "./UI.js";
 import type { Detail, DexListing, Listing, Snapshot } from "../lib/spot.js";
@@ -38,6 +38,8 @@ export function useRead<T>(path: string, interval: number, delay = 0, retain = f
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(22000)]),
         });
         if (response.status === 404) throw new Error("unsupported");
+        if (response.status === 429) throw new Error("busy");
+        if (response.status === 422) throw new Error("unavailable");
         if (!response.ok) throw new Error("read");
         const data: T = await response.json();
         if (!controller.signal.aborted) set({ path, data });
@@ -49,7 +51,11 @@ export function useRead<T>(path: string, interval: number, delay = 0, retain = f
             error:
               e instanceof Error && e.message === "unsupported"
                 ? "不支持该交易对：仅支持 Four.meme Classic / OpenFour 的 18 位小数 BNB 交易对（含毕业后有流动性的 PCS V2 / WBNB 池）。"
-                : "暂时读不到链上数据，请稍后重试。",
+                : e instanceof Error && e.message === "busy" ? "请求较多，稍后自动重试。"
+                : e instanceof Error && e.message === "unavailable" ? "当前金额暂无可用报价，请调整数量。"
+                : e instanceof Error && e.name === "TimeoutError" ? "读取超时，稍后自动重试。"
+                : path.startsWith("quote/") ? "最新报价暂时不可用，请重试。"
+                : "行情更新失败，稍后自动重试。",
           }));
       } finally {
         if (!controller.signal.aborted) timer = window.setTimeout(load, interval);
@@ -83,9 +89,9 @@ export type Draft = {
 export type TradeReturn = { draft?: Draft; remember: (next: Draft) => void; startSell: boolean };
 
 export function Face({ row }: { row: Listing }) {
-  const [failed, fail] = useState("");
-  const src = (row as Partial<DexListing>).image;
-  if (src && failed !== src)
+  const [failed, fail] = useState<string[]>([]);
+  const src = [row.image, row.dexImage].find((url) => url && !failed.includes(url));
+  if (src)
     return (
       <img
         className="cat-face"
@@ -93,7 +99,7 @@ export function Face({ row }: { row: Listing }) {
         alt=""
         loading="lazy"
         referrerPolicy="no-referrer"
-        onError={() => fail(src)}
+        onError={() => fail((previous) => [...previous.slice(-1), src])}
       />
     );
   const hue = parseInt(row.address.slice(2, 6), 16) % 360;
@@ -116,8 +122,9 @@ export function Token({ row, showSource = false }: { row: Listing; showSource?: 
               {row.source}
             </em>
           )}
+          {row.created && <em className="cat-new" title="当前区块窗口内发行">新</em>}
         </span>
-        <small title={row.name}>
+        <small title={row.launchedAt ? `${row.name} · ${new Date(row.launchedAt * 1000).toLocaleString("zh-CN")} 发行` : row.name}>
           {row.name !== row.symbol && <span className="cat-token-name">{row.name} · </span>}
           {short(row.address)}
         </small>
@@ -164,18 +171,27 @@ export function Progress({ row }: { row: Listing }) {
 }
 
 export function Price({ value }: { value: string | null }) {
+  const node = useRef<HTMLSpanElement>(null);
+  const previous = useRef(value);
+  useEffect(() => {
+    const old = previous.current;
+    previous.current = value;
+    if (!old || !value || Number(old) === Number(value) || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const up = Number(value) > Number(old);
+    node.current?.animate([
+      { color: up ? "var(--good)" : "var(--bad)", backgroundColor: up ? "#22cc942b" : "#f564732b" },
+      { backgroundColor: "transparent" },
+    ], { duration: 900, easing: "ease-out" });
+  }, [value]);
   if (value == null) return <>—</>;
   const [, zeros, digits] =
     Number(value)
       .toFixed(18)
       .match(/^0\.(0{4,})([1-9]\d*)$/) ?? [];
-  return zeros && digits ? (
-    <span title={value + " BNB"}>
-      0.0<sub>{zeros.length}</sub>
-      {digits.slice(0, 5)}
+  return (
+    <span ref={node} title={value + " BNB"}>
+      {zeros && digits ? <>0.0<sub>{zeros.length}</sub>{digits.slice(0, 5)}</> : fmt(value)}
     </span>
-  ) : (
-    <>{fmt(value)}</>
   );
 }
 
@@ -193,17 +209,17 @@ export function Star({ address, watch }: { address: Address; watch: Watch }) {
   );
 }
 
-export function Sync({ data }: { data: Pick<Snapshot, "timestamp" | "to" | "from"> }) {
+export function Sync({ data }: { data: Pick<Snapshot, "timestamp" | "to" | "from" | "stale" | "partial"> }) {
   const [now, tick] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => tick(Date.now()), 5000);
     return () => clearInterval(t);
   }, []);
-  const late = now - data.timestamp * 1000 > 60000;
+  const late = data.stale || now - data.timestamp * 1000 > 60000;
   return (
-    <span className={"cat-sync" + (late ? " is-late" : "")} title={"BSC #" + data.from + " – #" + data.to}>
+    <span className={"cat-sync" + (late || data.partial ? " is-late" : "")} title={"BSC #" + data.from + " – #" + data.to}>
       <i />
-      {late ? "数据延迟 · " : ""}#{data.to} · {time(data.timestamp)}
+      {late ? "数据延迟 · " : data.partial ? "部分行情 · " : ""}#{data.to} · {time(data.timestamp)}
     </span>
   );
 }
