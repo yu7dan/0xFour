@@ -1,0 +1,112 @@
+/* MIT ports by Justin Finkelman. Source indexes and licenses in /credits.txt. */
+.cat-nova, .cat-tab-ghost, .cat-toast-cut {
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+}
+.cat-nova {
+  width: 46px;
+  height: 46px;
+  top: calc(50% - 23px);
+  left: calc(50% - 23px);
+  color: var(--gold);
+}
+.cat-copy-mark { display: inline-flex; position: relative; }
+.cat-copy-mark.is-copied { color: var(--lime, #b4ff51); }
+.cat-history-body:focus-visible { outline: 2px solid var(--lime); outline-offset: -2px; }
+.cat-history.is-expanded .cat-history-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.cat-motion-tabs { position: relative; isolation: isolate; }
+.cat-motion-tabs button { position: relative; }
+.cat .cat-motion-tabs button[aria-selected="true"] {
+  color: var(--lime);
+  background: #23331e;
+  z-index: 1;
+}
+.cat-motion-tabs button[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 18% 0;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.cat-tab-ghost {
+  bottom: 0;
+  height: 2px;
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+}
+.cat-tab-ghost:nth-child(2) { color: #56edac; }
+.cat-tab-ghost:nth-child(3) { color: #a7ffe8; }
+.cat-toast-good { position: relative; overflow: hidden; }
+.cat-toast-cut {
+  inset: 0;
+  background: linear-gradient(105deg, transparent 25%, #9dff7514 48%, #e1ff9752 49%, transparent 56%);
+}
+.cat .cat-toast button { min-width: 28px; min-height: 28px; justify-content: center; }
+.cat .cat-toast > span { overflow-wrap: anywhere; }
+@media (pointer: coarse) {
+  .cat .cat-copy, .cat .cat-toast button { min-width: 36px; min-height: 36px; justify-content: center; }
+  .cat .cat-history .cat-motion-tabs button { min-height: 38px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cat-nova { animation: cat-nova 340ms both; }
+  .cat-tab-ghost { animation-name: cat-afterimage; animation-timing-function: cubic-bezier(.2,.85,.35,1); }
+  .cat-copy-mark.is-copied .icon { animation: cat-copy-snap 330ms ease-out; }
+  .cat-copy-mark.is-copied::before {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border-inline: 2px solid currentColor;
+    border-block: 2px solid currentColor;
+    clip-path: polygon(0 0, 30% 0, 30% 25%, 70% 25%, 70% 0, 100% 0, 100% 100%, 70% 100%, 70% 75%, 30% 75%, 30% 100%, 0 100%);
+    border-radius: 5px;
+    animation: cat-copy-aim 240ms ease-out both;
+    pointer-events: none;
+  }
+  .cat-toast-good { animation: cat-toast-land 280ms ease-out; }
+  .cat-toast-cut { animation: cat-toast-slice 410ms ease-out both; }
+}
+
+/* Sakuga VFX star-rating/star-rating.js · starNova at 60ms, retract after 54%. */
+@keyframes cat-nova {
+  0% { opacity: 0; transform: scale(.08); animation-timing-function: cubic-bezier(.2,.8,.42,1.45); }
+  18% { opacity: 1; transform: scale(1); }
+  54% { opacity: .88; transform: scale(.94); animation-timing-function: ease-in; }
+  100% { opacity: 0; transform: scale(.1); }
+}
+/* Sakuga VFX copy/copy.js · copy() beats 2–4. Pinch only after a confirmed write. */
+@keyframes cat-copy-aim {
+  0% { opacity: 0; transform: scale(1.38); }
+  40% { opacity: 1; transform: scale(.98); }
+  100% { opacity: 0; transform: scale(1.35); }
+}
+@keyframes cat-copy-snap {
+  0% { transform: scale(.78); }
+  28% { transform: scale(.88); }
+  46% { transform: scale(1.18); }
+  100% { transform: scale(1); }
+}
+/* Aura Clash UI src/controls/tabs.js · spawnTabGhosts, cropped to the underline. */
+@keyframes cat-afterimage {
+  from { opacity: var(--strength); transform: scaleX(1.08) translateX(var(--shift)); }
+  to { opacity: 0; transform: scaleX(.92) translateX(0); }
+}
+/* Aura Clash UI src/controls/toast.js · cutin and toast landing, confined to the card. */
+@keyframes cat-toast-land {
+  0% { opacity: 0; transform: translateY(-20px) scale(1.04,.88); }
+  52% { opacity: 1; transform: translateY(4px) scale(.98,1.04); }
+  100% { transform: translateY(0) scale(1); }
+}
+@keyframes cat-toast-slice {
+  0% { opacity: 1; transform: rotate(-7deg) translateX(-110%) scaleY(.45); }
+  15% { opacity: 1; transform: rotate(-7deg) translateX(0) scaleY(1.06); }
+  74% { opacity: .75; transform: rotate(-7deg) translateX(2%) scaleY(1); }
+  100% { opacity: 0; transform: rotate(-7deg) translateX(110%) scaleY(.35); }
+}

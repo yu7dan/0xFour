@@ -1,4 +1,6 @@
-import { marketApi } from "./server/market.ts";
+import { marketApi, rpc } from "./server/market.ts";
+import { reconcileLaunches } from "./server/launches.ts";
+import type { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -85,15 +87,25 @@ function serveCircuitsMiddleware(preferDist: boolean) {
   };
 }
 
+function watchLaunches(server: EventEmitter | null) {
+  if (!server) return;
+  const timer = setInterval(() => {
+    void reconcileLaunches(rpc).catch(() => console.warn("0xcat launch sync unavailable"));
+  }, 15000).unref();
+  server.once("close", () => clearInterval(timer));
+}
+
 function zeroXFourCircuitsPlugin(): Plugin {
   return {
     name: "0xfour-circuits-artifacts",
     apply: (_, env) => env.mode !== "review",
     configureServer(server) {
+      watchLaunches(server.httpServer);
       server.middlewares.use(marketApi);
       server.middlewares.use(serveCircuitsMiddleware(false));
     },
     configurePreviewServer(server) {
+      watchLaunches(server.httpServer);
       server.middlewares.use(marketApi);
       server.middlewares.use(serveCircuitsMiddleware(true));
     },

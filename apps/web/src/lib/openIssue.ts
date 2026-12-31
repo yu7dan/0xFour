@@ -102,7 +102,8 @@ export function issuedOpenToken(receipt: TransactionReceipt, account: Address, r
   if (receipt.status !== "success" || !receipt.to || !isAddressEqual(receipt.to, core) || !isAddressEqual(receipt.from, account)) return;
   const matches = parseEventLogs({ abi: openEvents, logs: receipt.logs, eventName: "TokenCreated" })
     .filter(({ address, args }) =>
-      isAddressEqual(address, core) && isAddressEqual(args.creator, account) &&
+      isAddressEqual(address, core) && typeof args.creator === "string" && typeof args.token === "string" &&
+      typeof args.quoteAsset === "string" && isAddressEqual(args.creator, account) &&
       String(args.requestId) === requestId && args.presetId === BigInt(creatorPreset) &&
       isAddressEqual(args.quoteAsset, wbnb) && args.encodedTags === creatorTags && args.token !== zeroAddress,
     );

@@ -1,4 +1,12 @@
-import { getAddress, isAddress, keccak256, toBytes, type Address, type Hash } from "viem";
+import { getAddress, isAddress, keccak256, toBytes, zeroAddress, type Address, type Hash } from "viem";
+import type { Activity } from "./history.ts";
+import type { Listing } from "./spot.ts";
+
+export type PlatformLaunch = Pick<Listing, "address" | "name" | "symbol" | "image" | "source" | "block"> & {
+  creator: Address;
+  tx: Hash;
+  launchedAt: number;
+};
 
 export type LaunchRecord = {
   token: Address;
@@ -7,7 +15,7 @@ export type LaunchRecord = {
   time: number;
 };
 
-type Store = Pick<Storage, "getItem" | "setItem">;
+type Store = Pick<Storage, "getItem">;
 const hash = (value: unknown): value is Hash => typeof value === "string" && /^0x[\da-f]{64}$/i.test(value);
 
 export function launchRegistryKey(account: Address) {
@@ -30,16 +38,39 @@ export function readLaunches(store: Store, account: Address): LaunchRecord[] {
   }
 }
 
-export function rememberLaunch(store: Store, account: Address, row: LaunchRecord) {
-  if (!valid(row)) return;
-  const previous = readLaunches(store, account);
-  const next = [
-    { ...row, token: getAddress(row.token) },
-    ...previous.filter((item) => item.tx.toLowerCase() !== row.tx.toLowerCase()),
-  ].slice(0, 100);
-  try {
-    store.setItem(launchRegistryKey(account), JSON.stringify(next));
-  } catch {
-    // The registry is a convenience index; chain history remains authoritative.
+// Fetch the same public feed for every viewer. Never put a wallet or account ID in the request.
+export async function publicLaunches(signal: AbortSignal): Promise<PlatformLaunch[]> {
+  const response = await fetch("/api/spot/issue/launches", {
+    cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+  });
+  if (!response.ok) throw Error("launch registry unavailable");
+  const { launches } = await response.json();
+  if (!Array.isArray(launches)) throw Error("invalid launch registry");
+  return launches.filter((row) => row && typeof row.address === "string" && isAddress(row.address) &&
+    row.address !== zeroAddress && typeof row.creator === "string" && isAddress(row.creator) &&
+    hash(row.tx) && (row.source === "Classic" || row.source === "OpenFour") &&
+    typeof row.name === "string" && typeof row.symbol === "string" && Number.isSafeInteger(row.launchedAt) &&
+    (row.image === undefined || (typeof row.image === "string" && row.image.startsWith("/api/spot/"))));
+}
+
+export function walletLaunches(
+  launches: readonly PlatformLaunch[], account: Address, activities: readonly Activity[], legacy: readonly LaunchRecord[],
+) {
+  const owner = account.toLowerCase();
+  const indexed = launches.filter((row) => row.creator.toLowerCase() === owner);
+  const seen = new Set(launches.map((row) => row.tx.toLowerCase()));
+  const local: LaunchRecord[] = [];
+  function add(row: LaunchRecord) {
+    const id = row.tx.toLowerCase();
+    if (seen.has(id)) return;
+    seen.add(id);
+    local.push(row);
   }
+  for (const a of activities) {
+    if (a.action === "create" && a.status === "confirmed" && isAddress(a.token))
+      add({ token: getAddress(a.token), source: a.source === "OpenFour" ? "OpenFour" : "Classic", tx: a.hash, time: a.time });
+  }
+  for (const row of legacy) add(row);
+  return { indexed, local };
 }

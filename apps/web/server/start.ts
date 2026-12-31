@@ -1,7 +1,8 @@
 import { resolve } from "node:path";
 import { createAppServer } from "./app.ts";
 import { telemetry } from "./telemetry.ts";
-import { boardSnapshot } from "./market.ts";
+import { boardSnapshot, rpc } from "./market.ts";
+import { launchStore, reconcileLaunches } from "./launches.ts";
 import { tmpdir } from "node:os";
 
 const port = Number(process.env.PORT ?? process.env.MARKET_PORT ?? 8790);
@@ -10,13 +11,18 @@ const serveStatic = process.env.SERVE_STATIC === "1" || Boolean(process.env.STAT
 const staticDir = serveStatic ? resolve(process.env.STATIC_DIR ?? "dist") : undefined;
 const readOnly = process.env.REVIEW_ONLY === "1";
 process.env.CAT_MARKET_DB ||= resolve(process.env.RAILWAY_VOLUME_MOUNT_PATH || tmpdir(), "0xcat-bsc-market.sqlite");
+// Do not allow a new Railway container to accept launches without a durable registry.
+if (!readOnly) launchStore();
 
 const server = createAppServer({ staticDir, readOnly });
 let running = false;
 async function refresh() {
   if (running) return;
   running = true;
-  try { await boardSnapshot(); }
+  try {
+    if (!readOnly) await reconcileLaunches(rpc);
+    await boardSnapshot();
+  }
   catch { telemetry.recordRequest("markets", 503, 0); }
   finally { running = false; }
 }

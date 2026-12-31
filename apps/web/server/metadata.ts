@@ -2,7 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { getAddress, isAddress, zeroAddress, type Address } from "viem";
 import type { Listing } from "../src/lib/spot.ts";
 import { SingleFlightCache } from "./cache.ts";
-import { fourIconPath, readBounded } from "./dex.ts";
+import { fourIconPath, readBounded } from "./icons.ts";
 
 const endpoint = "https://four.meme/meme-api/v1/private/token/get/v2?address=";
 const cache = new SingleFlightCache<Partial<Listing>>({ maxEntries: 512, ttlMs: 1_800_000 });

@@ -23,6 +23,12 @@ vi.mock("../src/components/TradingAccount.js", () => ({
       provider: { request: vi.fn() },
     },
     member: true,
+    accountWallets: [
+      { index: 0, alias: "交易账户", address: "0x1111111111111111111111111111111111111111" },
+      { index: 1, alias: "发行专用", address: "0x2222222222222222222222222222222222222222" },
+      { index: 2, alias: "隐藏地址", address: "0x3333333333333333333333333333333333333333", hidden: true },
+    ],
+    creatorWallets: { create: vi.fn(), connect: vi.fn() },
     signing: false,
     activities: mockState.activities,
     history: mockState.history,
@@ -36,6 +42,7 @@ vi.mock("../src/components/TradingAccount.js", () => ({
 }));
 
 import { IssueStudio } from "../src/components/IssueStudio.tsx";
+import { LaunchSuccess } from "../src/components/LaunchResults.tsx";
 import { firstDraftError, type Draft } from "../src/lib/issue.ts";
 import { defaultTax } from "../src/lib/launchSettings.ts";
 
@@ -95,6 +102,36 @@ describe("IssueStudio pending and recovery flows", () => {
     expect(html).toContain("阶段 1/2");
     expect(html).not.toContain("再发一枚");
     expect(html).not.toMatch(/<fieldset[^>]*disabled=""/);
+  });
+
+  it("requires consent for a shared wallet and separates private and public funding", () => {
+    mockState.activities = [];
+    mockState.history = { rows: [], tokens: [], saved: false };
+    const html = renderToStaticMarkup(<IssueStudio active />);
+    expect(html).toContain("发行专用");
+    expect(html).not.toContain("隐藏地址");
+    expect(html).toContain("创建独立钱包");
+    expect(html).toContain("与交易钱包共用地址");
+    expect(html).toContain("我确认使用交易钱包公开发行");
+    expect(html).toContain("Hinkal 隐私充值");
+    expect(html).toContain("公开充值");
+    expect(html).not.toContain("确认付款");
+  });
+
+  it("distinguishes a confirmed receipt from market indexing and shows exact gas and both token routes", () => {
+    const owner = "0x1111111111111111111111111111111111111111";
+    const address = "0x2222222222222222222222222222222222222222";
+    const receipt: Activity = { ...pendingCreate, status: "confirmed", token: address, networkFee: "123456789012345" };
+    const html = renderToStaticMarkup(<LaunchSuccess active owner={owner} address={address} receipt={receipt} />);
+    expect(html).toContain("发行成功");
+    expect(html).toContain(owner);
+    expect(html).toContain(receipt.hash);
+    expect(html).toContain("0.000123456789012345 BNB");
+    expect(html).toContain("等待行情索引");
+    expect(html).not.toContain("已进入行情列表");
+    expect(html).toContain(`href="#/bsc/${address}"`);
+    expect(html).toContain(`href="#/bsc/${address}/buy"`);
+    expect(html).toContain("分享链接");
   });
 
   it("identifies the first invalid issuance field in form order for scroll-to-error", () => {

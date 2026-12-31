@@ -12,6 +12,7 @@ import { actionLabel, stateLabel, useTradingAccount, type Activity } from "./Tra
 import { PrivacyGuard } from "./PrivacyGuard.js";
 import { Icon } from "./UI.js";
 import { ReceiptRecovery } from "./ReceiptRecovery.js";
+import { MyLaunches } from "./LaunchResults.js";
 import "../assets.css";
 
 const short = (a: string) => a.slice(0, 7) + "…" + a.slice(-5);
@@ -62,7 +63,7 @@ function CopyAddress({ address }: { address: Address }) {
     </button>
   );
 }
-function Receive({ address }: { address: Address }) {
+function Receive({ address, issuance }: { address: Address; issuance?: boolean }) {
   const [qr, set] = useState("");
   useEffect(() => {
     let active = true;
@@ -80,9 +81,9 @@ function Receive({ address }: { address: Address }) {
     <div className="cat-receive">
       {qr && <img src={qr} width={182} height={182} alt="本钱包的 BSC 收款地址二维码" />}
       <div>
-        <h2>收款至当前钱包</h2>
+        <h2>{issuance ? "公开充值至发行钱包" : "收款至当前钱包"}</h2>
         <p className="cat-public-warn">
-          <strong>公开路径提示：</strong>直接向此地址转入会公开来源与交易钱包的链上关联。如需减少关联，请返回选择「隐私充值」。
+          <strong>公开路径提示</strong>　直接转入会公开来源与{issuance ? "发行" : "交易"}钱包的链上关联。如需减少关联，请返回选择「隐私充值」。
         </p>
         <p>
           请在转出平台选择 BNB Smart Chain（BEP-20），核对完整地址，并为后续买卖、授权或发币预留 BNB 网络费。二维码仅包含地址。
@@ -516,6 +517,32 @@ function ActivityList({ rows, s, filter, setFilter, unresolved }: {
 }
 const PrivateFunds = lazy(() => import("./PrivateFunds.js"));
 
+export function IssueFunding({ s, disabled, updated }: { s: Session; disabled: boolean; updated: () => void }) {
+  const [panel, show] = useState<"private" | "receive">();
+  function close() {
+    show(undefined);
+    updated();
+  }
+  return (
+    <div className="cat-assets launch-funds">
+      <button className="launch-fund-private" disabled={disabled} onClick={() => show("private")}>
+        <Icon name="shield-check" /> Hinkal 隐私充值
+      </button>
+      <button disabled={disabled} onClick={() => show("receive")}><Icon name="globe" /> 公开充值</button>
+      {panel === "receive" && (
+        <FundingDialog title="公开充值 · BSC" busy={false} close={close}>
+          <Receive address={s.account} issuance />
+          <button className="cat-cta" onClick={close}>返回发行并刷新余额</button>
+        </FundingDialog>
+      )}
+      <Suspense fallback={<small>正在加载 Hinkal…</small>}>
+        <PrivateFunds key={s.account} s={s} issuance disabled={disabled} active={panel === "private"}
+          show={(next) => next ? show("private") : close()} updated={updated} />
+      </Suspense>
+    </div>
+  );
+}
+
 function Profit({ label, value }: { label: string; value: bigint | null }) {
   return (
     <div>
@@ -630,7 +657,6 @@ function Holdings({ s }: { s: Session }) {
     }
   }
   const native = assets[zeroAddress];
-  const launches = activities.filter((a) => a.action === "create" && a.status === "confirmed" && isAddress(a.token));
   const holdings = tokens
     .slice(1)
     .sort((a, b) => Number(!!assets[b]?.balance) - Number(!!assets[a]?.balance));
@@ -775,30 +801,10 @@ function Holdings({ s }: { s: Session }) {
           ))}
         </div>
         <div role="tabpanel" id="wallet-panel" aria-labelledby={`wallet-tab-${walletTabs.indexOf(tab)}`} key={tab}>
-      {tab === "发行" && (
-        <div className="cat-launches">
-          <div className="cat-line">
-            <h2><Icon name="rocket" />我的发行</h2>
-            <a href="#/issue">去发币 <Icon name="arrow-right" size={14} /></a>
-          </div>
-          <p>{launches.length ? `当前钱包在此保留的 ${launches.length} 笔成功发行。分享前请核对完整合约地址。` : "当前钱包还没有保留的成功发行记录。"}</p>
-          {launches.map((row) => {
-            const token = getAddress(row.token);
-            const asset = assets[token];
-            return (
-              <details key={row.hash}>
-                <summary><bdi>{asset?.symbol || short(token)}</bdi> · {row.source ?? "Classic"} · {new Date(row.time).toLocaleDateString("zh-CN")}</summary>
-                <code>{token}</code>
-                <div className="cat-allowance">
-                  <CopyAddress address={token} />
-                  <a href={"#/bsc/" + token}>查看行情与交易</a>
-                  <a href={"https://bscscan.com/tx/" + row.hash} target="_blank" rel="noreferrer">发行回执</a>
-                </div>
-              </details>
-            );
-          })}
-        </div>
-      )}
+      {tab === "发行" && <>
+        <a className="cat-resume" href="#/issue">去发币 <Icon name="arrow-right" size={14} /></a>
+        <MyLaunches account={s.account} activities={activities} />
+      </>}
       {tab === "持仓" && <div>
         <div className="cat-line">
           <h2>代币余额</h2>

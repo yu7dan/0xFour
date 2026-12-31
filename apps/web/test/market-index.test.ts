@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { createMarketIndex } from "../server/marketIndex.ts";
 import type { Listing, Snapshot, Trade } from "../src/lib/spot.ts";
@@ -9,8 +10,10 @@ const token = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const other = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const pair = "0xcccccccccccccccccccccccccccccccccccccccc";
 const mixed = "0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const launch = { address: token, tx: "0xabc", source: "Classic", block: 10 } as const;
+const launches = [launch, { ...launch, address: other }] as const;
 const listing = {
-  address: token, name: "Test", symbol: "T", source: "Classic", graduated: false, raised: "1", target: "10",
+  address: token, launchTx: launch.tx, name: "Test", symbol: "T", source: "Classic", graduated: false, raised: "1", target: "10",
   price: "1", trades: 1, volume: "1", block: 10, created: true, trend: [1], image: "/icons/signed?token=secret",
 } satisfies Listing & { image: string };
 const board: Snapshot = { from: 10, to: 20, timestamp: 1000, listings: [listing] };
@@ -30,18 +33,32 @@ describe("market index", () => {
       { ...listing, address: mixed, price: "2" }, { ...listing, address: other },
     ] }, new Map([[token, [trade(12), trade(24)]]]), { block: 20, hash: "0xABC" }, "0xdef");
     index.close();
+    const legacy = new DatabaseSync(path);
+    try {
+      legacy.prepare("INSERT INTO listings VALUES (?, ?, ?)").run(pair, 25,
+        JSON.stringify({ ...listing, address: pair, launchTx: undefined, observedAt: 1100 }));
+    } finally {
+      legacy.close();
+    }
+    expect(index.archive([{ ...launch, address: pair }], new Set())).toEqual([]);
     expect(index.checkpoint()).toEqual({ block: 25, hash: "0xdef" });
-    expect(index.archive(new Set([token]), 1)).toMatchObject([{ address: other }]);
-    const rows = index.archive(new Set([other]), 4);
+    expect(index.archive(launches, new Set([token]))).toMatchObject([{ address: other }]);
+    const rows = index.archive(launches, new Set([other]));
     expect(rows).toMatchObject([{ address: mixed, price: "2", observedAt: 1100 }]);
     expect(rows[0]).not.toHaveProperty("image");
+    expect(index.archive([], new Set())).toEqual([]);
+    expect(index.archive([launch], new Set())).toMatchObject([{ address: mixed, launchTx: launch.tx }]);
+    expect(index.archive([{ ...launch, tx: "0xaaa" }], new Set())).toEqual([]);
+    expect(index.archive([{ ...launch, source: "OpenFour" }], new Set())).toEqual([]);
+    expect(index.archive([{ ...launch, block: 11 }], new Set())).toEqual([]);
     expect(index.history(token, undefined, 26, 2).history).toEqual([trade(12, 0, 500), trade(24)]);
   });
 
   it("keeps whole blocks and separates pair and curve pages, including missing times", () => {
     const index = createMarketIndex(":memory:");
     index.record(board, new Map([[token, [trade(14)]]]));
-    index.recordPair(token, pair, 10, 20, [trade(15, 2), trade(12), trade(15), trade(16)]);
+    index.record({ ...board, listings: [{ ...listing, graduated: true }] },
+      new Map([[token, [trade(15, 2), trade(12), trade(15), trade(16)]]]), undefined, undefined, new Map([[token, pair]]));
     expect(index.hasHistory(token, pair, 12)).toBe(false);
     expect(index.hasHistory(token, pair, 13)).toBe(true);
     expect(index.hasHistory(token, other, 21)).toBe(false);
@@ -71,13 +88,13 @@ describe("market index", () => {
   it("discards orphaned listings and swaps when the previous tip hash changes", () => {
     const index = createMarketIndex(":memory:");
     index.record(board, new Map([[token, [trade(19)]]]), undefined, "abc");
-    index.recordPair(token, pair, 10, 20, [trade(17)]);
+    index.recordRange(token, pair, 10, 20, [trade(17)]);
     index.record({ ...board, to: 25, listings: [{ ...listing, address: other }] },
       new Map([[other, [trade(24)]]]), { block: 20, hash: "fork" }, "tip");
     expect(index.hasHistory(token, pair, 26)).toBe(false);
     expect(index.hasHistory(token, undefined, 26)).toBe(false);
     expect(index.coveredFrom(token, pair, 21)).toBe(21);
-    expect(index.archive(new Set(), 5)).toMatchObject([{ address: other }]);
+    expect(index.archive(launches, new Set())).toMatchObject([{ address: other }]);
     expect(index.hasHistory(other, undefined, 26)).toBe(true);
     expect(index.checkpoint()).toEqual({ block: 25, hash: "tip" });
     index.close();
@@ -86,9 +103,9 @@ describe("market index", () => {
   it("expires old trades, coverage and listings even when the next frame is empty", () => {
     const index = createMarketIndex(":memory:");
     index.record(board, new Map([[token, [trade(19)]]]));
-    index.recordPair(token, pair, 10, 200_005, [trade(11), trade(200_005)]);
+    index.recordRange(token, pair, 10, 200_005, [trade(11), trade(200_005)]);
     index.record({ from: 200_020, to: 200_025, listings: [], timestamp: 200_025 }, new Map());
-    expect(index.archive(new Set(), 1)).toEqual([]);
+    expect(index.archive(launches, new Set())).toEqual([]);
     expect(index.hasHistory(token, undefined, 21)).toBe(false);
     expect(index.coveredFrom(token, pair, 200_006)).toBe(26);
     expect(index.history(token, pair, 200_006, 5).history).toEqual([trade(200_005)]);

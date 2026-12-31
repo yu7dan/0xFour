@@ -1,10 +1,9 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { encodeAbiParameters, parseAbiParameters, parseEther, zeroHash, type Address, type Hex } from "viem";
+import { encodeAbiParameters, parseAbiParameters, parseEther, zeroHash, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { createBoard, matchPoints, parsePoint, getIcon } from "../server/dex.ts";
-import { marketApi } from "../server/market.ts";
+import { marketApi, rpc } from "../server/market.ts";
 import {
   needsFunding,
   sameFees,
@@ -16,148 +15,12 @@ import {
 } from "../src/lib/issue.ts";
 import { defaultTax, expectedTemplate, taxPayload, split, allocations } from "../src/lib/launchSettings.ts";
 import { wbnb } from "../src/lib/bsc.ts";
-import type { Listing } from "../src/lib/spot.ts";
 
 const addr = "0x1111111111111111111111111111111111111111",
   pair = "0x2222222222222222222222222222222222222222";
-const curve = {
-  chainId: "bsc",
-  dexId: "fourmeme",
-  pairAddress: addr + ":4meme",
-  baseToken: { address: addr },
-  quoteToken: { address: wbnb },
-  priceUsd: "0.000012",
-  priceChange: { h24: -2 },
-  info: { imageUrl: "https://other.test/bad.png" },
-};
-const listing: Listing = {
-  source: "Classic",
-  address: addr,
-  symbol: "A",
-  name: "A",
-  price: "0.123",
-  trades: 7,
-  volume: "0.01",
-  block: 5,
-  created: true,
-  trend: [],
-  graduated: false,
-  raised: "1",
-  target: "17",
-};
-afterEach(() => vi.unstubAllGlobals());
-describe("DEX Screener observations", () => {
-  it("limits retries during a DEX outage and serves recovered prices before the next board refresh", async () => {
-    const clock = vi.spyOn(Date, "now").mockReturnValue(10000);
-    try {
-      const board = createBoard(
-        async () => ({ from: 1, to: 2, timestamp: 3, listings: [listing] }),
-        async () => [],
-        async () => new Map(),
-      );
-      vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
-      await expect(board()).rejects.toThrow("dex_unavailable");
-      vi.stubGlobal("fetch", async () => Response.json([curve]));
-      await expect(board()).rejects.toThrow("dex_unavailable");
-      clock.mockReturnValue(12500);
-      expect((await board()).listings[0]).toMatchObject({ address: addr, usd: 0.000012 });
-    } finally {
-      clock.mockRestore();
-    }
-  });
-  it("serves a listed icon on another instance and rejects a different key, signature or origin", async () => {
-    const key = "example_Logo123";
-    const point = parsePoint({
-      ...curve,
-      info: { imageUrl: "https://cdn.dexscreener.com/cms/images/" + key },
-    })!;
-    const fetchIcon = vi.fn(
-      async () => new Response("fixture", { headers: { "content-type": "image/png" } }),
-    );
-    vi.stubGlobal("fetch", fetchIcon);
-    vi.stubEnv("CAT_ICON_SIGNING_KEY", "fixture-only");
-    try {
-      const image = matchPoints([point], [listing], new Map())[0]!.image!;
-      const sig = new URL(image, "https://preview.test").searchParams.get("sig");
-      vi.resetModules();
-      const other = await import("../server/dex.ts");
-      expect(await other.getIcon(key + "x", sig)).toBeUndefined();
-      expect(await other.getIcon("../" + key, sig)).toBeUndefined();
-      expect(await other.getIcon(key, "z".repeat(43))).toBeUndefined();
-      expect(fetchIcon).not.toHaveBeenCalled();
-      expect(await other.getIcon(key, sig)).toMatchObject({ type: "image/png" });
-      expect(fetchIcon).toHaveBeenCalledTimes(1);
-      vi.stubEnv("CAT_ICON_SIGNING_KEY", "rotated-fixture");
-      expect(await other.getIcon(key, sig)).toBeUndefined();
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-  it("uses the file signature when Four declares the wrong raster MIME", async () => {
-    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
-    const webp = Buffer.from("524946468000000057454250", "hex");
-    vi.stubGlobal("fetch", async () => new Response(webp, { headers: { "content-type": "image/png" } }));
-    vi.stubEnv("CAT_ICON_SIGNING_KEY", "fixture-four");
-    const { fourIconPath, getIcon } = await import("../server/dex.ts");
-    const source = "https://static.four.meme/market/12307xbqOMdfBQ.webp";
-    const image = fourIconPath(source)!;
-    const url = new URL(image, "https://preview.test");
-    expect(await getIcon(url.pathname.split("/").at(-1)!, url.searchParams.get("sig"))).toMatchObject({ type: "image/webp" });
-    expect(png.length).toBeGreaterThan(0);
-  });
-  it("ignores lookalikes, other chains, invalid prices and other quote assets", () => {
-    for (const change of [
-      { chainId: "eth" },
-      { dexId: "other" },
-      { pairAddress: pair },
-      { quoteToken: { address: addr } },
-      { priceUsd: "Infinity" },
-      { priceUsd: null },
-    ])
-      expect(parsePoint({ ...curve, ...change })).toBeUndefined();
-    expect(parsePoint(curve)).toMatchObject({
-      usd: 0.000012,
-      volume24: null,
-      cap: null,
-      image: undefined,
-      change24: -2,
-    });
-  });
-  it("validates the V2 pool against the factory and never substitutes a DEX price in BNB", async () => {
-    const pool = parsePoint({
-      ...curve,
-      dexId: "pancakeswap",
-      labels: ["v2"],
-      pairAddress: pair,
-      volume: { h24: 0 },
-    })!;
-    const tokens = [{ ...listing, graduated: true }];
-    expect(matchPoints([pool, parsePoint(curve)!], tokens, new Map())).toEqual([]);
-    const rows = matchPoints([pool, pool], tokens, new Map([[addr, pair]]));
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ volume24: 0, price: "0.123", pairId: pair });
-    expect(await getIcon("not-an-observed-key")).toBeUndefined();
-  });
-  it("coalesces callers, tolerates partial downtime and chunks 30 tokens per request", async () => {
-    const calls = vi.fn(async (url: string) =>
-      url.endsWith("ffff") ? new Response("", { status: 429 }) : Response.json([curve]),
-    );
-    vi.stubGlobal("fetch", calls);
-    const listings = Array.from({ length: 61 }, (_, i) =>
-      i === 0 ? listing : { ...listing, address: ("0x" + i.toString(16).padStart(40, "0")) as Address },
-    );
-    const board = createBoard(
-      async () => ({ from: 1, to: 2, timestamp: 3, listings }),
-      async () => [],
-      async () => new Map(),
-    );
-    const [a, b] = await Promise.all([board(), board()]);
-    expect(a).toBe(b);
-    expect(a.partial).toBe(true);
-    expect(a.listings).toHaveLength(1);
-    expect(calls).toHaveBeenCalledTimes(5);
-    expect(calls.mock.calls.slice(0, 3).map(([u]) => u.split(",").length)).toEqual([30, 30, 1]);
-  });
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 const plan = {
   symbol: "BNB",
@@ -350,8 +213,13 @@ describe("Four.meme issuance", () => {
   it.each([false, true])(
     "keeps the official payload consistent with the selected mode (taxed=%s)",
     async (taxed) => {
+      vi.spyOn(rpc, "getBlockNumber").mockResolvedValue(150n);
       const selected = taxed ? taxable : draft;
-      const expected = taxed ? taxedReply : reply;
+      // The launch registry binds each request ID to one signed creation.
+      const expected = taxed ? {
+        ...taxedReply,
+        createArg: (taxedReply.createArg.slice(0, 66) + "38".padStart(64, "0") + taxedReply.createArg.slice(130)) as Hex,
+      } : reply;
       const server = createServer((req, res) => void marketApi(req, res, () => res.end()));
       server.listen(0, "127.0.0.1");
       await once(server, "listening");

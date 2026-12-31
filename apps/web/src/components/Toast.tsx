@@ -1,4 +1,5 @@
 import { Icon } from "./UI.js";
+import "./ControlMotion.css";
 
 export type ToastTone = "info" | "good" | "warn";
 
@@ -20,6 +21,7 @@ export function ToastStack({
     <div className="cat-toasts" aria-live="polite" aria-atomic="false">
       {items.map((item) => (
         <div key={item.id} className={"cat-toast cat-toast-" + item.tone} role="status">
+          {item.tone === "good" && <span className="cat-toast-cut" aria-hidden />}
           <Icon
             name={
               item.tone === "good"

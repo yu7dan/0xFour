@@ -1,8 +1,8 @@
 import type { Address } from "viem";
 import type { Listing, Snapshot } from "./spot.js";
+import { listingProgressPct } from "./tokenAnalytics.js";
 
-// Freeze ranks, never quotes. A contract leaving the sample keeps its slot until
-// the reader accepts the new ranking, so the next page cannot repeat a row.
+// Keep page boundaries stable while paging. Never reuse a quote for a missing row.
 export function marketPage<T extends { address: Address }>(
   rows: T[], order: Address[] | undefined, page: number, size: number,
 ) {
@@ -25,34 +25,39 @@ export function tradeChange(points: number[]) {
   return Number.isFinite(change) ? change : null;
 }
 
-export function historyMatches(archive: Listing[], active: Map<string, Listing>, query: string) {
-  const text = query.trim().toLowerCase();
-  if (!text) return [];
-  return archive.filter((row) => !active.has(row.address.toLowerCase()) &&
-    [row.address, row.symbol, row.name].some((s) => s.toLowerCase().includes(text)));
+export interface MarketStats {
+  launches: number;
+  graduated: number;
+  trades: number;
+  volume: number;
+  leader?: Listing;
+  closest?: Listing;
 }
 
-export function marketStats({ from, to, listings, tape }: Snapshot) {
-  let fresh = 0, trades = 0, volume = 0, leader: Listing | undefined;
-  const creations = Array<number>(12).fill(0);
-  const bucket = (block: number, start: number) => Math.floor(((block - start) * 12) / (to - start + 1));
-  for (const row of listings) {
-    if (row.created) {
-      fresh++;
-      if (row.block >= from && row.block <= to) creations[bucket(row.block, from)]!++;
-    }
+// A partial response can omit any launch, including the leader. Its rows are
+// still useful individually, but totals and rankings would misrepresent it.
+export function marketStats(snapshot: Snapshot): MarketStats | undefined {
+  if (snapshot.partial || snapshot.stale) return;
+  let graduated = 0, trades = 0, volume = 0;
+  let leader: Listing | undefined, closest: Listing | undefined;
+  let highestVolume = 0, highestProgress = 0;
+  for (const row of snapshot.listings) {
+    const amount = Number(row.volume);
     trades += row.trades;
-    volume += Number(row.volume);
-    if (Number(row.volume) > Number(leader?.volume ?? 0)) leader = row;
+    volume += amount;
+    if (row.trades > 0 && amount > highestVolume) {
+      leader = row;
+      highestVolume = amount;
+    }
+    if (row.graduated) {
+      graduated++;
+      continue;
+    }
+    const progress = listingProgressPct(row);
+    if (progress >= 80 && progress > highestProgress) {
+      closest = row;
+      highestProgress = progress;
+    }
   }
-  // The tape may cover only the tail of the market window. Never imply the
-  // preceding blocks had no trades or mix sample values into headline totals.
-  const counts = Array<number>(12).fill(0), amounts = Array<number>(12).fill(0);
-  const start = tape?.at(-1)?.block ?? to;
-  for (const t of tape ?? []) {
-    const i = bucket(t.block, start);
-    counts[i]!++;
-    amounts[i]! += Number(t.bnb);
-  }
-  return { fresh, trades, volume, leader, creations, counts, amounts };
+  return { launches: snapshot.listings.length, graduated, trades, volume, leader, closest };
 }

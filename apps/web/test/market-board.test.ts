@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Address } from "viem";
-import { historyMatches, marketPage, tradeChange } from "../src/lib/marketBoard.js";
-import type { Listing } from "../src/lib/spot.js";
+import { marketPage, marketStats, tradeChange } from "../src/lib/marketBoard.js";
+import type { Listing, Snapshot } from "../src/lib/spot.js";
 
 describe("market board", () => {
   it("keeps page three anchored through replacement and repricing without reviving a removed quote", () => {
@@ -25,12 +25,25 @@ describe("market board", () => {
     expect(tradeChange([0, 1])).toBeNull();
   });
 
-  it("keeps archived prices out of the active sample and excludes duplicate addresses regardless of case", () => {
-    const row: Listing = { address: "0xAB", name: "Cat", symbol: "CAT", source: "Classic", graduated: false,
-      raised: "0", target: "10", price: "9", trades: 1, volume: "1", block: 1, created: false, trend: [9] };
-    const historical = { ...row, address: "0xAC" as Address };
-    const active = new Map([["0xab", row]]);
-    expect(historyMatches([row, historical], active, " cat ")).toEqual([historical]);
-    expect(historyMatches([historical], active, "")).toEqual([]);
+  const launch: Listing = { address: "0xAB", name: "Cat", symbol: "CAT", source: "Classic", graduated: false,
+    raised: "0", target: "10", price: null, trades: 0, volume: "0", block: 1, created: false, trend: [] };
+  const market: Snapshot = { from: 10, to: 25, timestamp: 500, listings: [] };
+
+  it("distinguishes an empty registry from missing market data and does not promote inactive launches", () => {
+    expect(marketStats(market)).toMatchObject({ launches: 0, graduated: 0, trades: 0, volume: 0 });
+    expect(marketStats({ ...market, partial: true })).toBeUndefined();
+    expect(marketStats({ ...market, stale: true })).toBeUndefined();
+    const stats = marketStats({ ...market, listings: [launch, { ...launch, address: "0xCD", raised: "7.99" }] });
+    expect(stats).toMatchObject({ launches: 2, leader: undefined, closest: undefined });
+  });
+
+  it("counts older launches, uses complete window totals and excludes graduates from the finishing stretch", () => {
+    const graduate: Listing = { ...launch, address: "0xAC", graduated: true, volume: "9.25", trades: 12 };
+    const contender = { ...launch, raised: "8", volume: "1.5", trades: 1 };
+    const listings = [graduate, contender];
+    expect(marketStats({ ...market, listings, tape: [] })).toMatchObject({
+      launches: 2, graduated: 1, trades: 13, volume: 10.75, leader: graduate, closest: contender,
+    });
+    expect(marketStats({ ...market, listings, partial: true })).toBeUndefined();
   });
 });

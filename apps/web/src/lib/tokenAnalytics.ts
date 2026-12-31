@@ -101,7 +101,7 @@ export function quoteCountdown(created: number, now: number, ttlMs = quoteLifeti
 
 export type MarketSourceFilter = "all" | "Classic" | "OpenFour";
 export type MarketStageFilter = "all" | "curve" | "graduated";
-export type MarketSortKey = "volume" | "new" | "trades" | "progress" | "dex";
+export type MarketSortKey = "volume" | "new" | "trades" | "progress";
 
 export function listingProgressPct(row: Pick<Listing, "graduated" | "raised" | "target">): number {
   if (row.graduated) return 100;
@@ -132,14 +132,16 @@ export function filterAndSortListings(
       if (opts.source !== "all" && row.source !== opts.source) return false;
       if (opts.stage === "curve" && row.graduated) return false;
       if (opts.stage === "graduated" && !row.graduated) return false;
-      if (opts.sort === "new" && !row.created) return false;
       return true;
     })
     .sort((a, b) => {
-      if (opts.sort === "dex") return 0;
       if (opts.sort === "new") return b.block - a.block;
-      if (opts.sort === "progress") return listingProgressPct(b) - listingProgressPct(a);
-      if (opts.sort === "trades") return b.trades - a.trades;
-      return Number(b.volume) - Number(a.volume);
+      if (opts.sort === "progress") {
+        // Completed launches no longer compete for positions on the curve.
+        return Number(a.graduated) - Number(b.graduated) ||
+          listingProgressPct(b) - listingProgressPct(a) || b.block - a.block;
+      }
+      if (opts.sort === "trades") return b.trades - a.trades || b.block - a.block;
+      return Number(b.volume) - Number(a.volume) || b.block - a.block;
     });
 }

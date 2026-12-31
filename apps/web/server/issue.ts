@@ -24,6 +24,7 @@ import { SingleFlightCache } from "./cache.ts";
 import { applyRateHeaders, clientKey, SlidingWindowLimiter } from "./rateLimit.ts";
 import { freshnessSec, telemetry } from "./telemetry.ts";
 import type { Terms } from "../src/lib/issue.ts";
+import { launchStore, registeredLaunches } from "./launches.ts";
 const base = "https://four.meme/meme-api/v1/";
 const bscNetworkCode = 0;
 const steps = {
@@ -72,7 +73,7 @@ async function official(path: keyof typeof steps, body?: object, token?: string)
   return json.data;
 }
 
-type Chain = Pick<PublicClient, "readContract">;
+type Chain = Pick<PublicClient, "readContract" | "getBlockNumber">;
 async function openBnbPlan(chain: Chain) {
   const args = [BigInt(creatorPreset)] as const;
   const [catalog, config, registry, schemas, tags] = await Promise.all([
@@ -137,6 +138,9 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
   active++;
   telemetry.setInflight("issue", active);
   try {
+    if (path === "/api/spot/issue/launches" && req.method === "GET") {
+      return send(200, { launches: registeredLaunches() });
+    }
     if (path === "/api/spot/issue" && req.method === "GET") {
       const terms = await classicTermsCache.getOrLoad("classic", async () => {
         const result = publishedPlan(await official("public/config")).terms;
@@ -188,6 +192,7 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
     if (openTerms && !sameOpenSettings(data.terms as OpenIssueTerms, openTerms))
       throw new IssueError("OpenFour 模板参数已更新，请重新核对。");
     if (open && draft.tax !== null) throw new IssueError("OpenFour 创作者激励模板不接受自定义项目税。");
+    const registry = launchStore();
     const access = await official("private/user/login/dex", {
       region: "OTHER",
       langType: "EN",
@@ -229,7 +234,8 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
       }, access);
       const reply = Array.isArray(signed) ? (signed.length === 1 ? signed[0] : undefined) : signed;
       if (!reply || typeof reply !== "object") throw new IssueError("OpenFour 签发响应缺少代币参数。");
-      openCreationCall(draft, openTerms, reply);
+      const call = openCreationCall(draft, openTerms, reply);
+      registry.prepare("OpenFour", account, call, draft, imgUrl, await chain.getBlockNumber({ cacheTime: 0 }));
       return send(200, { createArg: reply.createArg, signature: reply.signature, terms: openTerms });
     }
     if (!classic) throw Error();
@@ -256,7 +262,8 @@ export async function issueApi(req: IncomingMessage, res: ServerResponse, path: 
       },
       access,
     );
-    creationCall(draft, terms, reply);
+    const call = creationCall(draft, terms, reply);
+    registry.prepare("Classic", account, call, draft, imgUrl, await chain.getBlockNumber({ cacheTime: 0 }));
     return send(200, { createArg: reply.createArg, signature: reply.signature, terms });
   } catch (err) {
     if (req.method === "GET") {

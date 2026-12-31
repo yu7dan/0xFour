@@ -100,7 +100,7 @@ describe("OpenFour Creator Incentives BNB launch", () => {
       if (functionName === "isPresetCreateEnabled") return true;
       throw Error(functionName);
     });
-    const chain = { readContract } as unknown as Pick<PublicClient, "readContract">;
+    const chain = { readContract, getBlockNumber: async () => 150n } as unknown as Pick<PublicClient, "readContract" | "getBlockNumber">;
     let arrayReply = false;
     const upstream = vi.fn(async (url: string, init: RequestInit) => {
       const path = new URL(url).pathname;

@@ -1,6 +1,6 @@
 import { reviewMode } from "../lib/review.js";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { isAddressEqual, type Hash } from "viem";
+import { isAddressEqual, type Address, type Hash } from "viem";
 import { settledFill } from "../lib/portfolio.ts";
 import { issuedToken } from "../lib/issue.js";
 import { issuedOpenToken } from "../lib/openIssue.js";
@@ -30,6 +30,12 @@ import {
 } from "../lib/history.ts";
 export { actionLabel, stateLabel, type Activity } from "../lib/history.ts";
 
+type CreatorWallets = {
+  create: () => Promise<Address>;
+  connect: (address: Address) => Promise<Session>;
+};
+type Exclusive = <T>(fn: () => Promise<T>) => Promise<T>;
+
 type TradingContext = {
   session: Session | null;
   choose: (s: Session | null) => void;
@@ -41,6 +47,9 @@ type TradingContext = {
   setAccountWallets: (list: AccountWalletInfo[]) => void;
   switchAccountWallet?: (index: number) => Promise<void>;
   registerWalletSwitcher?: (fn: ((index: number) => Promise<void>) | undefined) => void;
+  creatorWallets?: CreatorWallets;
+  registerCreatorWallets: (actions?: CreatorWallets) => void;
+  exclusive: Exclusive;
   toasts: ToastItem[];
   pushToast: (text: string, tone?: ToastTone) => void;
   dismissToast: (id: number) => void;
@@ -67,6 +76,7 @@ export function TradingAccount({ children }: { children: ReactNode }) {
   const [member, setMember] = useState(false);
   const [accountWallets, setAccountWallets] = useState<AccountWalletInfo[]>([]);
   const [walletBalances, setWalletBalances] = useState<Record<string, bigint>>({});
+  const [creatorWallets, registerCreatorWallets] = useState<CreatorWallets>();
   const walletSwitcherRef = useRef<((index: number) => Promise<void>) | undefined>(undefined);
   const registerWalletSwitcher = useCallback((fn: ((index: number) => Promise<void>) | undefined) => {
     walletSwitcherRef.current = fn;
@@ -106,12 +116,69 @@ export function TradingAccount({ children }: { children: ReactNode }) {
   );
   const [signing, setSigning] = useState(false);
   const inWallet = useRef(false);
-  const [session, set] = useState<Session | null>(null);
+  async function exclusive<T>(fn: () => Promise<T>) {
+    if (reviewMode) throw Error("预览期间无法签名或发送交易");
+    if (inWallet.current) throw Error();
+    inWallet.current = true;
+    setSigning(true);
+    try {
+      return await fn();
+    } finally {
+      inWallet.current = false;
+      setSigning(false);
+    }
+  }
+  const resetTrading = useCallback(() => {
+    setToasts([]);
+    setWalletBalances({});
+  }, []);
+  const trading = useWalletSession(null, signing, exclusive, pushToast, resetTrading);
+  return (
+    <Context.Provider
+      value={{
+        ...trading,
+        member,
+        setMember,
+        accountWallets,
+        walletBalances,
+        setWalletBalances,
+        setAccountWallets,
+        switchAccountWallet,
+        registerWalletSwitcher,
+        creatorWallets,
+        registerCreatorWallets,
+        exclusive,
+        toasts,
+        pushToast,
+        dismissToast,
+        signing,
+      }}
+    >
+      {children}
+    </Context.Provider>
+  );
+}
+
+// Separate receipt stream, same single-flight wallet lock. Never change the trading preference.
+export function CreatorAccount({ wallet, disconnect, children }: {
+  wallet: Session; disconnect: () => void; children: ReactNode;
+}) {
+  const parent = useTradingAccount();
+  const creator = useWalletSession(wallet, parent.signing, parent.exclusive, parent.pushToast, disconnect);
+  if (!creator.session) return null;
+  return <Context.Provider value={{ ...parent, ...creator }}>{children}</Context.Provider>;
+}
+
+function useWalletSession(
+  initial: Session | null, signing: boolean, exclusive: Exclusive, pushToast: TradingContext["pushToast"],
+  reset?: () => void,
+) {
+  const [session, set] = useState(initial);
   const current = useRef(session);
   const sessionAbort = useRef(new AbortController());
   useEffect(() => () => sessionAbort.current.abort(), []);
   const [message, warn] = useState("");
-  const [history, list] = useState(emptyHistory);
+  const [history, list] = useState(() => initial ? readHistory(initial.account) : emptyHistory());
   const activities = history.rows;
   const latest = useRef(history);
   const display = useCallback((next: History) => {
@@ -125,12 +192,11 @@ export function TradingAccount({ children }: { children: ReactNode }) {
       sessionAbort.current = new AbortController();
       current.current = next;
       set(next);
-      setToasts([]);
-      setWalletBalances({});
+      reset?.();
       warn("");
       display(next ? readHistory(next.account) : emptyHistory());
     },
-    [display],
+    [display, reset],
   );
 
   useEffect(() => {
@@ -303,16 +369,8 @@ export function TradingAccount({ children }: { children: ReactNode }) {
     };
   }, [waiting, session, editHistory, signing]);
   async function withWallet<T>(s: Session, fn: () => Promise<T>): Promise<T> {
-    if (reviewMode) throw Error("预览期间无法签名或发送交易");
-    if (current.current !== s || inWallet.current) throw Error();
-    inWallet.current = true;
-    setSigning(true);
-    try {
-      return await fn();
-    } finally {
-      inWallet.current = false;
-      setSigning(false);
-    }
+    if (current.current !== s) throw Error();
+    return exclusive(fn);
   }
   async function sign(
     s: Session,
@@ -342,32 +400,5 @@ export function TradingAccount({ children }: { children: ReactNode }) {
       return hash;
     });
   }
-  return (
-    <Context.Provider
-      value={{
-        session,
-        choose,
-        member,
-        setMember,
-        accountWallets,
-        walletBalances,
-        setWalletBalances,
-        setAccountWallets,
-        switchAccountWallet,
-        registerWalletSwitcher,
-        toasts,
-        pushToast,
-        dismissToast,
-        message,
-        activities,
-        history,
-        editHistory,
-        sign,
-        signing,
-        withWallet,
-      }}
-    >
-      {children}
-    </Context.Provider>
-  );
+  return { session, choose, message, activities, history, editHistory, sign, withWallet };
 }

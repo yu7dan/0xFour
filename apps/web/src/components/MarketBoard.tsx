@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
-import { historyMatches, marketPage, marketStats, tradeChange } from "../lib/marketBoard.js";
+import { marketPage, marketStats, tradeChange, type MarketStats } from "../lib/marketBoard.js";
 import "./MarketBoard.css";
 import type { Address } from "viem";
 import { reviewMode } from "../lib/review.js";
-import { emptySearchState, type Detail, type DexBoard, type DexListing, type Listing, type Snapshot } from "../lib/spot.js";
+import { emptySearchState, type Detail, type Listing, type Snapshot } from "../lib/spot.js";
+import { EmptyLaunch, MetricArt, Orbit } from "./MarketArtwork.js";
 import {
   filterAndSortListings,
   type MarketSortKey,
@@ -13,7 +14,6 @@ import {
 import { Icon } from "./UI.js";
 import {
   Change,
-  dollars,
   Face,
   fmt,
   Notice,
@@ -27,7 +27,6 @@ import {
   Token,
   tokenUrl,
   useRead,
-  Waiting,
   type Watch,
 } from "./SpotShared.js";
 
@@ -37,46 +36,52 @@ function matches(row: Listing, filter: string) {
 
 type Row = { address: Address; listing?: Listing; failed?: boolean };
 
-function withImage(row: Listing, dex?: DexListing) {
-  const dexImage = dex?.dexImage ?? dex?.image;
-  return dexImage && !row.dexImage && dexImage !== row.image ? { ...row, dexImage } : row;
+function bnbAmount(value: number | string) {
+  const amount = Number(value);
+  return amount > 0 && amount < .0001 ? "<0.0001" : fmt(amount, 4);
 }
 
-function MarketRow({ address, listing, failed, watch, dex, daily, expired }: Row & {
-  watch: Watch; dex?: DexListing; daily: boolean; expired: boolean;
+function MarketRow({ address, listing, failed, watch, missing, position }: Row & {
+  watch: Watch; missing: boolean; position: number;
 }) {
   const row = failed ? undefined : listing;
   const points = row?.trend ?? [];
+  const element = useRef<HTMLDivElement>(null);
+  const lastPosition = useRef(position);
+  useLayoutEffect(() => {
+    const distance = lastPosition.current - position;
+    lastPosition.current = position;
+    const node = element.current;
+    if (!distance || !node || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    // Keep a long rank jump local so it doesn't travel over the entire list.
+    const offset = Math.sign(distance) * Math.min(2, Math.abs(distance)) * node.offsetHeight;
+    const motion = node.animate([
+      { transform: `translateY(${offset}px)`, opacity: .25 },
+      { transform: "translateY(0)", opacity: 1 },
+    ], { duration: 380, easing: "cubic-bezier(.18,.75,.25,1)" });
+    return () => motion.cancel();
+  }, [position]);
   return (
-    <div className={"cat-grid cat-row" + (daily ? " cat-dex-grid" : "")}>
+    <div ref={element} className="mb-grid mb-row">
       <Star address={address} watch={watch} />
       <a className="cat-hit" href={tokenUrl(address)}>
-        {listing ? <Token row={withImage(listing, dex)} showSource /> : (
+        {listing ? <Token row={listing} showSource /> : (
           <span className="cat-unresolved" title={address}>
             {short(address)}
-            <small>{expired ? "已离开当前样本" : failed ? "读取失败" : "读取中…"}</small>
+            <small>{missing ? "暂无当前报价" : failed ? "读取失败" : "读取中…"}</small>
           </span>
         )}
       </a>
-      {daily ? <>
-        <span key={dex?.usd} className="mb-usd">{dollars(dex?.usd ?? null)}</span>
-        <Change value={dex?.change24 ?? null} />
-        <span>{dollars(dex?.cap ?? null)}</span>
-        <span>{dollars(dex?.volume24 ?? null)}</span>
-        <span>{row ? row.graduated ? "PCS V2" : "内盘" : "—"}</span>
-      </> : <>
-        <span className="mb-price">
-          <Price value={row?.price ?? null} />
-          {dex && row && <small className="cat-usd" title="DEX Screener">{dollars(dex.usd)}</small>}
-        </span>
-        <span className="mb-move" title={`最近 ${points.length} 笔成交的首尾价格变化`}>
-          <Change value={tradeChange(points)} />
-          <Spark points={points} />
-        </span>
-        <span key={`v${row?.volume}`} className="mb-number">{row ? fmt(row.volume) : "—"}</span>
-        <span key={`n${row?.trades}`} className="mb-number">{row?.trades ?? "—"}</span>
-        {row && (row.graduated || Number(row.target) > 0) ? <Progress row={row} /> : <span>—</span>}
-      </>}
+      <span className="mb-price"><Price value={row?.price ?? null} /></span>
+      <span className="mb-move" title={`最近 ${points.length} 笔成交的首尾价格变化`}>
+        <Change value={tradeChange(points)} />
+        {points.length > 1 && <Spark points={points} />}
+      </span>
+      <span className="mb-amount" title={row && `${row.volume} BNB`}><small>成交量</small><b key={row?.volume}>{row ? bnbAmount(row.volume) : "—"}</b></span>
+      <span className="mb-count"><small>笔数</small><b key={row?.trades}>{row?.trades.toLocaleString("en-US") ?? "—"}</b></span>
+      <span className="mb-progress">
+        {row && (row.graduated || Number(row.target) > 0) ? <Progress row={row} /> : "—"}
+      </span>
       <Icon name="chevron-right" size={15} />
     </div>
   );
@@ -117,7 +122,7 @@ export function selectWatchRows(
 function WatchRead({ address, finish }: { address: Address; finish: (a: Address, row?: Listing) => void }) {
   const { data, error } = useRead<Detail>("token/" + address, 30000);
   useEffect(() => {
-    if (data || error) finish(address, data?.listing);
+    if (data || error) finish(address, data?.stale || data?.partial ? undefined : data?.listing);
   }, [address, data, error, finish]);
   return null;
 }
@@ -143,70 +148,71 @@ function useWatchRows(stars: Address[], active: Listing[], query: string) {
   return { rows, queue, pending, failed, finish, refresh };
 }
 
-function Bars({ values, label }: { values: number[]; label: string }) {
-  const max = Math.max(...values);
-  if (!max) return null;
+function LaunchBanner() {
   return (
-    <span className="mb-bars" role="img" aria-label={label} title={label}>
-      {values.map((value, i) => <i key={i} style={{ height: `${value / max * 100}%` }} />)}
-    </span>
+    <header className="mb-hero">
+      <Orbit />
+      <div className="mb-brand">
+        <span className="mb-chain"><Icon name="bnb" size={15} />BNB SMART CHAIN</span>
+        <h1><span>0xcat</span> 代币市场</h1>
+        <p>用独立钱包公开发行，或先通过隐私充值减少与主钱包的资金关联。<br />发行地址与交易始终在链上公开。</p>
+        <div className="mb-actions">
+          <a className="cat-cta" href="#/issue"><Icon name="rocket" size={17} />{reviewMode ? "预览发行" : "发行代币"}</a>
+          <a href="#/wallet"><Icon name="shield-check" size={16} />隐私增强<Icon name="arrow-up-right" size={14} /></a>
+        </div>
+      </div>
+    </header>
   );
 }
 
-function StatValue({ value, bnb }: { value: number; bnb: boolean }) {
-  const previous = useRef(value);
-  const node = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    const start = previous.current;
-    previous.current = value;
-    if (start === value || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const begin = performance.now();
-    let frame: number;
-    function roll(now: number) {
-      if (!node.current) return;
-      const progress = Math.min(1, Math.max(0, now - begin) / 380);
-      const next = value + (start - value) * (1 - progress) ** 3;
-      node.current.textContent = bnb ? fmt(next, 4) : fmt(Math.round(next));
-      if (progress < 1) frame = requestAnimationFrame(roll);
-    }
-    frame = requestAnimationFrame(roll);
-    return () => cancelAnimationFrame(frame);
-  }, [value, bnb]);
-  return <strong title={String(value)}><span ref={node} key={value}>{fmt(value, bnb ? 4 : 5)}</span></strong>;
+function Overview({ stats, blocks, loading }: { stats?: MarketStats; blocks?: number; loading: boolean }) {
+  const scopeLabel = blocks ? `近 ${blocks.toLocaleString("en-US")} 区块` : "近期区块";
+  return (
+    <section aria-label="0xcat 市场概览" className="mb-summary" aria-busy={loading}>
+      {([
+        ["launches", "已发行代币", "平台累计"],
+        ["graduated", "已毕业代币", "平台累计"],
+        ["trades", "成交笔数", scopeLabel],
+        ["volume", "成交量", scopeLabel],
+      ] as const).map(([key, label, scope]) => {
+        const value = stats?.[key];
+        const amount = key === "volume";
+        return (
+          <div className="mb-metric" data-metric={key} key={key}>
+            <MetricArt metric={key} />
+            <span>{label}{amount && " · BNB"}</span>
+            <strong title={value === undefined ? undefined : `${value}${amount ? " BNB" : ""}`}>
+              {loading ? <i className="mb-placeholder" /> : <b key={value}>{value === undefined ? "—" : amount ? bnbAmount(value) : value.toLocaleString("en-US")}</b>}
+            </strong>
+            <small>{scope}</small>
+          </div>
+        );
+      })}
+    </section>
+  );
 }
 
-function Stats({ data, dex }: { data: Snapshot; dex: Map<string, DexListing> }) {
-  const stats = useMemo(() => marketStats(data), [data]);
-  const { leader } = stats;
+function Leaders({ leader, closest }: MarketStats) {
+  if (!leader && !closest) return null;
   return (
-    <div className="cat-stats">
-      {([
-        ["rocket", "新发行", stats.fresh, stats.creations, "窗口内各时段新发行数量"],
-        ["activity", "成交笔数", stats.trades, stats.counts, "最近成交记录按区块分组的笔数"],
-        ["bnb", "成交量 · BNB", stats.volume, stats.amounts, "最近成交记录按区块分组的 BNB 成交量"],
-      ] as const).map(([icon, label, value, bars, hint]) => (
-        <div key={icon}>
-          <span className="mb-label"><Icon name={icon} size={16} />{label}</span>
-          <StatValue value={value} bnb={icon === "bnb"} />
-          <Bars values={bars} label={hint} />
-        </div>
-      ))}
-      <div className="cat-leader">
-        <span className="mb-label"><Icon name="flame" size={16} />成交量领先</span>
-        {leader ? <a key={leader.address} href={tokenUrl(leader.address)}>
-          <Face row={withImage(leader, dex.get(leader.address.toLowerCase()))} />
-          <bdi>{leader.symbol || leader.name}</bdi>
-          <small>{fmt(leader.volume, 4)} BNB</small>
-          <Icon name="arrow-up-right" size={15} />
-        </a> : <strong>—</strong>}
-      </div>
-    </div>
+    <section className="mb-leaders" aria-label="平台焦点">
+      {leader && <a href={tokenUrl(leader.address)} title="当前区块范围内成交量最高">
+        <span><Icon name="flame" />成交量领先</span>
+        <Face row={leader} /><bdi>{leader.symbol || leader.name}</bdi>
+        <b key={leader.volume} title={`${leader.volume} BNB`}>{bnbAmount(leader.volume)} BNB</b><Icon name="arrow-up-right" size={15} />
+      </a>}
+      {closest && <a href={tokenUrl(closest.address)} title="尚未毕业且募资进度达到 80% 的代币中进度最高">
+        <span><Icon name="zap" />即将毕业</span>
+        <Face row={closest} /><bdi>{closest.symbol || closest.name}</bdi>
+        <Progress row={closest} /><Icon name="arrow-up-right" size={15} />
+      </a>}
+    </section>
   );
 }
 
 type Tape = NonNullable<Snapshot["tape"]>;
-function MarketTape({ tape, active, dex, delayed }: {
-  tape: Tape; active: Map<string, Listing>; dex: Map<string, DexListing>; delayed: boolean;
+function MarketTape({ tape, active, delayed }: {
+  tape: Tape; active: Map<string, Listing>; delayed: boolean;
 }) {
   const [expanded, expand] = useState(false);
   const [paused, pause] = useState<Tape>();
@@ -216,11 +222,11 @@ function MarketTape({ tape, active, dex, delayed }: {
     <aside className="mb-tape cat-panel" aria-label="最近成交" data-expanded={expanded}>
       <header>
         <h2><Icon name="activity" size={17} />{paused ? "已暂停" : delayed ? "最近成交" : "实时成交"}</h2>
-        <button type="button" aria-pressed={!!paused} onClick={() => {
+        <button type="button" disabled={!tape.length && !paused} aria-pressed={!!paused} onClick={() => {
           pause(paused ? undefined : tape);
           if (list.current) list.current.scrollTop = 0;
         }}>{paused ? "继续" : "暂停"}</button>
-        <button type="button" aria-expanded={expanded} onClick={() => {
+        <button type="button" disabled={!shown.length} aria-expanded={expanded} onClick={() => {
           expand(!expanded);
           if (list.current) list.current.scrollTop = 0;
         }}>{expanded ? "收起" : "展开"}<Icon name="chevron-down" size={13} /></button>
@@ -233,15 +239,15 @@ function MarketTape({ tape, active, dex, delayed }: {
           const row = active.get(key);
           return (
             <a key={`${trade.tx}-${trade.index}`} className={trade.buy ? "is-buy" : "is-sell"} href={tokenUrl(trade.address)} title={trade.address}>
-              {row && <Face row={withImage(row, dex.get(key))} />}
+              {row && <Face row={row} />}
               <bdi>{row?.symbol || row?.name || short(trade.address)}</bdi>
               <span className={trade.buy ? "cat-good" : "cat-bad"}>{trade.buy ? "买入" : "卖出"}</span>
-              <span>{fmt(trade.bnb, 4)} <small>BNB</small></span>
+              <span title={`${trade.bnb} BNB`}>{bnbAmount(trade.bnb)} <small>BNB</small></span>
               <small>{trade.time ? time(trade.time) : `#${trade.block}`}</small>
             </a>
           );
         })}
-        {!shown.length && <p className="cat-empty">暂无近期成交</p>}
+        {!shown.length && <p className="cat-empty">{delayed ? "成交记录更新中" : "近期区块内暂无成交"}</p>}
       </div>
     </aside>
   );
@@ -249,8 +255,8 @@ function MarketTape({ tape, active, dex, delayed }: {
 
 type View = {
   sort: MarketSortKey; source: MarketSourceFilter; stage: MarketStageFilter;
-  rank: "volume24" | "cap" | "change24"; query: string; page: number; size: number;
-  order?: Address[]; archiveLimit: number; watchSort: "added" | "volume" | "trades";
+  query: string; page: number; size: number;
+  order?: Address[]; watchSort: "added" | "volume" | "trades";
 };
 // Keep only the navigation context in memory. Quotes are fetched afresh on return.
 let back: { view: View; favourites: boolean; y: number } | undefined;
@@ -264,34 +270,30 @@ function Board({ watch, query, favourites }: Props) {
   const filter = query.trim().toLowerCase();
   const [saved] = useState(() => back?.favourites === favourites && back.view.query === filter ? back : undefined);
   const [view, setView] = useState<View>(() => saved?.view ?? {
-    sort: "volume", source: "all", stage: "all", rank: "volume24", query: filter, page: 1, archiveLimit: 10, watchSort: "added",
+    sort: "new", source: "all", stage: "all", query: filter, page: 1, watchSort: "added",
     size: typeof window !== "undefined" && window.matchMedia("(max-width: 680px)").matches ? 10 : 20,
   });
-  const reset = (patch: Partial<View>) => setView({ ...view, ...patch, page: 1, archiveLimit: 10, order: undefined });
+  const reset = (patch: Partial<View>) => setView({ ...view, ...patch, page: 1, order: undefined });
   if (view.query !== filter) reset({ query: filter });
-  const { sort, source, stage, rank } = view;
-  const daily = sort === "dex" && !favourites;
-  const { data, error, retry } = useRead<Snapshot>("markets", 6000, 0, true);
-  const dex = useRead<DexBoard>("dex", 30000, 0, true);
-  const history = useRead<{ listings: Listing[] }>(filter && !favourites && !daily ? "archive" : "", 60000);
+  const { sort, source, stage, watchSort } = view;
+  const { data, error, retry } = useRead<Snapshot>(!favourites || watch.stars.length ? "markets" : "", 6000, 0, true);
+  const loading = !data && !error;
+  const delayed = !!error || !!data?.stale || !!data && Date.now() - data.timestamp * 1000 > 60000;
+  const incomplete = delayed || !!data?.partial;
+  const overview = !favourites && !filter;
+  const stats = useMemo(() => overview && data && !incomplete ? marketStats(data) : undefined,
+    [overview, data, incomplete]);
   const all = data?.listings ?? [];
-  const active = useMemo(() => new Map(all.map((r) => [r.address.toLowerCase(), r])), [data]);
-  const prices = useMemo(() => new Map(dex.data?.listings.map((r) => [r.address.toLowerCase(), r])), [dex.data]);
-  const stars = useWatchRows(favourites ? watch.stars : [], all, query);
-  const rows: (Listing | Row)[] = favourites ? stars.rows : daily
-    ? (dex.data?.listings ?? []).filter((r) => matches(r, filter))
-        .sort((a, b) => (b[rank] ?? -Infinity) - (a[rank] ?? -Infinity))
+  const active = useMemo(() => new Map<string, Listing>(overview ? data?.listings.map((row) => [row.address.toLowerCase(), row]) : []), [data, overview]);
+  const stars = useWatchRows(favourites ? watch.stars : [], favourites ? all : [], query);
+  const rows: (Listing | Row)[] = favourites ? stars.rows
     : filterAndSortListings(all, { query, favourites, stars: watch.stars, source, stage, sort });
-  const watchSort = view.watchSort;
   if (favourites && watchSort !== "added") {
     stars.rows.sort((a, b) => Number(b.listing?.[watchSort] ?? -1) - Number(a.listing?.[watchSort] ?? -1));
   }
-  const archive = useMemo(() => history.data && data ? historyMatches(history.data.listings, active, filter)
-    .filter((r) => (source === "all" || r.source === source) &&
-      (stage === "all" || r.graduated === (stage === "graduated"))) : [], [history.data, data, active, filter, source, stage]);
-  const order = favourites ? view.order?.filter((address) => watch.stars.includes(address)) : view.order;
+  const order = favourites ? view.order?.filter((address) => watch.stars.includes(address)) : data && view.order;
   const page = marketPage(rows, order, view.page, view.size);
-  const ready = daily ? !!dex.data : favourites || !!data;
+  const ready = favourites ? !stars.pending : !!data;
   const table = useRef<HTMLDivElement>(null);
   const restore = useRef(saved?.y);
   const previousQuery = useRef(filter);
@@ -304,95 +306,94 @@ function Board({ watch, query, favourites }: Props) {
   }, [filter]);
   useLayoutEffect(() => {
     if (!ready) return;
-    if (restore.current != null && !(favourites && filter && stars.pending) &&
-        !(filter && !daily && !favourites && !history.data && !history.error)) {
+    if (restore.current != null) {
       window.scrollTo(0, restore.current);
       restore.current = undefined;
     }
-    if ((!favourites || (watchSort !== "added" && !stars.pending)) && !view.order && page.total) setView({ ...view, order: page.ranks });
-    if (favourites && !stars.pending && page.number !== view.page) setView({ ...view, page: page.number });
-  }, [ready, view, favourites, filter, daily, history.data, history.error, stars.pending, page.number, page.total, page.ranks]);
-  const hasFacet = !favourites && !daily && (source !== "all" || stage !== "all");
-  const empty = emptySearchState(query, !!error && !daily, favourites, daily);
+    if (page.number !== view.page) setView({ ...view, page: page.number });
+  }, [ready, view, page.number]);
+  const hasFacet = !favourites && (source !== "all" || stage !== "all");
+  const empty = emptySearchState(query, incomplete && !favourites, favourites);
+  const debut = stats?.launches === 0;
+  const showTape = overview && !!all.length;
   const firstButton = Math.max(1, Math.min(page.number - 1, page.pages - 2));
   function turn(number: number) {
-    setView({ ...view, page: number });
+    // The live first page can reorder. Freeze addresses when the reader starts paging.
+    setView({ ...view, page: number, order: page.ranks });
     table.current?.scrollIntoView({ block: "start" });
   }
   return (
     <main className="mb-board" onClickCapture={(e) => {
       if (!(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) &&
-          (e.target as Element).closest('a[href^="#/bsc/"]')) back = { view, favourites, y: window.scrollY };
+          (e.target as Element).closest('a[href^="#/bsc/"]')) {
+        back = { view: { ...view, order: page.total ? page.ranks : undefined }, favourites, y: window.scrollY };
+      }
     }}>
-      <div className="cat-heading">
-        <div>
-          <h1>{favourites ? "我的自选" : "市场雷达"}</h1>
-          <small>{favourites ? "自选仅保存在本机浏览器" : `Four.meme / OpenFour · BNB 内盘${data ? ` · 近 ${fmt(data.to - data.from + 1)} 区块` : ""}`}</small>
-        </div>
-        {data && <Sync data={data} />}
+      {overview && <>
+        <LaunchBanner />
+        <Overview stats={stats} loading={loading} blocks={data && data.to - data.from + 1} />
+        {stats && <Leaders {...stats} />}
+      </>}
+      <div className="mb-title">
+        {favourites ? <h1>我的自选</h1> : filter ? <h1>搜索结果</h1> : <h2>平台代币</h2>}
+        {favourites ? <small>{watch.stars.length} 个 · 仅保存在本机浏览器</small> : data && !incomplete && (
+          <small>{hasFacet || filter ? `匹配 ${rows.length} / ${all.length}` : "仅展示在 0xcat 发行的代币"}</small>
+        )}
+        {data && <Sync data={error ? { ...data, stale: true } : data} />}
       </div>
-      {error && <Notice message={error} retry={retry} />}
-      {!data && !error && !favourites && <Waiting />}
-      {data && !favourites && <Stats data={data} dex={prices} />}
-      <div className={"mb-layout" + (data && !favourites ? " has-tape" : "")}>
-        {data && !favourites && <MarketTape tape={data.tape ?? []} active={active} dex={prices} delayed={!!error || !!data.stale || !!data.partial || Date.now() - data.timestamp * 1000 > 60000} />}
+      {incomplete && <Notice retry={retry} message={error ? (data ? "更新失败，以下为上次同步的行情。" : error)
+        : data?.partial ? "部分代币读取失败，列表和成交记录可能不完整。" : "链上数据延迟，以下为上次同步的行情。"} />}
+      {loading && !favourites && <div className="mb-loading cat-panel" role="status">
+        正在同步平台发行与链上成交…
+        {[1, 2, 3].map((n) => <div className="mb-placeholder" key={n} />)}
+      </div>}
+      {debut && <section className="mb-debut cat-panel">
+        <EmptyLaunch />
+        <h2>等待首枚代币上线</h2>
+        <p>在 0xcat 完成发行，链上确认后即可在这里查看行情与成交。</p>
+        <a href="#/issue">{reviewMode ? "了解发行流程" : "发行首枚代币"} <Icon name="arrow-right" /></a>
+      </section>}
+      {!debut && (!loading || favourites) && <div className={"mb-layout" + (showTape ? " has-tape" : "")}>
+        {showTape && <MarketTape tape={data?.tape ?? []} active={active} delayed={incomplete} />}
         <div className="mb-results" ref={table}>
-          {favourites && <div className="cat-dex-line">
-            <span>关注 {watch.stars.length} 个代币 · 样本外单独更新</span>
+          {favourites && watch.stars.length > 0 && <div className="mb-tools">
+            <span>自选代币单独更新</span>
             <select aria-label="自选排序" value={watchSort} onChange={(e) => reset({ watchSort: e.target.value as View["watchSort"] })}>
               <option value="added">最近加入</option><option value="volume">按成交量</option><option value="trades">按成交笔数</option>
             </select>
           </div>}
-          {!favourites && (data || daily) && <>
-            <div className="cat-filters" aria-label="行情类型">
-              {([["volume", "成交量"], ["new", "最新发行"], ["trades", "最活跃"], ["progress", "近毕业"], ["dex", "24h 行情"]] as const)
-                .map(([key, label]) => <button key={key} aria-pressed={sort === key} onClick={() => reset({ sort: key })}>{label}</button>)}
+          {!favourites && !!all.length && <div className="mb-tools">
+            <div className="mb-sort" role="group" aria-label="行情排序">
+              {([["new", "最新发行"], ["volume", "成交量"], ["trades", "成交笔数"], ["progress", "募资进度"]] as const)
+                .map(([key, label]) => <button key={key} type="button" aria-pressed={sort === key} onClick={() => reset({ sort: key })}>{label}</button>)}
             </div>
-            {daily ? <div className="cat-dex-line">
-              <span>DEX Screener · {dex.data ? time(dex.data.fetched) : "读取中"}{dex.data?.partial ? " · 部分数据延迟" : ""}</span>
-              <select aria-label="行情排序" value={rank} onChange={(e) => reset({ rank: e.target.value as View["rank"] })}>
-                <option value="volume24">按成交额</option><option value="cap">按市值</option><option value="change24">按涨幅</option>
-              </select>
-            </div> : <div className="cat-facets" aria-label="引擎与状态筛选">
-              <div className="cat-facet-group">
-                {([["all", "全部引擎"], ["Classic", "Classic"], ["OpenFour", "OpenFour"]] as const).map(([val, label]) => (
-                  <button key={val} type="button" aria-pressed={source === val} onClick={() => reset({ source: val })}>{label}</button>
-                ))}
-              </div>
-              <div className="cat-facet-group">
-                {([["all", "全部阶段"], ["curve", "内盘中"], ["graduated", "已毕业"]] as const).map(([val, label]) => (
-                  <button key={val} type="button" aria-pressed={stage === val} onClick={() => reset({ stage: val })}>{label}</button>
-                ))}
-              </div>
-              <small className="cat-facet-count">{hasFacet || filter ? `匹配 ${rows.length} / ${all.length}` : `${all.length} 个代币`}</small>
+            <select aria-label="发行引擎" value={source} onChange={(e) => reset({ source: e.target.value as MarketSourceFilter })}>
+              <option value="all">全部引擎</option><option>Classic</option><option>OpenFour</option>
+            </select>
+            <select aria-label="发行阶段" value={stage} onChange={(e) => reset({ stage: e.target.value as MarketStageFilter })}>
+              <option value="all">全部阶段</option><option value="curve">内盘中</option><option value="graduated">已毕业</option>
+            </select>
+          </div>}
+          <div className="cat-panel mb-table">
+            {!!page.total && <div className="mb-grid mb-caption">
+              <span /><span>代币 / 合约</span><span>价格 · BNB</span><span>近期涨跌</span>
+              <span>成交量 · BNB</span><span>笔数</span><span>募资进度</span><span />
             </div>}
-          </>}
-          {daily && dex.error && <Notice message="美元行情更新失败，请稍后重试。" retry={dex.retry} />}
-          {daily && !dex.error && !dex.data && <div className="cat-empty">正在核对 DEX Screener 交易对…</div>}
-          {ready && <div className="cat-panel mb-table">
-            <div className={"cat-grid cat-caption" + (daily ? " cat-dex-grid" : "")}>
-              <span /><span>代币 / 合约</span>
-              <span>{daily ? "价格 · USD" : "价格 · BNB"}</span>
-              <span>{daily ? "24h 涨跌" : "近期涨跌"}</span>
-              <span>{daily ? "市值" : "成交量 · BNB"}</span>
-              <span>{daily ? "24h 成交额" : "笔数"}</span>
-              <span>{daily ? "市场" : "募资进度"}</span><span />
-            </div>
-            {page.changed && <button className="mb-update" onClick={() => reset({})}>
+            {page.changed && ready && !incomplete && <button className="mb-update" onClick={() => reset({})}>
               <Icon name="refresh-cw" size={14} />{page.added ? `${page.added} 个新代币 · ` : ""}更新排名
             </button>}
             {stars.queue.slice(0, 3).map((address) => <WatchRead key={address} address={address} finish={stars.finish} />)}
-            {page.items.map(({ address, row }) => {
-              const key = address.toLowerCase();
-              const listing = row && ("symbol" in row ? (daily ? active.get(key) ?? row : row) : row.listing);
-              return <MarketRow key={address} address={address} listing={listing} daily={daily} expired={!row}
-                failed={row && "failed" in row && row.failed} watch={watch} dex={row && (daily || !dex.error) ? prices.get(key) : undefined} />;
-            })}
+            {page.items.map(({ address, row }, position) => (
+              <MarketRow key={address} address={address} listing={row && ("symbol" in row ? row : row.listing)}
+                position={position} missing={!row} failed={row && "failed" in row && row.failed} watch={watch} />
+            ))}
             {!!stars.pending && <p className="cat-watch-status" role="status">正在读取 {stars.pending} 个自选代币…</p>}
             {!!stars.failed && <Notice message={`${stars.failed} 个自选代币读取失败，搜索结果可能不完整。`} retry={stars.refresh} />}
-            {!page.total && !stars.pending && !stars.failed && <div className="cat-empty">
-              <p>{archive.length ? "当前样本中暂无匹配，以下为历史记录。" : hasFacet && !filter ? "当前引擎或阶段筛选下暂无匹配代币。" : favourites && filter ? "自选中没有匹配的代币。" : empty.message}</p>
+            {!page.total && !stars.pending && !stars.failed && <div className="cat-empty mb-empty">
+              <Icon name={incomplete && !favourites ? "triangle-alert" : favourites && !filter ? "star" : "search"} size={28} />
+              <p>{hasFacet && !filter && !incomplete ? "当前筛选条件下暂无代币。" : favourites && filter ? "自选中没有匹配的代币。" : empty.message}</p>
               {hasFacet && <button type="button" className="cat-cta" onClick={() => reset({ source: "all", stage: "all" })}>重置筛选</button>}
+              {favourites && !filter && <a href="#/">浏览市场 <Icon name="arrow-right" /></a>}
               {empty.address && <a className="cat-cta" href={tokenUrl(empty.address)}>按合约地址查询 <Icon name="arrow-right" /></a>}
             </div>}
             {!!page.total && <nav className="mb-pages" aria-label="行情分页">
@@ -406,23 +407,10 @@ function Board({ watch, query, favourites }: Props) {
               ))}
               <button disabled={page.number === page.pages} aria-label="下一页" onClick={() => turn(page.number + 1)}><Icon name="arrow-right" /></button>
             </nav>}
-          </div>}
-          {history.error && filter && !daily && !favourites && <Notice message="历史记录暂时无法读取。" retry={history.retry} />}
-          {!!archive.length && <section className="cat-panel mb-archive">
-            <h2><Icon name="history" />历史匹配 · {archive.length}<small>最后观测时间</small></h2>
-            <div>{archive.slice(0, view.archiveLimit).map((r) => <a key={r.address} href={tokenUrl(r.address)}>
-              <Token row={r} showSource /><small>{r.observedAt ? new Date(r.observedAt * 1000).toLocaleString("zh-CN", { hour12: false }) : "时间未知"}</small>
-            </a>)}</div>
-            {archive.length > view.archiveLimit && <button className="mb-update" onClick={() => setView({ ...view, archiveLimit: view.archiveLimit + 20 })}>查看更多历史记录</button>}
-          </section>}
-          <p className="cat-footnote">{daily ? "DEX Screener 每 30 秒刷新。24h 涨跌和成交额按交易对统计。" :
-            "美元参考价来自 DEX Screener。近期涨跌按最近至多 32 笔成交首尾价格计算，不足两笔显示 —。"}</p>
+          </div>
+          {!!page.total && <p className="cat-footnote">{!favourites && data ?
+            `成交量和笔数按当前交易市场近 ${fmt(data.to - data.from + 1)} 个区块统计。` : "成交量和笔数按各代币最近读取的区块统计。"}近期涨跌取最近至多 32 笔成交的首尾价格，不足两笔显示 —。</p>}
         </div>
-      </div>
-      {!favourites && <div className="cat-wallet-intro">
-        <strong><Icon name="wallet" size={17} />独立交易钱包</strong>
-        <span>{reviewMode ? "预览仅供查看，充提与交易已关闭。" : "可选 Hinkal 隐私充提，减少与主钱包的直接关联。买卖和发币仍在链上公开。"}</span>
-        <a href="#/wallet">管理钱包 <Icon name="arrow-right" size={14} /></a>
       </div>}
     </main>
   );

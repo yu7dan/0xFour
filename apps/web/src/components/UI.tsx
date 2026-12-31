@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import icons from "../lib/icons.json";
 import { fmtCountdown, shortAddr, type TokenItem } from "../lib/marketApi.js";
+import { CopyImpact } from "./ControlMotion.js";
 
 export type IconName = keyof typeof icons;
 
@@ -86,21 +87,51 @@ export function Stat({ label, children }: { label: string; children: React.React
   );
 }
 
-export function Copy({ value }: { value: string }) {
-  const [copied, set] = useState(false);
+export function Copy({ value, iconOnly = false, label = "复制地址", onCopied }: {
+  value: string;
+  iconOnly?: boolean;
+  label?: string;
+  onCopied?: () => void;
+}) {
+  const [copied, setCopied] = useState(0);
+  const sequence = useRef(0);
+  useEffect(() => {
+    setCopied(0);
+    return () => { sequence.current++; };
+  }, [value]);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(0), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
   return (
     <button
       type="button"
-      className="gray mini"
+      className={iconOnly ? "cat-copy" : "gray mini cat-copy"}
+      aria-label={copied ? "已复制" : iconOnly ? label : `${label} ${shortAddr(value)}`}
       title={value}
       onClick={async (e) => {
         e.stopPropagation();
-        await navigator.clipboard?.writeText(value).catch(() => {});
-        set(true);
-        setTimeout(() => set(false), 1500);
+        const attempt = ++sequence.current;
+        try {
+          await navigator.clipboard.writeText(value);
+        } catch {
+          if (attempt === sequence.current) {
+            setCopied(0);
+            window.prompt("请手动复制地址", value);
+          }
+          return;
+        }
+        if (attempt !== sequence.current) return;
+        setCopied(attempt);
+        onCopied?.();
       }}
     >
-      {shortAddr(value)} <Icon name={copied ? "check" : "copy"} size={13} />
+      {!iconOnly && shortAddr(value)}
+      <span key={copied} className={copied ? "cat-copy-mark is-copied" : "cat-copy-mark"}>
+        <Icon name={copied ? "check" : "copy"} size={iconOnly ? 16 : 13} />
+        {!!copied && <CopyImpact />}
+      </span>
     </button>
   );
 }

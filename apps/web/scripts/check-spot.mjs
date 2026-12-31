@@ -22,8 +22,9 @@ const positive = (n) => Number.isFinite(Number(n)) && Number(n) > 0;
 const budget = "0.002";
 const checks = [
   ["health", (v) => v.ok === true],
-  ["markets", (v) => fresh(v.timestamp) && v.to > v.from && Array.isArray(v.listings) && v.listings.length > 0],
-  ["dex", (v) => fresh(v.fetched, 30) && Array.isArray(v.listings) && v.listings.length > 0 && v.partial === false],
+  ["markets", (v) => fresh(v.timestamp) && v.to > v.from && !v.partial && !v.stale &&
+    Array.isArray(v.listings) && v.listings.every(row => /^0x[0-9a-f]{64}$/i.test(row.launchTx))],
+  ["issue/launches", (v) => Array.isArray(v.launches)],
   ["issue", (v) => positive(v.target) && Number(v.feeBuy) >= 0 && Number(v.feeSell) >= 0],
   [
     "issue/openfour",
@@ -65,7 +66,7 @@ async function probe([path, verify]) {
     } catch (e) {
       console.warn(attempt === 2 ? "FAIL" : "RETRY", name, e.message.slice(0, 100));
       if (attempt === 2) process.exitCode = 1;
-      else await delay(path === "dex" ? 2500 : 1500);
+      else await delay(1500);
     }
   }
 }
@@ -77,5 +78,5 @@ await probe(["status", (v) => {
   const d = v.dependencies;
   return v.ok === true && v.alive === true && v.readiness === "ready" && v.chainId === 56 &&
     typeof v.uptimeSec === "number" && d?.bsc?.state === "ready" && d.markets?.state === "ready" &&
-    d.dex?.state === "ready" && d.issue?.classic === "ready" && d.issue?.openFour === "ready";
+    d.issue?.classic === "ready" && d.issue?.openFour === "ready";
 }]);

@@ -152,7 +152,7 @@ function MarketApp({ hash }: { hash: string }) {
         )}
         {issueOpened && (
           <div hidden={!issuing}>
-            <IssueStudio key={session?.account ?? "guest"} active={issuing} />
+            <IssueStudio active={issuing} openLogin={() => setLogin("choose")} />
           </div>
         )}
         {issuing || account ? null : address ? (

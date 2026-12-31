@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { formatEther, type Address } from "viem";
 import { reviewMode } from "../lib/review.js";
-import { tradingRules, validAmount, type Detail, type DexBoard, type DexListing, type Estimate } from "../lib/spot.js";
+import { tradingRules, validAmount, type Detail, type Estimate } from "../lib/spot.js";
 import { visitToken } from "../lib/recent.js";
 import { balances } from "../lib/orders.js";
 import { costMessage, displayBNB, position, valueAsset } from "../lib/portfolio.ts";
@@ -9,10 +9,8 @@ import { computeTradeFlow } from "../lib/tokenAnalytics.js";
 import { OrderPanel } from "./OrderPanel.js";
 import { TerminalHistory } from "./TerminalHistory.js";
 import { useTradingAccount } from "./TradingAccount.js";
-import { Icon } from "./UI.js";
+import { Copy, Icon } from "./UI.js";
 import {
-  Change,
-  dollars,
   fmt,
   Notice,
   Price,
@@ -26,33 +24,6 @@ import {
   type TradeReturn,
   type Watch,
 } from "./SpotShared.js";
-
-function DexSummary({ point }: { point: DexListing }) {
-  return (
-    <div className="cat-dex-summary">
-      <span>
-        美元价 <b>{dollars(point.usd)}</b>
-      </span>
-      <span>
-        24h 涨跌 <Change value={point.change24} />
-      </span>
-      <span>
-        24h 成交额 <b>{dollars(point.volume24)}</b>
-      </span>
-      <span>
-        市值 <b>{dollars(point.cap)}</b>
-      </span>
-      {point.graduated && (
-        <span>
-          流动性 <b>{dollars(point.liquidity)}</b>
-        </span>
-      )}
-      <a href={"https://dexscreener.com/bsc/" + point.pairId} target="_blank" rel="noreferrer">
-        DEX Screener <Icon name="arrow-up-right" size={13} />
-      </a>
-    </div>
-  );
-}
 
 function MechanicsStrip({ detail }: { detail: Detail }) {
   const { listing: row, venue, mechanics } = detail;
@@ -425,7 +396,6 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
 
 export function TokenTerminal({ address, watch, ...trade }: { address: Address; watch: Watch } & TradeReturn) {
   const { data, error, retry } = useRead<Detail>("token/" + address, 6000, 0, true);
-  const [copied, copy] = useState(false);
   const { activities, pushToast, session } = useTradingAccount();
   const wallet = session?.account;
   const positionKey = `${address}:${wallet ?? "guest"}`;
@@ -434,18 +404,12 @@ export function TokenTerminal({ address, watch, ...trade }: { address: Address; 
     if (last?.status === "confirmed") retry();
   }, [last?.status, last?.hash]);
   const row = data?.listing;
-  const daily = useRead<DexBoard>("dex", 30000);
-  const point = daily.data?.listings.find(
-    (t) =>
-      t.address === address &&
-      (data?.pair ? t.pairId === data.pair.toLowerCase() : !row?.graduated && !t.graduated),
-  );
   useEffect(() => { if (row) visitToken(row); }, [row?.address]);
   return (
     <>
       <div className="cat-heading">
         <a href="#/">
-          <Icon name="arrow-left" /> 市场雷达
+          <Icon name="arrow-left" /> 发行市场
         </a>
         {data && <Sync data={data} />}
       </div>
@@ -454,24 +418,9 @@ export function TokenTerminal({ address, watch, ...trade }: { address: Address; 
       {data && row && (
         <>
           <div className="cat-panel cat-summary">
-            <Token row={point ? { ...row, dexImage: point.dexImage ?? point.image } : row} showSource />
+            <Token row={row} showSource />
             <Star watch={watch} address={address} />
-            <button
-              aria-label="复制合约地址"
-              title={address}
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(address);
-                  copy(true);
-                  pushToast?.("已复制完整合约地址", "good");
-                  setTimeout(() => copy(false), 1500);
-                } catch {
-                  window.prompt("合约地址", address);
-                }
-              }}
-            >
-              <Icon name={copied ? "check" : "copy"} />
-            </button>
+            <Copy value={address} iconOnly label="复制合约地址" onCopied={() => pushToast?.("已复制完整合约地址", "good")} />
             <a
               aria-label="查看合约"
               href={"https://bscscan.com/token/" + address}
@@ -485,7 +434,14 @@ export function TokenTerminal({ address, watch, ...trade }: { address: Address; 
             </span>
             <Progress row={row} />
           </div>
-          {point && <DexSummary point={point} />}
+          <div className="cat-origin">
+            {row.launchTx ? (
+              <a href={`https://bscscan.com/tx/${row.launchTx}`} target="_blank" rel="noopener noreferrer">
+                0xcat 登记发行 <Icon name="external-link" size={12} />
+              </a>
+            ) : <span>按地址查询 · 未收录到 0xcat 发行市场</span>}
+            {row.creator && <span>创建者 {short(row.creator)}</span>}
+          </div>
           <MechanicsStrip detail={data} />
           <EmbeddedPosition key={positionKey} detail={data} />
           <div className="cat-trade">

@@ -87,12 +87,16 @@ export default function PrivateFunds({
   preset,
   show,
   updated,
+  issuance = false,
+  disabled = false,
 }: {
   s: Session;
   active: boolean;
   preset?: { direction: Direction; recipient?: string; seq: number };
   show: (next: boolean) => void;
   updated: () => void;
+  issuance?: boolean;
+  disabled?: boolean;
 }) {
   const { signing, withWallet } = useTradingAccount();
   const key = historyKey(s.account);
@@ -167,7 +171,8 @@ export default function PrivateFunds({
       window.removeEventListener(historyChanged, refreshRows);
     };
   }, [key]);
-  const waiting = rows.filter((r) => r.stage !== "completed" && r.stage !== "failed");
+  const visible = issuance ? rows.filter((r) => r.direction === "in") : rows;
+  const waiting = visible.filter((r) => r.stage !== "completed" && r.stage !== "failed");
   const pending = waiting.map((r) => r.id + ":" + r.stage).join(",");
   useEffect(() => {
     if (review) section.current?.closest("dialog")?.scrollTo({ top: 0 });
@@ -222,7 +227,7 @@ export default function PrivateFunds({
     }
   }
   async function run(recheck?: Payment) {
-    if (signing || ref.current) return;
+    if (disabled || signing || ref.current) return;
     warn("");
     let submitted = false;
     const c = new AbortController();
@@ -311,7 +316,7 @@ export default function PrivateFunds({
   }
   return (
     <>
-      <div className="cat-fund-route cat-private-route">
+      {!issuance && <div className="cat-fund-route cat-private-route">
           <b><Icon name="shield-check" /> Hinkal 隐私转账</b>
           <small>仅支持原生 BNB。Hinkal 可见双方地址，另收协议费，出款需等待。</small>
           <div className="cat-private-options">
@@ -338,14 +343,14 @@ export default function PrivateFunds({
               {s.kind === "embedded" ? "隐私提现" : "隐私转出"}
             </button>
           </div>
-      </div>
+      </div>}
       {active && (
         <FundingDialog title={incoming ? "Hinkal 隐私充值" : "Hinkal 隐私提现"} busy={signing || !!working} close={() => show(false)}>
         <div className="cat-private cat-out" ref={section}>
           <div className="cat-line">
             <b>{incoming ? "从外部钱包充入" : "从当前钱包转出"}</b>
             <button disabled={signing} onClick={() => show(false)}>
-              取消
+              {issuance ? "返回发行" : "取消"}
             </button>
           </div>
           {review ? (
@@ -373,7 +378,7 @@ export default function PrivateFunds({
             <>
               {incoming ? (
                 <div>
-                  <small>当前钱包收款地址</small>
+                  <small>{issuance ? "发行钱包收款地址" : "当前钱包收款地址"}</small>
                   <code>{s.account}</code>
                 </div>
               ) : (
@@ -413,6 +418,7 @@ export default function PrivateFunds({
             </>
           )}
           <small>Hinkal 会处理双方地址，金额、时间和网络信息仍可能暴露关联。订单号和进度保存在本机。</small>
+          {issuance && <small>充值后需等待实际到账。返回时保留当前草稿，不会自动发行或改走公开转账。</small>}
           {review && (
             <label className="cat-private-confirm">
               <input
@@ -443,21 +449,21 @@ export default function PrivateFunds({
         </div>
         </FundingDialog>
       )}
-      {(saved || rows.length > 0 || (!active && error)) && <div className="cat-private cat-private-history">
+      {(saved || visible.length > 0 || (!active && error)) && <div className="cat-private cat-private-history">
       {!active && error && <p role="alert">{error}</p>}
       {saved && (
         <a href={"https://bscscan.com/tx/" + saved} target="_blank" rel="noreferrer">
           查看刚提交的入池交易 <Icon name="external-link" />
         </a>
       )}
-      {rows.length > 0 && (
+      {visible.length > 0 && (
         <details open={!!waiting.length}>
           <summary className={waiting.length ? "cat-warn-text" : ""}>
-            本机订单 · {rows.length}{waiting.length > 0 && ` · ${waiting.length} 笔待核对`}
+            {issuance ? "发行钱包充值订单" : "本机订单"} · {visible.length}{waiting.length > 0 && ` · ${waiting.length} 笔待核对`}
           </summary>
           {working && !active && <p role="status">{working}</p>}
           <small>提交后可以离开页面。重新打开时可能需要原付款钱包签署查询会话。请勿公开分享订单编号。</small>
-          {rows.map((row) => (
+          {visible.map((row) => (
             <div key={row.id} className="cat-private-row">
               <div className="cat-line">
                 <b>
@@ -469,7 +475,7 @@ export default function PrivateFunds({
                   </a>
                 )}
                 {row.stage !== "failed" && !(row.stage === "completed" && payouts[row.id]) && (
-                  <button disabled={signing} onClick={() => void run(row)}>
+                  <button disabled={disabled || signing} onClick={() => void run(row)}>
                     {row.stage === "completed"
                       ? "查询出款"
                       : validAccess(s, row.direction, row.id)

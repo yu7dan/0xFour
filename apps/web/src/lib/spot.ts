@@ -18,7 +18,7 @@ export interface Listing {
   created: boolean;
   trend: number[];
   image?: string;
-  dexImage?: string;
+  launchTx?: Hash;
   launchedAt?: number;
   observedAt?: number;
   creator?: Address;
@@ -116,21 +116,6 @@ export function validAmount(input: string): boolean {
   return /^(?:0|[1-9]\d{0,19})(?:\.\d{1,18})?$/.test(input) && Number(input) > 0;
 }
 
-// Display-only observations, never used to select a contract or build an order.
-export interface DexListing extends Listing {
-  pairId: string;
-  usd: number;
-  volume24: number | null;
-  change24: number | null;
-  cap: number | null;
-  liquidity: number | null;
-}
-export interface DexBoard {
-  fetched: number;
-  listings: DexListing[];
-  partial: boolean;
-}
-
 export type EmptySearchState = {
   kind: "read_error" | "address_outside_sample" | "sample_miss" | "empty";
   message: string;
@@ -141,7 +126,6 @@ export function emptySearchState(
   query: string,
   hasError: boolean,
   favourites: boolean,
-  dex = false,
 ): EmptySearchState {
   const trimmed = query.trim();
   if (hasError) {
@@ -155,25 +139,19 @@ export function emptySearchState(
     return {
       kind: "address_outside_sample",
       address: getAddress(trimmed),
-      message: dex
-        ? "当前 24h 行情样本中未找到此合约，可直接按合约地址查链上详情。"
-        : "当前行情样本中未找到此合约，可按地址直接查链上详情。",
+      message: "当前列表未收录此合约，可按地址直接查链上详情。",
     };
   }
   if (trimmed) {
     return {
       kind: "sample_miss",
-      message: dex
-        ? "当前 24h 行情样本中未找到匹配项；粘贴完整 0x 合约地址可直接查链上详情。"
-        : "当前行情样本中未找到匹配项，可粘贴完整合约地址查询。",
+      message: "当前列表未找到匹配项，可粘贴完整合约地址查询。",
     };
   }
   return {
     kind: "empty",
-    message: dex
-      ? "暂无可核对的美元行情，请查看内盘。"
-      : favourites
-        ? "点击代币旁的星标，关注的代币会出现在这里。"
-        : "本窗口暂无匹配的代币。",
+    message: favourites
+      ? "点击代币旁的星标，关注的代币会出现在这里。"
+      : "暂无符合条件的 0xcat 发行。",
   };
 }

@@ -18,6 +18,10 @@ vi.mock("viem", async (original) => ({
   ...(await original<typeof import("viem")>()),
   createPublicClient: () => chain,
 }));
+vi.mock("../server/launches.ts", () => ({
+  registeredLaunches: () => [{ address: addr, creator: pair, source: "Classic", block: 1900, launchedAt: 14900,
+    name: "Cat", symbol: "CAT", tx: "0x" + "1".repeat(64) }],
+}));
 import { detail, estimate, feed } from "../server/market.ts";
 const addr = "0x1111111111111111111111111111111111111111";
 const pair = "0x2222222222222222222222222222222222222222";
@@ -51,9 +55,11 @@ describe("0xcat mainnet adapter", () => {
   it("reads a single confirmed block and shares concurrent scans", async () => {
     chain.getLogs
       .mockResolvedValue([])
-      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
         { eventName: "TokenCreate", args: { token: addr }, blockNumber: 1900n },
+        { eventName: "TokenCreate", args: { token: pair }, blockNumber: 1910n },
+        { eventName: "TokenSale", args: { token: pair, cost: parseEther("99"), amount: parseEther("5") },
+          blockNumber: 1940n, blockTimestamp: 14930n, logIndex: 1, transactionHash: "0x9876" },
         {
           eventName: "TokenPurchase",
           args: { token: addr, cost: parseEther("1"), amount: parseEther("5") },
@@ -71,6 +77,8 @@ describe("0xcat mainnet adapter", () => {
       to: 1997,
       listings: [{ created: true, volume: "1", trades: 1, trend: [0.2] }],
     });
+    expect(snapshot.listings.map(row => row.address)).toEqual([addr]);
+    expect(snapshot.tape?.map(t => t.address)).toEqual([addr]);
     const scans = chain.getLogs.mock.calls.reduce((groups, call) => {
       const address = String(call[0].address);
       const pages = groups.get(address) ?? [];
@@ -78,9 +86,9 @@ describe("0xcat mainnet adapter", () => {
       groups.set(address, pages);
       return groups;
     }, new Map<string, unknown[][]>());
-    expect(scans.size).toBe(2);
+    expect([...scans.keys()]).toEqual([manager]);
     for (const pages of scans.values()) {
-      let cursor = BigInt(snapshot.from);
+      let cursor = 1900n;
       for (const call of pages) {
         const { fromBlock, toBlock } = call[0] as { fromBlock: bigint; toBlock: bigint };
         expect(fromBlock).toBe(cursor);
@@ -324,6 +332,6 @@ describe("search empty states", () => {
     });
     expect(emptySearchState("PEPE", false, false)).toMatchObject({ kind: "sample_miss" });
     expect(emptySearchState("", false, true)).toMatchObject({ kind: "empty" });
-    expect(emptySearchState("", false, false, true).message).toContain("美元行情");
+    expect(emptySearchState("", false, false).message).toContain("0xcat");
   });
 });

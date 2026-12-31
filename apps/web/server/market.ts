@@ -12,6 +12,7 @@ import {
   zeroAddress,
   type Address,
   type Hash,
+  type PublicClient,
 } from "viem";
 import { bsc } from "viem/chains";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -25,11 +26,12 @@ import {
   type Trade,
 } from "../src/lib/spot.ts";
 
-import { manager, helper, core, tools, wbnb, router, factory, abi, classicEvents, openEvents } from "../src/lib/bsc.ts";
+import { manager, helper, core, tools, wbnb, factory, abi, classicEvents, openEvents } from "../src/lib/bsc.ts";
 import { classicBuy, classicSell, pcsQuote } from "../src/lib/classicQuote.ts";
 import { creatorPreset, creatorTags } from "../src/lib/openIssue.ts";
 import { issueApi } from "./issue.ts";
-import { createBoard, getIcon } from "./dex.ts";
+import { getIcon } from "./icons.ts";
+import { registeredLaunches, type PublicLaunch } from "./launches.ts";
 import { applyRateHeaders, clientKey, SlidingWindowLimiter } from "./rateLimit.ts";
 import { telemetry, type RouteGroup } from "./telemetry.ts";
 import { SingleFlightCache } from "./cache.ts";
@@ -41,7 +43,7 @@ let index: MarketIndex | undefined;
 function marketIndex() {
   return index ??= createMarketIndex(process.env.CAT_MARKET_DB || ":memory:");
 }
-const failures = { head: 0, classicLogs: 0, openLogs: 0, classicReads: 0, openReads: 0, index: 0, history: 0 };
+const failures = { head: 0, classicLogs: 0, openLogs: 0, pairLogs: 0, classicReads: 0, openReads: 0, pairReads: 0, index: 0, history: 0 };
 const blockTimes = new SingleFlightCache<number>({ maxEntries: 4096, ttlMs: 3600000 });
 
 const archiveUrl = "https://56.rpc.thirdweb.com";
@@ -50,7 +52,7 @@ const rpcUrls = [process.env.BSC_MARKET_RPC, currentUrl, archiveUrl].filter(
   (url): url is string => Boolean(url),
 );
 telemetry.setRpcUrls(rpcUrls);
-const rpc = createPublicClient({
+export const rpc: PublicClient = createPublicClient({
   chain: bsc,
   transport: fallback(
     rpcUrls.map((url) => http(url, { timeout: 7000, retryCount: 0 })),
@@ -87,16 +89,15 @@ type Entry = {
   block: number;
   created: boolean;
   ticks: Tick[];
-  creatorIncentives?: boolean;
+  pair?: Address;
+  launchTx?: Hash;
 };
 type Frame = Pick<Snapshot, "from" | "to" | "timestamp"> & {
-  entries: Map<Address, Entry>;
-  missing?: Set<Listing["source"]>;
   hash?: string;
   parent?: { block: number; hash: string };
 };
 const unit = 10n ** 18n;
-const priceOf = (cost: bigint, amount: bigint) => formatEther((cost * unit) / amount);
+const priceOf = (cost: bigint | number, amount: bigint | number) => formatEther((BigInt(cost) * unit) / BigInt(amount));
 function record(
   entry: Entry,
   log: { transactionHash: Hash; logIndex: number; blockNumber: bigint; blockTimestamp?: bigint | null },
@@ -104,6 +105,8 @@ function record(
   cost: bigint,
   amount: bigint,
 ) {
+  cost = BigInt(cost);
+  amount = BigInt(amount);
   if (amount <= 0n || cost <= 0n) return;
   entry.ticks.push({
     tx: log.transactionHash,
@@ -130,9 +133,12 @@ function stats(entry: Entry) {
     trend: entry.ticks.slice(-32).map((t) => Number(priceOf(t.cost, t.amount))),
   };
 }
-async function head() {
+async function head(minimum = 0) {
   if ((await rpc.getChainId()) !== 56) throw new Error("chain");
-  const blockNumber = (await rpc.getBlockNumber({ cacheTime: 0 })) - 3n;
+  const tip = await rpc.getBlockNumber({ cacheTime: 0 });
+  // A confirmed launch may still be inside the three-block observation lag.
+  if (tip < BigInt(minimum)) throw new MarketError(503, "head_behind_registry");
+  const blockNumber = tip - 3n < BigInt(minimum) ? BigInt(minimum) : tip - 3n;
   const { timestamp, hash } = await rpc.getBlock({ blockNumber });
   const result = { to: Number(blockNumber), timestamp: Number(timestamp), hash };
   telemetry.recordBscHead(result.to, result.timestamp);
@@ -163,9 +169,9 @@ async function rangedLogs<T>(
   }
   return rows;
 }
-async function loadFrame(previous?: Frame): Promise<Frame> {
-  const { to, timestamp, hash } = await head().catch((error) => { failures.head++; throw error; });
-  if (previous && to <= previous.to && (to < previous.to || hash === previous.hash)) return previous;
+async function loadFrame(previous: Frame | undefined, minimum: number): Promise<Frame> {
+  const { to, timestamp, hash } = await head(minimum).catch((error) => { failures.head++; throw error; });
+  if (previous && to === previous.to && hash === previous.hash) return previous;
   let checkpoint: ReturnType<MarketIndex["checkpoint"]>;
   try { checkpoint = index?.checkpoint(); }
   catch { failures.index++; }
@@ -175,62 +181,16 @@ async function loadFrame(previous?: Frame): Promise<Frame> {
     if (block) parent = { block: checkpoint.block, hash: block.hash };
     else failures.index++;
     if (parent && parent.hash !== checkpoint.hash) {
-      previous = undefined;
       blockTimes.clear();
       backfills.clear();
       latestBoard = undefined;
-      cache.clear();
+      boardRead = undefined;
+      details.clear();
+      launchChecks.clear();
     }
   }
   const from = Math.max(0, to - windowSize + 1);
-  const start = Math.max(from, (previous?.to ?? -1) + 1);
-  const [classicResult, openResult] = await Promise.allSettled([
-    rangedLogs(previous?.missing?.has("Classic") ? from : start, to, (fromBlock, toBlock) =>
-      rpc.getLogs({ address: manager, events: classicEvents, fromBlock, toBlock, strict: true }),
-    ),
-    rangedLogs(previous?.missing?.has("OpenFour") ? from : start, to, (fromBlock, toBlock) =>
-      rpc.getLogs({ address: core, events: openEvents, fromBlock, toBlock, strict: true }),
-    ),
-  ]);
-  const missing = new Set<Listing["source"]>();
-  if (classicResult.status === "rejected") { failures.classicLogs++; missing.add("Classic"); }
-  if (openResult.status === "rejected") { failures.openLogs++; missing.add("OpenFour"); }
-  if (missing.size === 2) throw new MarketError(503, "logs_unavailable");
-  const classic = classicResult.status === "fulfilled" ? classicResult.value : [];
-  const open = openResult.status === "fulfilled" ? openResult.value : [];
-  const entries = new Map<Address, Entry>();
-  for (const [key, item] of previous?.entries ?? []) {
-    if (missing.has(item.source)) continue;
-    const ticks = item.ticks.filter((t) => t.block >= from);
-    const created = item.created && item.block >= from;
-    if (created || ticks.length)
-      entries.set(key, { ...item, ticks, created, block: created ? item.block : ticks[0]!.block });
-  }
-  function entry(address: Address, source: Listing["source"], block: bigint): Entry {
-    const current = entries.get(address) ?? {
-      address,
-      source,
-      block: Number(block),
-      created: false,
-      ticks: [],
-    };
-    entries.set(address, current);
-    return current;
-  }
-  for (const l of classic) {
-    const e = entry(l.args.token, "Classic", l.blockNumber);
-    if (l.eventName === "TokenCreate") e.created = true;
-    else record(e, l, l.eventName === "TokenPurchase", l.args.cost, l.args.amount);
-  }
-  for (const l of open) {
-    if (l.args.quoteAsset !== wbnb) continue;
-    const e = entry(l.args.token, "OpenFour", l.blockNumber);
-    if (l.eventName === "TokenCreated") {
-      e.created = true;
-      e.creatorIncentives = matchesCreatorPreset(l.args);
-    } else record(e, l, l.args.isBuy, l.args.curveQuoteAmount, l.args.tokenAmount);
-  }
-  return { from, to, timestamp, entries, missing, hash, parent };
+  return { from, to, timestamp, hash, parent };
 }
 
 function label(s: string) {
@@ -239,7 +199,7 @@ function label(s: string) {
     .trim()
     .slice(0, 80);
 }
-async function readClassic(entries: Entry[], blockNumber: bigint, failed?: () => void): Promise<Listing[]> {
+async function readClassic(entries: Entry[], blockNumber: bigint): Promise<Listing[]> {
   if (!entries.length) return [];
   const calls = entries.flatMap(
     ({ address }) =>
@@ -252,8 +212,6 @@ async function readClassic(entries: Entry[], blockNumber: bigint, failed?: () =>
   );
   const results = await rpc.multicall({ contracts: calls, blockNumber, batchSize: 4096 });
   return entries.flatMap((entry, i) => {
-    if (results[i * 4]?.status === "failure" || results[i * 4 + 1]?.status === "failure" ||
-        results[i * 4 + 2]?.status === "failure" || results[i * 4 + 3]?.status === "failure") failed?.();
     const info = results[i * 4]?.result;
     const name = results[i * 4 + 1]?.result,
       symbol = results[i * 4 + 2]?.result;
@@ -299,7 +257,6 @@ async function readOpen(entry: Entry, blockNumber: bigint) {
     rpc.readContract({ address: entry.address, abi, functionName: "decimals", blockNumber }),
   ]);
   if (decimals !== 18) return;
-  const last = entry.ticks.at(-1);
   const listing: Listing = {
     address: entry.address,
     source: "OpenFour",
@@ -312,7 +269,7 @@ async function readOpen(entry: Entry, blockNumber: bigint) {
     raised: formatEther(raised),
     target: formatEther(data[8]),
     graduated: phase === 3,
-    price: phase === 1 && last ? priceOf(last.cost, last.amount) : null,
+    price: null,
     ...stats(entry),
   };
   return { listing, paused: data[18] || (phase !== 1 && phase !== 3) };
@@ -321,9 +278,9 @@ async function readOpen(entry: Entry, blockNumber: bigint) {
 let last: Frame | undefined;
 let refreshing: Promise<Frame> | undefined;
 let expiry = 0;
-async function frame() {
-  if (last && Date.now() < expiry) return last;
-  refreshing ??= loadFrame(last)
+async function frame(minimum = 0) {
+  if (last && last.to >= minimum && Date.now() < expiry) return last;
+  refreshing ??= loadFrame(last, minimum)
     .then((f) => {
       expiry = Date.now() + 5000;
       last = f;
@@ -334,73 +291,155 @@ async function frame() {
     });
   return refreshing;
 }
-const cache = new Map<string, Promise<Snapshot | Detail>>();
-function cached<T extends Snapshot | Detail>(key: string, load: () => Promise<T>) {
-  const pending = cache.get(key);
-  if (pending) return pending as Promise<T>;
-  if (cache.size >= 100) cache.delete(cache.keys().next().value!);
-  const p = load().catch((err) => {
-    cache.delete(key);
-    throw err;
-  });
-  cache.set(key, p);
-  return p;
-}
-export async function feed() {
-  const f = await frame();
-  const { from, to, timestamp, entries } = f;
-  return cached(String(to), async (): Promise<Snapshot> => {
-    let partial = !!f.missing?.size;
-    function classicFailure() { failures.classicReads++; partial = true; }
-    const recent = [...entries.values()]
-      .sort((a, b) => (b.ticks.at(-1)?.block ?? b.block) - (a.ticks.at(-1)?.block ?? a.block))
-      .slice(0, 160);
-    const [classic, open] = await Promise.all([
-      readClassic(
-        recent.filter((e) => e.source === "Classic"),
-        BigInt(to), classicFailure,
-      ).catch(() => { classicFailure(); return []; }),
-      Promise.all(recent.filter((e) => e.source === "OpenFour").map((e) =>
-        readOpen(e, BigInt(to)).catch(() => { failures.openReads++; partial = true; }),
-      )),
-    ]);
-    const listings = [...classic, ...open.flatMap((o) => (o ? [o.listing] : []))].sort(
-      (a, b) => b.block - a.block,
-    );
-    if (partial && !listings.length) throw new MarketError(503, "markets_incomplete");
-    const trades = new Map<Address, Trade[]>();
-    const tape: NonNullable<Snapshot["tape"]> = [];
-    for (const { address } of listings) {
-      const ticks = history(entries.get(address)!);
-      trades.set(address, ticks);
-      for (const t of ticks.slice(-40)) tape.push({ ...t, address });
-    }
-    tape.sort((a, b) => b.block - a.block || b.index - a.index);
-    if (tape.length > 40) tape.length = 40;
-    const snapshot = { from, to, timestamp, listings, tape, partial };
-    if (index && last === f) {
-      try { index.record(snapshot, trades, f.parent, f.hash); }
-      catch { failures.index++; }
-    }
-    return snapshot;
+const details = new SingleFlightCache<Detail>({ maxEntries: 100, ttlMs: 5000 });
+type Board = { frame: Frame; snapshot: Snapshot; launches: PublicLaunch[]; entries: Map<Address, Entry> };
+let latestBoard: Board | undefined;
+let boardRead: { frame: Frame; launches: PublicLaunch[]; promise: Promise<Snapshot> } | undefined;
+
+function sameLaunches(a: PublicLaunch[], b: PublicLaunch[]) {
+  return a.length === b.length && a.every((l, i) => {
+    const r = b[i]!;
+    return l.address === r.address && l.tx === r.tx && l.source === r.source && l.block === r.block &&
+      l.creator === r.creator && l.launchedAt === r.launchedAt && l.image === r.image && l.description === r.description &&
+      l.website === r.website && l.twitter === r.twitter && l.telegram === r.telegram;
   });
 }
 
-async function resolve(address: Address, f: Frame) {
-  const blockNumber = BigInt(f.to);
-  const entry: Entry = f.entries.get(address) ?? {
-    address,
-    block: 0,
-    source: "Classic",
-    created: false,
-    ticks: [],
-  };
-  const [classic] = entry.source === "Classic" ? await readClassic([entry], blockNumber) : [];
+function withLaunch(row: Listing, launch: PublicLaunch, created: boolean): Listing {
+  const { tx, block, creator, launchedAt, image, description, website, twitter, telegram } = launch;
+  return { ...row, launchTx: tx, block, created, creator, launchedAt, image, description, website, twitter, telegram };
+}
+
+// Bound concurrent RPC work without limiting which registered launches get checked.
+async function batches<T>(items: T[], size: number, read: (batch: T[]) => Promise<void>) {
+  for (let i = 0; i < items.length; i += size) await read(items.slice(i, i + size));
+}
+
+async function loadBoard(f: Frame, launches: PublicLaunch[]): Promise<Snapshot> {
+  const { from, to, timestamp } = f;
+  const blockNumber = BigInt(to);
+  const registry = new Map(launches.map((launch) => [getAddress(launch.address), launch]));
+  const classic: Entry[] = [], open: Entry[] = [];
+  for (const [address, { source, block, tx }] of registry) {
+    (source === "Classic" ? classic : open).push({ address, source, block, created: block >= from, ticks: [], launchTx: tx });
+  }
+  const verified = new Map<Address, Listing>();
+  await Promise.all([
+    batches(classic, 64, async (batch) => {
+      const rows = await readClassic(batch, blockNumber).catch(() => []);
+      failures.classicReads += batch.length - rows.length;
+      for (const row of rows) verified.set(row.address, row);
+    }),
+    batches(open, 4, async (batch) => {
+      await Promise.all(batch.map(async (e) => {
+        const row = (await readOpen(e, blockNumber).catch(() => undefined))?.listing;
+        if (!row || row.block !== e.block || row.creator !== getAddress(registry.get(e.address)!.creator)) {
+          failures.openReads++;
+          return;
+        }
+        verified.set(e.address, row);
+      }));
+    }),
+  ]);
+  const pairs = new Map<Address, Address>();
+  await batches([...verified.values()].filter((row) => row.graduated), 6, async (batch) => {
+    await Promise.all(batch.map(async (row) => {
+      const pair = await readPair(row, blockNumber).catch(() => undefined);
+      if (pair) pairs.set(row.address, pair);
+      else { failures.pairReads++; verified.delete(row.address); }
+    }));
+  });
+
+  const entries = new Map<Address, Entry>();
+  const previous = latestBoard;
+  const prior = previous && (previous.frame === f || (f.parent && previous.frame.hash === f.parent.hash &&
+    previous.frame.to === f.parent.block)) ? previous : undefined;
+  const curves: Entry[] = [], pools: Entry[] = [], openCurves: Entry[] = [];
+  const starts = new Map<Address, number>();
+  for (const group of [classic, open]) for (const e of group) {
+    if (!verified.has(e.address)) continue;
+    e.pair = pairs.get(e.address);
+    const old = prior?.entries.get(e.address);
+    let start = Math.max(from, e.block);
+    if (prior && old && old.launchTx === e.launchTx && old.source === e.source && old.block === e.block && old.pair === e.pair) {
+      e.ticks = old.ticks.filter((t) => t.block >= from);
+      start = Math.max(start, prior.snapshot.to + 1);
+    }
+    entries.set(e.address, e);
+    starts.set(e.address, start);
+    if (start <= to) (e.pair ? pools : e.source === "Classic" ? curves : openCurves).push(e);
+  }
+  async function scan(group: Entry[], kind: "classicLogs" | "openLogs" | "pairLogs") {
+    if (!group.length) return;
+    try {
+      await scanTrades(group, starts, to);
+    } catch {
+      failures[kind]++;
+      // A missing range is unknown activity. Never count it as an idle market.
+      for (const e of group) entries.delete(e.address);
+    }
+  }
+  await Promise.all([
+    scan(curves, "classicLogs"),
+    batches(openCurves, 64, (batch) => scan(batch, "openLogs")),
+    batches(pools, 64, (batch) => scan(batch, "pairLogs")),
+  ]);
+  let partial = entries.size !== registry.size;
+  if (partial && !entries.size) throw new MarketError(503, "markets_incomplete");
+  const listings: Listing[] = [];
+  const trades = new Map<Address, Trade[]>();
+  const tape: NonNullable<Snapshot["tape"]> = [];
+  for (const [address, e] of entries) {
+    const row = withLaunch(verified.get(address)!, registry.get(address)!, e.created);
+    applyActivity(row, e);
+    listings.push(row);
+    const ticks = history(e);
+    trades.set(address, ticks);
+    for (let i = Math.max(0, ticks.length - 40); i < ticks.length; i++) tape.push({ ...ticks[i]!, address });
+  }
+  listings.sort((a, b) => b.block - a.block);
+  tape.sort((a, b) => b.block - a.block || b.index - a.index);
+  if (tape.length > 40) tape.length = 40;
+  try { await timestamps(tape); }
+  catch { failures.history++; partial = true; }
+  const snapshot = { from, to, timestamp, listings, tape: partial ? tape.filter((t) => t.time) : tape, partial };
+  if (last === f && boardRead?.launches === launches) {
+    latestBoard = { frame: f, snapshot, launches, entries };
+    try { index?.record(snapshot, trades, f.parent, f.hash, pairs); }
+    catch { failures.index++; }
+  }
+  return snapshot;
+}
+
+export async function feed(): Promise<Snapshot> {
+  const launches = registeredLaunches();
+  const minimum = launches.reduce((block, launch) => Math.max(block, launch.block), 0);
+  const f = await frame(minimum);
+  if (f.to < minimum) throw new MarketError(503, "head_behind_registry");
+  if (boardRead?.frame === f && sameLaunches(boardRead.launches, launches)) return boardRead.promise;
+  const promise = loadBoard(f, launches).catch((error) => {
+    if (boardRead?.launches === launches) boardRead = undefined;
+    throw error;
+  });
+  boardRead = { frame: f, launches, promise };
+  return promise;
+}
+
+async function resolve(address: Address, blockNumber: bigint) {
+  const entry: Entry = { address, block: 0, source: "Classic", created: false, ticks: [] };
+  const [classic] = await readClassic([entry], blockNumber);
   const open = classic ? undefined : await readOpen(entry, blockNumber);
   const listing = classic ?? open?.listing;
   if (!listing) throw new MarketError(404, "unsupported");
   if (open?.paused) return { listing, venue: "Unavailable" as const };
   if (!listing.graduated) return { listing, venue: listing.source };
+  const pair = await readPair(listing, blockNumber);
+  if (pair) return { listing, venue: "PCS V2" as const, pair };
+  return { listing, venue: "Unavailable" as const };
+}
+
+async function readPair(listing: Listing, blockNumber: bigint) {
+  const { address } = listing;
   const pair = await rpc.readContract({
     address: factory,
     abi,
@@ -412,19 +451,17 @@ async function resolve(address: Address, f: Frame) {
     const [r0, r1] = await rpc.readContract({ address: pair, abi, functionName: "getReserves", blockNumber });
     if (r0 && r1) {
       listing.price = BigInt(address) < BigInt(wbnb) ? priceOf(r1, r0) : priceOf(r0, r1);
-      return { listing, venue: "PCS V2" as const, pair };
+      return pair;
     }
   }
-  return { listing, venue: "Unavailable" as const };
 }
 
 function matchesCreatorPreset(args: { presetId: bigint; encodedTags: string }) {
   return args.presetId === BigInt(creatorPreset) && args.encodedTags === creatorTags;
 }
 
-async function verifyCreatorPreset(listing: Listing, entry?: Entry) {
+async function verifyCreatorPreset(listing: Listing) {
   if (listing.presetId !== String(creatorPreset)) return false;
-  if (entry?.creatorIncentives !== undefined) return entry.creatorIncentives;
   // Older launches fall outside the rolling scan. Check the tags actually emitted at creation.
   const block = BigInt(listing.block);
   return launchChecks.getOrLoad(`${listing.address}:${block}`, async () => {
@@ -464,65 +501,71 @@ async function classicTaxes(address: Address, blockNumber: bigint) {
   return { buyTax: rate(buy.result), sellTax: rate(sell.result) };
 }
 
-async function readTrades(address: Address, result: { listing: Listing; pair?: Address }, f: Frame, tipLogStart?: number) {
-  const { from, to } = f;
-  const market: Entry = { address, block: 0, created: false, source: result.listing.source, ticks: [] };
-  if (result.pair) {
-    const pairAddress = result.pair;
+// Classic token addresses are not indexed, so filter each decoded log before recording it.
+// OpenFour and PCS can also be restricted by indexed token or pair at the RPC boundary.
+async function scanTrades(group: Entry[], starts: Map<Address, number>, to: number) {
+  const first = group[0]!;
+  const from = group.reduce((start, e) => Math.min(start, starts.get(e.address)!), to + 1);
+  const targets = new Map(group.map((e) => [e.pair ?? e.address, e]));
+  const addresses = first.pair || first.source === "OpenFour" ? [...targets.keys()] : [];
+  if (first.pair) {
     const swaps = await rangedLogs(from, to, (fromBlock, toBlock) =>
-      rpc.getLogs({ address: pairAddress, events: swapEvents, fromBlock, toBlock, strict: true }),
+      rpc.getLogs({ address: group.length === 1 ? first.pair : addresses, events: swapEvents, fromBlock, toBlock, strict: true }),
     );
-    const first = BigInt(address) < BigInt(wbnb);
     for (const l of swaps) {
+      const e = targets.get(getAddress(l.address));
+      if (!e || l.removed || Number(l.blockNumber) < starts.get(e.address)!) continue;
       const { amount0In, amount0Out, amount1In, amount1Out } = l.args;
-      const base = first ? amount0Out - amount0In : amount1Out - amount1In;
-      const quote = first ? amount1In - amount1Out : amount0In - amount0Out;
-      const buy = base > 0n;
-      record(market, l, buy, buy ? quote : -quote, buy ? base : -base);
+      const token0 = BigInt(e.address) < BigInt(wbnb);
+      const base = token0 ? amount0Out - amount0In : amount1Out - amount1In;
+      const quote = token0 ? amount1In - amount1Out : amount0In - amount0Out;
+      record(e, l, base > 0n, base > 0n ? quote : -quote, base > 0n ? base : -base);
     }
-    Object.assign(result.listing, stats(market));
-  } else if (tipLogStart !== undefined) {
-    const start = Math.max(from, tipLogStart, to - windowSize + 1);
-    if (result.listing.source === "Classic") {
-      const logs = await rangedLogs(start, to, (fromBlock, toBlock) =>
-        rpc.getLogs({ address: manager, events: classicEvents, fromBlock, toBlock, strict: true }),
-      );
-      for (const l of logs) {
-        if (l.args.token.toLowerCase() !== address.toLowerCase()) continue;
-        if (l.eventName === "TokenCreate") {
-          market.created = true;
-          market.block = Number(l.blockNumber);
-        } else {
-          record(market, l, l.eventName === "TokenPurchase", l.args.cost, l.args.amount);
-        }
-      }
-    } else {
-      const logs = await rangedLogs(start, to, (fromBlock, toBlock) =>
-        rpc.getLogs({ address: core, events: openEvents, fromBlock, toBlock, strict: true }),
-      );
-      for (const l of logs) {
-        if (l.args.token.toLowerCase() !== address.toLowerCase() || l.args.quoteAsset !== wbnb) continue;
-        if (l.eventName === "TokenCreated") {
-          market.created = true;
-          market.block = Number(l.blockNumber);
-          market.creatorIncentives = matchesCreatorPreset(l.args);
-        } else {
-          record(market, l, l.args.isBuy, l.args.curveQuoteAmount, l.args.tokenAmount);
-        }
-      }
+  } else if (first.source === "Classic") {
+    const events = first.launchTx ? [classicEvents[1], classicEvents[2]] as const : classicEvents;
+    const logs = await rangedLogs(from, to, (fromBlock, toBlock) =>
+      rpc.getLogs({ address: manager, events, fromBlock, toBlock, strict: true }),
+    );
+    for (const l of logs) {
+      const e = targets.get(l.args.token);
+      if (!e || l.removed || Number(l.blockNumber) < starts.get(e.address)!) continue;
+      if (l.eventName === "TokenCreate") {
+        if (!e.launchTx) { e.created = true; e.block = Number(l.blockNumber); }
+      } else record(e, l, l.eventName === "TokenPurchase", l.args.cost, l.args.amount);
     }
-    const lastTick = market.ticks.at(-1);
-    Object.assign(result.listing, {
-      ...(market.created ? { created: true, block: market.block } : {}),
-      ...(result.listing.source === "OpenFour" && !result.listing.graduated && lastTick
-        ? { price: priceOf(lastTick.cost, lastTick.amount) }
-        : {}),
-      ...stats(market),
-    });
   } else {
-    market.ticks = f.entries.get(address)?.ticks ?? [];
+    const logs = await rangedLogs(from, to, (fromBlock, toBlock) =>
+      rpc.getLogs({ address: core, event: openEvents[1], args: { token: addresses }, fromBlock, toBlock, strict: true }),
+    );
+    for (const l of logs) {
+      const e = targets.get(l.args.token);
+      if (!e || l.removed || l.args.quoteAsset !== wbnb || typeof l.args.isBuy !== "boolean" ||
+          typeof l.args.curveQuoteAmount !== "bigint" || typeof l.args.tokenAmount !== "bigint" ||
+          Number(l.blockNumber) < starts.get(e.address)!) continue;
+      record(e, l, l.args.isBuy, l.args.curveQuoteAmount, l.args.tokenAmount);
+    }
   }
-  return history(market);
+}
+
+function applyActivity(listing: Listing, e: Entry) {
+  const lastTick = e.ticks.at(-1);
+  if (listing.source === "OpenFour" && !listing.graduated && lastTick) listing.price = priceOf(lastTick.cost, lastTick.amount);
+  if (e.created) { listing.created = true; listing.block = e.block; }
+  Object.assign(listing, stats(e));
+}
+
+async function readTrades(address: Address, result: { listing: Listing; pair?: Address }, f: Frame) {
+  const { listing, pair } = result;
+  const { source, block } = listing;
+  const known = latestBoard?.frame === f ? latestBoard.entries.get(address) : undefined;
+  if (known && known.source === source && known.pair === pair) {
+    applyActivity(listing, known);
+    return history(known);
+  }
+  const e: Entry = { address, source, block, pair, created: block > 0 && block >= f.from, ticks: [] };
+  await scanTrades([e], new Map([[address, Math.max(f.from, block)]]), f.to);
+  applyActivity(listing, e);
+  return history(e);
 }
 
 async function timestamps(trades: Trade[]) {
@@ -541,13 +584,12 @@ async function timestamps(trades: Trade[]) {
   for (const t of trades) if (!t.time) t.time = times.get(t.block)!;
 }
 
-async function loadDetail(address: Address, f: Frame, tipLogStart?: number): Promise<Detail> {
+async function loadDetail(address: Address, f: Frame): Promise<Detail> {
   const { from, to, timestamp } = f;
-  const result = await resolve(address, f);
-  const incomplete = !result.pair && f.missing?.has(result.listing.source);
-  const trades = await readTrades(address, result, f, incomplete ? from : tipLogStart);
+  const result = await resolve(address, BigInt(to));
+  const trades = await readTrades(address, result, f);
   await timestamps(trades);
-  if (index && !tipLogStart && f === last) {
+  if (index && f === last) {
     try { index.recordRange(address, result.pair, from, to, trades); }
     catch { failures.index++; }
   }
@@ -578,7 +620,7 @@ async function loadDetail(address: Address, f: Frame, tipLogStart?: number): Pro
   const taxes = classic ? await classicTaxes(address, BigInt(to)).catch(() => undefined) : undefined;
   const creatorIncentives = classic
     ? undefined
-    : await verifyCreatorPreset(result.listing, f.entries.get(address)).catch(() => null);
+    : await verifyCreatorPreset(result.listing).catch(() => null);
   const mechanics: TokenMechanics = {
     venueContract: result.pair ?? (result.listing.source === "OpenFour" ? core : manager),
     remainingToGraduate,
@@ -605,7 +647,7 @@ async function olderTrades(address: Address, params: URLSearchParams) {
   const latest = await detail(address);
   const pair = latest.pair;
   if (params.get("pair") !== (pair ?? null)) throw new MarketError(409, "venue_changed");
-  const floor = Math.max(1, latest.to - 192000, latest.listing.source === "OpenFour" ? latest.listing.block : 0);
+  const floor = Math.max(1, latest.to - 192000, latest.listing.block);
   if (before > latest.from) throw new MarketError(400, "invalid_cursor");
   if (before <= floor) return { history: [], before, hasOlder: false, gap: false };
   return backfills.getOrLoad(`${address}:${pair}:${before}`, async () => {
@@ -614,8 +656,8 @@ async function olderTrades(address: Address, params: URLSearchParams) {
     if (start === before) {
       const from = Math.max(floor, before - backfillSize);
       const listing = { ...latest.listing, created: false };
-      const range = { from, to: before - 1, timestamp: 0, entries: new Map<Address, Entry>() };
-      const trades = await readTrades(address, { listing, pair }, range, from);
+      const range = { from, to: before - 1, timestamp: 0 };
+      const trades = await readTrades(address, { listing, pair }, range);
       store.recordRange(address, pair, from, range.to, trades);
       canContinue = from > floor && !listing.created;
     }
@@ -630,43 +672,44 @@ async function olderTrades(address: Address, params: URLSearchParams) {
   }).catch((error) => { failures.history++; throw error; });
 }
 
-let latestBoard: Snapshot | undefined;
-function warm(address: Address) {
-  void metadata(address).catch(() => undefined);
-}
-function withMetadata(row: Listing): Listing {
-  return { ...peekMetadata(row.address), ...row };
-}
 export async function boardSnapshot(): Promise<Snapshot> {
   marketIndex();
   let snapshot: Snapshot;
   try {
     snapshot = await feed();
   } catch (error) {
-    if (!latestBoard || Date.now() / 1000 - latestBoard.timestamp > 300) throw error;
-    snapshot = { ...latestBoard, stale: true };
-  }
-  if (!snapshot.stale && snapshot !== latestBoard && (!latestBoard || latestBoard.to <= snapshot.to)) {
-    latestBoard = snapshot;
-    for (const row of [...snapshot.listings].sort((a, b) => b.trades - a.trades)) warm(row.address);
-    if (snapshot.tape?.some((t) => !t.time)) void timestamps(snapshot.tape).catch(() => { failures.history++; });
+    const prior = latestBoard;
+    if (!prior || Date.now() / 1000 - prior.snapshot.timestamp > 300 ||
+        !sameLaunches(prior.launches, registeredLaunches())) throw error;
+    snapshot = { ...prior.snapshot, stale: true };
   }
   telemetry.recordMarkets(snapshot.timestamp, snapshot.listings.length, snapshot.partial || snapshot.stale);
-  return { ...snapshot, listings: snapshot.listings.map(withMetadata) };
+  return snapshot;
 }
 
 export async function detail(address: Address) {
+  address = getAddress(address);
   const f = await frame();
+  let result: Detail;
   try {
-    return await cached(f.to + address, () => loadDetail(address, f));
+    result = await details.getOrLoad(`${f.to}:${address}`, () => loadDetail(address, f));
   } catch (err) {
     // Newly launched tokens confirm before the rolling head - 3 board catches up.
     if (!(err instanceof MarketError) || err.status !== 404) throw err;
     const tip = await latestBlock();
     if (tip.to <= f.to) throw err;
-    const tipFrame: Frame = { from: f.from, to: tip.to, timestamp: tip.timestamp, entries: new Map() };
-    return cached(tip.to + address, () => loadDetail(address, tipFrame, f.to + 1));
+    const tipFrame: Frame = { from: f.to + 1, to: tip.to, timestamp: tip.timestamp };
+    result = await details.getOrLoad(`tip:${tip.to}:${address}`, () => loadDetail(address, tipFrame));
   }
+  const row = result.listing;
+  let launches: PublicLaunch[];
+  try { launches = registeredLaunches(); }
+  catch { return result; } // Registration metadata is optional for direct chain reads.
+  const launch = launches.find((l) => getAddress(l.address) === address && l.source === row.source &&
+    l.block <= result.to && (!row.block || l.block === row.block) && (!row.creator || getAddress(l.creator) === row.creator));
+  if (!launch) return result;
+  const listing = withLaunch(row, launch, launch.block >= result.from);
+  return { ...result, listing, hasOlder: !listing.created && result.from > 0 };
 }
 
 export async function estimate(address: Address, buy: boolean, input: string): Promise<Estimate> {
@@ -675,14 +718,14 @@ export async function estimate(address: Address, buy: boolean, input: string): P
   let { to, timestamp } = await head();
   let resolved: Awaited<ReturnType<typeof resolve>>;
   try {
-    resolved = await resolve(address, { from: to, to, timestamp, entries: new Map() });
+    resolved = await resolve(address, BigInt(to));
   } catch (err) {
     if (!(err instanceof MarketError) || err.status !== 404) throw err;
     const tip = await latestBlock();
     if (tip.to <= to) throw err;
     to = tip.to;
     timestamp = tip.timestamp;
-    resolved = await resolve(address, { from: to, to, timestamp, entries: new Map() });
+    resolved = await resolve(address, BigInt(to));
   }
   const blockNumber = BigInt(to);
   const { venue, listing } = resolved;
@@ -727,28 +770,6 @@ export async function estimate(address: Address, buy: boolean, input: string): P
   };
 }
 
-const dexBoard = createBoard(
-  feed,
-  (addresses, block) =>
-    readClassic(
-      addresses.map((address) => ({ address, source: "Classic", block: 0, created: false, ticks: [] })),
-      block,
-    ),
-  async (addresses, blockNumber) => {
-    const results = await rpc.multicall({
-      contracts: addresses.map(
-        (address) => ({ address: factory, abi, functionName: "getPair", args: [address, wbnb] }) as const,
-      ),
-      blockNumber,
-    });
-    const pairs = new Map<Address, Address>();
-    for (const [index, address] of addresses.entries()) {
-      const pair = results[index]?.result;
-      if (typeof pair === "string" && isAddress(pair) && pair !== zeroAddress) pairs.set(address, pair);
-    }
-    return pairs;
-  },
-);
 const MARKET_CONCURRENCY_LIMIT = 24;
 const readLimiter = new SlidingWindowLimiter({ limit: 240, windowMs: 60_000 });
 const iconLimiter = new SlidingWindowLimiter({ limit: 360, windowMs: 60_000 });
@@ -795,23 +816,20 @@ export async function marketApi(req: IncomingMessage, res: ServerResponse, next:
       res.end(icon.bytes);
       return;
     }
-    if (pathname === "/api/spot/dex") {
-      group = "dex";
-      const board = await dexBoard();
-      telemetry.recordDexBoard(board.fetched, board.partial, board.listings.length);
-      for (const row of board.listings) warm(row.address);
-      return send(200, { ...board, listings: board.listings.map((row) => ({ ...row, ...peekMetadata(row.address) })) });
-    }
     if (pathname === "/api/spot/markets") {
       group = "markets";
       const snapshot = await boardSnapshot();
       return send(200, snapshot);
     }
     if (pathname === "/api/spot/archive") {
-      const current = new Set(latestBoard?.listings.map((t) => t.address));
-      return send(200, { listings: marketIndex().archive(current, 1000) });
+      const launches = registeredLaunches();
+      const current = new Set(latestBoard?.snapshot.listings.map((t) => t.address));
+      const rows = marketIndex().archive(launches, current);
+      const byAddress = new Map(launches.map((l) => [l.address.toLowerCase(), l]));
+      return send(200, { listings: rows.map((row) => withLaunch(row, byAddress.get(row.address.toLowerCase())!, false)) });
     }
     const [, action, token] = pathname.match(/^\/api\/spot\/(token|quote|history)\/(0x[0-9a-fA-F]{40})$/) ?? [];
+    if (!action && !/^\/api\/spot\/(token|quote|history)\//.test(pathname)) return send(404, { error: "not_found" });
     group = action === "quote" ? "quote" : "token";
     if (!token || !isAddress(token)) throw new MarketError(400, "invalid_token");
     const address = getAddress(token);
@@ -819,8 +837,9 @@ export async function marketApi(req: IncomingMessage, res: ServerResponse, next:
     if (action === "token") {
       marketIndex();
       const result = await detail(address);
-      warm(address);
-      return send(200, { ...result, listing: withMetadata(result.listing) });
+      if (result.listing.launchTx) return send(200, result);
+      void metadata(address).catch(() => undefined);
+      return send(200, { ...result, listing: { ...peekMetadata(address), ...result.listing } });
     }
     const side = searchParams.get("side");
     if (side !== "buy" && side !== "sell") throw new MarketError(400, "invalid_side");

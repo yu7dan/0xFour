@@ -27,7 +27,7 @@ describe("verified Four metadata", () => {
     const upstream = vi.fn(async () => Response.json({ code: 0, data: {
       ...info, descr: "  示例\n\u202e代币\u0000 ", webUrl: "https://example.org/site",
       twitterUrl: "https://x.com/example", telegramUrl: "https://t.me/example",
-      price: "0", wallet: creator, name: "spoof", dexImage: "https://evil.test/track",
+      price: "0", wallet: creator, name: "spoof", launchTx: "0xbad",
     } }));
     vi.stubGlobal("fetch", upstream);
     vi.stubEnv("CAT_ICON_SIGNING_KEY", "first");
@@ -103,7 +103,7 @@ describe("verified Four metadata", () => {
 
 describe("signed Four icons", () => {
   it("rejects untrusted origins, paths, formats and tampering before connecting", async () => {
-    const { fourIconPath, getIcon } = await import("../server/dex.ts");
+    const { fourIconPath, getIcon } = await import("../server/icons.ts");
     const upstream = vi.fn();
     vi.stubGlobal("fetch", upstream);
     for (const url of [image + "?track=1", image.replace(".webp", ".svg"), image.replace("market/", "market/../"),
@@ -116,8 +116,25 @@ describe("signed Four icons", () => {
     expect(upstream).not.toHaveBeenCalled();
   });
 
+  it("verifies signatures across instances and checks the raster header even if the MIME is wrong", async () => {
+    vi.stubEnv("CAT_ICON_SIGNING_KEY", "fixture-four");
+    const { fourIconPath } = await import("../server/icons.ts");
+    const url = new URL(fourIconPath(image)!, "https://example.test");
+    const key = url.pathname.split("/").at(-1)!;
+    const sig = url.searchParams.get("sig");
+    vi.resetModules();
+    const { getIcon } = await import("../server/icons.ts");
+    const webp = Buffer.from("524946468000000057454250", "hex");
+    const upstream = vi.fn(async () => new Response(webp, { headers: { "content-type": "image/png" } }));
+    vi.stubGlobal("fetch", upstream);
+    expect(await getIcon(key, sig)).toEqual({ type: "image/webp", bytes: webp });
+    vi.stubEnv("CAT_ICON_SIGNING_KEY", "rotated");
+    expect(await getIcon(key, sig)).toBeUndefined();
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
   it("serves a re-encoded raster with a different extension and rejects SVG and oversized bodies", async () => {
-    const { fourIconPath, getIcon } = await import("../server/dex.ts");
+    const { fourIconPath, getIcon } = await import("../server/icons.ts");
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
     const headers = { "content-type": "image/png" };
     const upstream = vi.fn().mockResolvedValueOnce(new Response(png, { headers }))

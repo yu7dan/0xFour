@@ -85,9 +85,6 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
           }
           await route.fulfill({ json: listing });
         });
-        await p.route("**/api/spot/dex", (route) =>
-          route.fulfill({ json: { listings: [], partial: true, fetched: Math.floor(Date.now() / 1000) } }),
-        );
       }
       await p.exposeFunction("forkRpc", async ({ method, params }) => {
         if (["eth_accounts", "eth_requestAccounts"].includes(method)) return [account];

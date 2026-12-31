@@ -9,6 +9,9 @@
   container-type: inline-size;
 }
 .price-controls,
+.price-modes,
+.price-legend,
+.price-progress,
 .price-periods,
 .price-tools,
 .price-readout,
@@ -18,18 +21,50 @@
   gap: 4px;
 }
 .price-controls {
-  padding: 10px 12px 6px;
-  justify-content: space-between;
+  padding: 14px 16px 8px;
+  gap: 16px;
+}
+.price-modes {
+  padding: 3px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 80%, var(--card));
+  border: 1px solid var(--line);
+}
+.price-legend {
+  gap: 14px;
+  font-size: 11px;
+}
+.price-legend span::before {
+  content: "";
+  display: inline-block;
+  border: 4px solid transparent;
+  border-bottom: 7px solid currentColor;
+  border-top: 0;
+  margin: 0 4px 1px 0;
+}
+.price-legend [data-side="sell"]::before {
+  transform: rotate(180deg);
 }
 .price-periods {
+  padding: 0 16px;
   overflow-x: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
 }
 .price-tools {
   flex: none;
-  border-left: 1px solid var(--line);
-  padding-left: 6px;
+  margin-left: auto;
+  gap: 2px;
+}
+.price-chart .price-tools button {
+  padding: 0;
+  width: 32px;
+  font-size: 20px;
+  font-weight: 500;
+}
+.price-tools button:last-child {
+  margin-left: 6px;
+  border: 1px solid var(--line);
 }
 .price-chart button {
   flex: none;
@@ -45,33 +80,105 @@
   color: var(--chart-accent);
   background: var(--soft);
 }
+.price-chart .price-modes button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--chart-accent) 11%, var(--card));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chart-accent) 16%, transparent);
+}
 .price-chart button:focus-visible {
   outline: 1px solid currentColor;
   outline-offset: -1px;
 }
 .price-readout {
   flex-wrap: wrap;
-  padding: 3px 16px 10px;
-  gap: 3px 14px;
+  padding: 4px 18px 10px;
+  gap: 3px 10px;
   color: var(--muted);
   line-height: 1.45;
 }
-.price-readout span {
+.price-readout :is(span, strong, time) {
   white-space: nowrap;
+}
+.price-readout strong {
+  font-size: 19px;
+  letter-spacing: -0.035em;
+  color: var(--ink);
+}
+.price-readout strong small {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0;
+}
+.price-readout:not(.price-ohlc) time {
+  margin-left: auto;
+}
+.price-readout > b {
+  font-size: 11px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  padding: 2px 5px;
 }
 .price-readout b {
   font-weight: 550;
+  color: var(--ink);
 }
-.price-readout[data-direction="up"] b {
+.price-chart [data-side="buy"], .price-ohlc[data-side="buy"] b {
   color: var(--good);
 }
-.price-readout[data-direction="down"] b {
+.price-chart [data-side="sell"], .price-ohlc[data-side="sell"] b {
   color: var(--bad);
 }
 .price-chart .chart {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+.price-path {
+  cursor: crosshair;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.price-path:focus-visible {
+  outline: 1px solid var(--chart-accent);
+  outline-offset: -1px;
+}
+.price-path svg {
+  display: block;
+  pointer-events: none;
+  font: 500 11px Inter, system-ui, sans-serif;
+  text-anchor: middle;
+  fill: var(--muted);
+}
+.price-grid {
+  stroke: var(--line);
+  stroke-dasharray: 3 4;
+}
+.price-line {
+  fill: none;
+  stroke: var(--chart-accent);
+  stroke-width: 2.3;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.price-marker {
+  stroke: var(--card);
+  stroke-width: 1.5;
+  paint-order: stroke;
+}
+.price-latest, .price-cursor {
+  color: var(--chart-accent);
+  fill: currentColor;
+}
+.price-cursor {
+  color: var(--ink);
+}
+.price-latest text, .price-cursor text {
+  fill: var(--card);
+  font-weight: 700;
+}
+.cat .price-path :is(.price-latest, .price-cursor) text {
+  fill: #101314;
 }
 .price-empty {
   display: flex;
@@ -82,16 +189,40 @@
   padding: 16px;
   color: var(--muted);
   text-align: center;
+  background-image: radial-gradient(var(--line) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.price-empty svg {
+  color: var(--chart-accent);
+  margin-bottom: 4px;
 }
 .price-footer {
   flex-wrap: wrap;
   border-top: 1px solid var(--line);
-  padding: 5px 12px;
+  gap: 4px 10px;
+  padding: 7px 14px;
+  min-height: 46px;
   color: var(--muted);
 }
 .price-footer > :first-child {
-  margin-right: auto;
-  padding: 3px 4px;
+  font-weight: 620;
+  color: var(--ink);
+}
+.price-footer > button:first-of-type {
+  margin-left: auto;
+}
+.price-progress {
+  gap: 7px;
+}
+.price-progress i {
+  display: block;
+  height: 4px;
+  width: 56px;
+  border-radius: 99px;
+  background: var(--soft);
+}
+.price-progress i i {
+  background: var(--chart-accent);
 }
 .price-footer .price-reset {
   color: var(--chart-accent);
@@ -101,7 +232,11 @@
 }
 @container (max-width: 560px) {
   .price-controls {
-    padding: 6px;
+    padding: 10px 10px 5px;
+    gap: 4px;
+  }
+  .price-legend {
+    display: none;
   }
   .price-chart button {
     min-height: 36px;
@@ -109,17 +244,46 @@
   }
   .price-periods {
     gap: 1px;
+    padding-inline: 6px;
   }
   .price-readout {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+    gap: 4px 8px;
     padding: 2px 10px 8px;
-    gap: 3px;
+    font-size: 11px;
+  }
+  .price-readout strong {
+    font-size: 16px;
+  }
+  .price-ohlc {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  }
+  .price-ohlc time {
+    grid-column: 1 / -1;
     font-size: 11px;
   }
   .price-footer {
-    padding: 4px 6px;
+    padding: 7px 10px;
+    gap: 2px 7px;
     font-size: 11px;
+  }
+}
+@container (max-width: 368px) {
+  .price-controls {
+    padding-inline: 6px;
+  }
+  .price-chart .price-modes button {
+    padding-inline: 5px;
+    gap: 3px;
+    font-size: 11px;
+  }
+  .price-tools button:last-child {
+    margin-left: 0;
+  }
+}
+@container (max-width: 290px) {
+  .price-modes svg {
+    display: none;
   }
 }
 body:has(.price-chart.is-expanded) {

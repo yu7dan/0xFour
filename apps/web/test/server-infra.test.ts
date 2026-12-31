@@ -74,7 +74,6 @@ describe("server infrastructure (cache, rate limiter, telemetry, security header
     const tel = new ServerTelemetry();
     tel.setRpcUrls(["https://bsc-rpc.publicnode.com/secret-path"]);
     tel.recordBscHead(142_300_000, 1_798_600_000);
-    tel.recordDexBoard(1_798_600_010, false, 2);
     tel.recordIssueTerms("Classic", 1_798_600_020_000);
     for (const ms of [10, 20, 30, 40, 200]) tel.recordRequest("markets", 200, ms);
     tel.recordRequest("markets", 503, 500);
@@ -87,33 +86,30 @@ describe("server infrastructure (cache, rate limiter, telemetry, security header
     expect(snap.dependencies.bsc.rpcHosts).toEqual(["bsc-rpc.publicnode.com"]);
     expect(snap.dependencies.bsc.lastBlock).toBe(142_300_000);
     expect(snap.dependencies.bsc.lagSec).toBe(30);
-    expect(snap.dependencies.dex).toMatchObject({ ageSec: 20, partial: false });
     expect(snap.dependencies.issue.classicTermsAgeSec).toBe(10);
     expect(snap.routes.markets).toMatchObject({ requests: 6, errors4xx: 0, errors5xx: 1, p50Ms: 30, p95Ms: 500 });
     expect(snap.rateLimited).toBe(1);
   });
 
-  it("keeps missing samples unknown and degrades immediately on partial, empty or failed reads", () => {
+  it("distinguishes a verified empty market from a partial read and failed issuance service", () => {
     const now = 1_800_000_000;
     const tel = new ServerTelemetry("ABCDEF0123456789abcdef0123456789abcdef01");
     const snapshot = () => tel.snapshot({ market: 24, issue: 5 }, now * 1000);
     expect(snapshot()).toMatchObject({ ok: false, alive: true, readiness: "unknown", revision: "abcdef012345" });
     tel.recordBscHead(12, now);
-    tel.recordMarkets(now, 1);
-    tel.recordDexBoard(now, true, 2);
-    expect(snapshot()).toMatchObject({ readiness: "degraded", dependencies: { dex: { state: "partial" } } });
-    tel.recordDexBoard(now, false, 0);
-    expect(snapshot().dependencies.dex.state).toBe("empty");
-    tel.recordDexBoard(now, false, 2);
+    tel.recordMarkets(now, 1, true);
+    expect(snapshot()).toMatchObject({ readiness: "degraded", dependencies: { markets: { state: "partial" } } });
+    tel.recordMarkets(now, 0);
+    expect(snapshot().dependencies.markets.state).toBe("ready");
     tel.recordIssueTerms("Classic", now * 1000);
     expect(snapshot().readiness).toBe("unknown");
     tel.recordIssueFailure("OpenFour");
     expect(snapshot()).toMatchObject({ readiness: "degraded", dependencies: { issue: { openFour: "failed" } } });
     tel.recordIssueTerms("OpenFour", now * 1000);
     expect(snapshot()).toMatchObject({ ok: true, readiness: "ready" });
-    tel.recordRequest("dex", 503, 100);
-    expect(snapshot().dependencies.dex).toMatchObject({ state: "failed", ageSec: 0 });
-    tel.recordDexBoard(now, false, 1);
+    tel.recordRequest("markets", 503, 100);
+    expect(snapshot().dependencies.markets).toMatchObject({ state: "failed", ageSec: 0 });
+    tel.recordMarkets(now, 1);
     tel.recordRequest("issue", 422, 10);
     expect(snapshot().readiness).toBe("ready");
   });
@@ -124,14 +120,12 @@ describe("server infrastructure (cache, rate limiter, telemetry, security header
     const snapshot = (seconds: number) => tel.snapshot({ market: 24, issue: 5 }, (now + seconds) * 1000);
     tel.recordBscHead(100, now);
     tel.recordMarkets(now, 1);
-    tel.recordDexBoard(now, false, 1);
     tel.recordIssueTerms("Classic", now * 1000);
     tel.recordIssueTerms("OpenFour", now * 1000);
     expect(snapshot(14)).toMatchObject({ ok: true, revision: null });
     expect(snapshot(15)).toMatchObject({
       ok: false, readiness: "degraded", dependencies: { issue: { classic: "stale", openFour: "stale" } },
     });
-    expect(snapshot(30).dependencies.dex.state).toBe("stale");
     tel.recordBscHead(200, now + 60);
     expect(snapshot(60).dependencies).toMatchObject({ bsc: { state: "ready" }, markets: { state: "stale" } });
     expect(snapshot(120).dependencies.bsc.state).toBe("stale");

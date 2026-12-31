@@ -3,12 +3,13 @@ import { createRequire } from "node:module";
 import { dirname } from "node:path";
 import type * as SQLite from "node:sqlite";
 import type { Listing, Snapshot, Trade } from "../src/lib/spot.ts";
+import type { PublicLaunch } from "./launches.ts";
 
 type Address = Listing["address"];
 type Checkpoint = { block: number; hash: string };
 type Archived = Listing & { observedAt: number };
 const retentionBlocks = 200_000;
-const maxListings = 4096;
+type LaunchIdentity = Pick<PublicLaunch, "address" | "source" | "tx" | "block">;
 
 function open(path: string): SQLite.DatabaseSync {
   const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof SQLite;
@@ -48,16 +49,15 @@ function marketKey(address: Address, pair?: Address) {
 
 // Persist only public board fields. In particular, signed image URLs expire.
 function archived(l: Listing, observedAt: number): Archived {
-  const { address, name, symbol, source, presetId, graduated, raised, target, price, trades, volume, block, created, trend } = l;
-  return { address, name, symbol, source, presetId, graduated, raised, target, price, trades, volume, block, created, trend, observedAt };
+  const { address, launchTx, name, symbol, source, presetId, graduated, raised, target, price, trades, volume, block, created, trend } = l;
+  return { address, launchTx, name, symbol, source, presetId, graduated, raised, target, price, trades, volume, block, created, trend, observedAt };
 }
 
 export interface MarketIndex {
   checkpoint(): Checkpoint | undefined;
-  record(snapshot: Snapshot, trades: Map<Address, Trade[]>, parent?: Checkpoint, tipHash?: string): void;
-  recordPair(address: Address, pair: Address, from: number, to: number, trades: Trade[]): void;
+  record(snapshot: Snapshot, trades: Map<Address, Trade[]>, parent?: Checkpoint, tipHash?: string, pairs?: Map<Address, Address>): void;
   recordRange(address: Address, pair: Address | undefined, from: number, to: number, trades: Trade[]): void;
-  archive(exclude: Set<Address>, limit: number): Archived[];
+  archive(launches: readonly LaunchIdentity[], exclude: Set<Address>): Archived[];
   hasHistory(address: Address, pair: Address | undefined, before: number): boolean;
   coveredFrom(address: Address, pair: Address | undefined, before: number): number;
   history(address: Address, pair: Address | undefined, before: number, limit: number): {
@@ -136,7 +136,7 @@ export function createMarketIndex(path: string): MarketIndex {
       connection?.close();
       connection = undefined;
     },
-    record(snapshot, trades, parent, tipHash) {
+    record(snapshot, trades, parent, tipHash, pairs) {
       const { from, to, timestamp, listings } = snapshot;
       write(to, (db, scan) => {
         const prior = checkpoint();
@@ -148,30 +148,34 @@ export function createMarketIndex(path: string): MarketIndex {
           db.exec("DELETE FROM trades; DELETE FROM scans; DELETE FROM listings;");
         }
         const save = db.prepare("INSERT OR REPLACE INTO listings VALUES (?, ?, ?)");
-        const curves = new Map<string, Trade[]>();
-        for (const [address, ticks] of trades) curves.set(marketKey(address), ticks);
+        const activity = new Map<string, Trade[]>();
+        for (const [address, ticks] of trades) activity.set(marketKey(address), ticks);
         for (const listing of listings) {
+          if (!listing.launchTx) continue;
           const key = marketKey(listing.address);
           save.run(key, to, JSON.stringify(archived(listing, timestamp)));
-          scan(key, from, curves.get(key) ?? []);
+          const pair = pairs?.get(listing.address);
+          if (!listing.graduated || pair) scan(marketKey(listing.address, pair), from, activity.get(key) ?? []);
         }
-        db.prepare("DELETE FROM listings WHERE rowid IN (SELECT rowid FROM listings ORDER BY tip DESC, rowid DESC LIMIT -1 OFFSET ?)").run(maxListings);
         db.prepare("UPDATE state SET block = ?, hash = ?").run(to, tipHash ?? null);
       });
     },
-    recordPair: recordRange,
-    archive(exclude, limit) {
+    archive(launches, exclude) {
       const rows: Archived[] = [];
-      if (limit <= 0) return rows;
-      const live = new Set<string>();
-      for (const address of exclude) live.add(marketKey(address));
-      const recent = database().prepare("SELECT address, data FROM listings ORDER BY tip DESC, rowid DESC");
-      for (const row of recent.iterate()) {
-        if (live.has(String(row.address))) continue;
-        rows.push(JSON.parse(String(row.data)));
-        if (rows.length >= limit) break;
+      const wanted = new Map(launches.map((l) => [marketKey(l.address), l]));
+      for (const address of exclude) wanted.delete(marketKey(address));
+      if (!wanted.size) return rows;
+      // Old databases may also contain observations from unrelated public launches.
+      const find = database().prepare("SELECT data FROM listings WHERE address = ?");
+      for (const [key, launch] of wanted) {
+        const row = find.get(key);
+        if (!row) continue;
+        const item = JSON.parse(String(row.data)) as Archived;
+        if (item.launchTx?.toLowerCase() !== launch.tx.toLowerCase() || marketKey(item.address) !== key ||
+            item.source !== launch.source || item.block !== launch.block) continue;
+        rows.push(archived(item, item.observedAt));
       }
-      return rows;
+      return rows.sort((a, b) => b.observedAt - a.observedAt);
     },
     hasHistory(address, pair, before) {
       return !!database().prepare("SELECT 1 FROM trades WHERE market = ? AND block < ? LIMIT 1").get(marketKey(address, pair), before);

@@ -339,3 +339,15 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+---
+
+Control motion adapted from two projects by Justin Finkelman (2026, MIT).
+
+Sakuga VFX · star-rating/star-rating.js starNova, copy/copy.js impactFlash and kira
+https://github.com/finktheartist/sakuga-vfx
+Original license at /brand/sakuga-vfx-LICENSE.txt
+
+Aura Clash UI · src/controls/tabs.js afterimages, src/engine/vfx-engine.js slash and src/controls/toast.js cut-in
+https://github.com/finktheartist/aura-clash-ui
+Original license at /brand/aura-clash-ui-LICENSE.txt

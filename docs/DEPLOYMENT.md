@@ -11,6 +11,8 @@
 0xcat runs as a single standalone Node 24 container (`Dockerfile` + `railway.json`) that serves both the built SPA (`apps/web/dist`) and the same-origin `/api/spot/` BFF (`apps/web/server/start.ts` + `app.ts`):
 
 - The standalone process samples public trades in the background every 15 seconds. Node 24 includes SQLite. The local index retains up to 200,000 blocks and 4,096 listings per instance. Use one writer per file. Mount writable storage to keep history across container replacements. Without it, the index is temporary. No wallet activity or search text is stored in the index.
+- The launch registry is separate from the disposable trade cache. Mount a persistent Railway volume before rolling out. A full Railway server refuses to start without a volume path or explicit durable database configuration. Use one writer and SQLite-aware backups. Keep the database and WAL outside the published directory. A clean registry is empty. Restore only trusted preparation records from this service. A browser record or an on-chain creation alone cannot prove origin.
+- The server checks both creation contracts every 15 seconds when requests are pending. It verifies the signed call, sender, payment and receipt after 12 blocks and resumes from its last scan after restart. Requests expire after scanning 12,000 blocks from preparation. A changed checkpoint triggers verification of affected launches and rescanning.
 - All trades, transfers, and launches are signed client-side in the user's selected embedded wallet (or external paying wallet for Hinkal inbound funding). No relayer or transaction signing key is needed.
 - **Issuance region note:** During testing, Four.meme's `public/config` returned HTTP 403 to a US-East Vercel serverless function while succeeding from a **Southeast Asia (Singapore)** Railway instance. Always verify `/api/spot/issue` and `/api/spot/issue/openfour` from the target hosting region before enabling writes.
 
@@ -23,6 +25,7 @@
 | `VITE_PRIVY_APP_ID` | Yes (build arg & env) | Public (browser) | Configure the exact deployment origin in the Privy dashboard. Enable email + external EVM wallet sign-in and automatic EVM embedded wallet creation. |
 | `BSC_MARKET_RPC` | Optional | Server only | Primary BSC mainnet RPC URL; falls back to public BSC endpoints (`publicnode`, `thirdweb`). |
 | `CAT_MARKET_DB` | Optional | Server only | SQLite path. Defaults to `0xcat-bsc-market.sqlite` in `RAILWAY_VOLUME_MOUNT_PATH` or the OS temporary directory for standalone deployments. Use `:memory:` for an isolated session. |
+| `CAT_LAUNCH_DB` | Required for durable standalone storage unless a Railway volume is mounted | Server only | SQLite file on persistent storage. Defaults to `launches-56.sqlite` under the Railway volume or `0xcat` in the system temp directory for local development. Use `:memory:` only for an isolated local preview. |
 | `CAT_ICON_SIGNING_KEY` | Recommended (multi-instance) | Server only (32-byte random secret) | HMAC key for `/api/spot/icon/*` proxy URLs. Never prefix with `VITE_`. |
 | `SERVE_STATIC` | `1` (set in Dockerfile) | Server only | Serves `apps/web/dist` alongside `/api/spot/` (`no-cache` for `index.html`, immutable cache for `/assets/*`). |
 | `REVIEW_ONLY` | Optional (`1` for read-only) | Server only | Routes `/api/spot/` through `server/review.ts`, rejecting write endpoints with HTTP 405. |
@@ -31,7 +34,7 @@
 - Preserve original `Host` and `Origin` headers (issuance POST routes enforce strict same-origin checks).
 - Keep request bodies, auth headers, and query strings out of access/application logs.
 - Built-in in-process concurrency limits return HTTP `429` above `5` concurrent issuance requests or `24` concurrent market/quote reads, paired with per-IP sliding-window rate limiting (`X-RateLimit-*` / `Retry-After`) and hardened security headers (`X-Frame-Options: DENY`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin-allow-popups`).
-- Use `GET /api/spot/health` for process liveness. `GET /api/spot/status` reports `unknown` before dependency reads, `ready` when all samples are current, and `degraded` for failed, stale, invalid, partial or empty samples. `ok` requires `ready`. This is a passive snapshot, so idle services can show stale data. Run `check:spot` to exercise the public reads before checking readiness. A deployment commit SHA supplied by the host appears as `revision` when available.
+- Use `GET /api/spot/health` for process liveness. `GET /api/spot/status` reports `unknown` before dependency reads, `ready` when current, and `degraded` for failed, stale, invalid or partial samples. A verified empty market is healthy. `ok` requires `ready`. Run `check:spot` to refresh the public reads before checking readiness. A deployment commit SHA supplied by the host appears as `revision` when available.
 - Keep prior hashed `/assets/*` available during rolling deploys and serve `index.html` with `no-cache` revalidation.
 
 ### A.3 Post-Deploy Verification (`check:spot`) & Rollback
@@ -43,11 +46,11 @@ pnpm --filter @0xfour/web check:spot https://0xfour-production.up.railway.app
 ```
 
 - Uses **only public GET requests** (no login, signature, wallet, or transaction).
-- Checks: `/api/spot/health`, `/api/spot/status` (operational telemetry & dependency readiness), `/api/spot/markets` freshness, `/api/spot/dex` completeness & freshness, `/api/spot/issue` (Classic BNB terms), `/api/spot/issue/openfour` (Creator Incentives preset `1778027615724`), `/api/spot/token/<sample>`, and `/api/spot/quote/<sample>?side=buy&amount=0.002`.
-- The buy probe checks that the quoted spend is positive and within the 0.002 BNB budget. Curves can round the spend down. Each failed probe retries once after 1.5 seconds (2.5 seconds for DEX). A second failure sets a non-zero exit code. Pass an optional second argument to check another supported BSC token address.
+- Checks `/api/spot/health`, `/api/spot/status`, `/api/spot/markets`, `/api/spot/issue/launches`, `/api/spot/issue`, `/api/spot/issue/openfour`, `/api/spot/token/<sample>`, and `/api/spot/quote/<sample>?side=buy&amount=0.002`.
+- The buy probe checks that the quoted spend is positive and within the 0.002 BNB budget. Curves can round down. Each failed probe retries once after 1.5 seconds. A second failure sets a non-zero exit code. Pass an optional second argument to check another supported BSC token address.
 
 **Rollback discipline:**
-1. If `check:spot` fails after a release, compare the failing upstream dependency (BSC RPC, Four.meme, DEX Screener) against the previous release before rolling back.
+1. If `check:spot` fails after a release, compare registry availability and upstream dependencies (BSC RPC, Four.meme) against the previous release before rolling back.
 2. Restore the last known working deployment while **keeping the exact same hostname and Privy allowed origins** so users do not lose origin-scoped local records or Hinkal order references.
 3. Re-run `check:spot` and verify a read-only wallet session after rollback. Never replay a user's transaction to test recovery.
 

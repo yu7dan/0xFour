@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { formatEther } from "viem";
-import { type Detail, type Listing, type Trade, type TradePage, toCandles } from "../lib/spot.ts";
+import type { Detail, Listing, Trade, TradePage } from "../lib/spot.ts";
 import { stateLabel } from "../lib/history.ts";
 import { useTradingAccount } from "./TradingAccount.js";
 import { PriceChart } from "./PriceChart.js";
 import { fmt, Price, short, time } from "./SpotShared.js";
 import { Icon } from "./UI.js";
+import { MotionTabs } from "./ControlMotion.js";
 import "./TerminalHistory.css";
 
 const id = (t: Trade) => `${t.tx}:${t.index}`;
@@ -17,6 +18,7 @@ function TokenInfo({ row }: { row: Listing }) {
     <strong><bdi>{row.name}</bdi></strong>
     <a href={`https://bscscan.com/token/${row.address}`} target="_blank" rel="noreferrer">合约 <code>{row.address}</code></a>
     {row.creator && <a href={`https://bscscan.com/address/${row.creator}`} target="_blank" rel="noreferrer">创建者 <code>{short(row.creator)}</code><Icon name="external-link" size={13} /></a>}
+    {row.launchTx && <a href={txUrl(row.launchTx)} target="_blank" rel="noreferrer">发行交易 <code>{short(row.launchTx)}</code><Icon name="external-link" size={13} /></a>}
     {row.launchedAt && <span>发行于 {new Date(row.launchedAt * 1000).toLocaleString("zh-CN", { hour12: false })}</span>}
     {row.description && <p dir="auto">{row.description}</p>}
     {(row.website || row.twitter || row.telegram) && <>
@@ -48,6 +50,7 @@ function MyTrades({ row }: { row: Listing }) {
 function Trades({ row, trades, more, load, loading }: {
   row: Listing; trades: Trade[]; more: boolean; load: () => void; loading: boolean;
 }) {
+  const panelId = useId();
   const [tab, setTab] = useState("最近成交");
   const [side, setSide] = useState("全部");
   const [expanded, expand] = useState(false);
@@ -81,11 +84,11 @@ function Trades({ row, trades, more, load, loading }: {
   }, [trades, paused]);
   return <section className={`cat-panel cat-history${expanded ? " is-expanded" : ""}`} aria-label="成交和代币资料">
     <div className="cat-line" ref={panel} tabIndex={-1}>
-      <div className="cat-trade-filters">
-        {["最近成交", "我的交易", "代币资料"].map((name) => <button key={name} aria-pressed={tab === name} onClick={() => { setTab(name); change(); }}>{name}</button>)}
-      </div>
+      <MotionTabs names={["最近成交", "我的交易", "代币资料"]} label="成交和代币资料" panelId={panelId}
+        active={tab} select={(name) => { setTab(name); change(); }} />
       <button className="cat-expand" aria-expanded={expanded} onClick={() => expand(!expanded)}>{expanded ? "收起" : "展开"}</button>
     </div>
+    <div className="cat-history-body" role="tabpanel" id={panelId} aria-labelledby={`${panelId}-${tab}`} tabIndex={0}>
     {tab === "代币资料" ? <TokenInfo row={row} /> : tab === "我的交易" ? <MyTrades row={row} /> : <>
       <div className="cat-trade-filters cat-tape-controls">
         {["全部", "仅买", "仅卖"].map((name) => <button key={name} aria-pressed={side === name} onClick={() => { setSide(name); change(); }}>{name}</button>)}
@@ -110,6 +113,7 @@ function Trades({ row, trades, more, load, loading }: {
         {current + 1 < pages ? <button onClick={() => change(current + 1)}>下一页</button> : <button disabled={!more || loading} onClick={load}>{loading ? "正在读取…" : more ? "更早成交" : "已到末页"}</button>}
       </div>}
     </>}
+    </div>
   </section>;
 }
 
@@ -120,7 +124,6 @@ export function TerminalHistory({ detail }: { detail: Detail }) {
   const [loading, setLoading] = useState(false);
   const [message, show] = useState("");
   const request = useRef<AbortController | null>(null);
-  const candles = useMemo(() => toCandles(range.trades), [range.trades]);
   useEffect(() => {
     setRange((prev) => {
       if (detail.to < prev.to || (detail.to === prev.to && detail.history === prev.trades)) return prev;
@@ -177,7 +180,7 @@ export function TerminalHistory({ detail }: { detail: Detail }) {
   return <>
     <div className="cat-panel cat-plot">
       <PriceChart label={pair ? "PCS V2 / BNB" : listing.source + " / BNB"} pool={!!pair} zh theme="dark"
-        candles={candles} tradeCount={range.trades.length} onOlder={load} loadingOlder={loading} hasOlder={range.more} gap={range.gap} />
+        trades={range.trades} listing={listing} onOlder={load} loadingOlder={loading} hasOlder={range.more} gap={range.gap} />
       {message && <p className="cat-history-note" role="status">{message}</p>}
     </div>
     <Trades row={listing} trades={range.trades} more={range.more} load={load} loading={loading} />

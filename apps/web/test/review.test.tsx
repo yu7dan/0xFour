@@ -19,6 +19,7 @@ it("removes only the routing parameter on original and rewritten Vercel requests
   expect(reviewPath("/api/spot/issue?route=issue")).toBe("/api/spot/issue");
   expect(reviewPath("/api/spot?route=issue")).toBe("/api/spot/issue");
   expect(reviewPath("/api/spot/issue/nonce?route=issue")).toBe("/api/spot/issue/nonce");
+  expect(reviewPath("/api/spot?route=issue%2Flaunches")).toBe("/api/spot/issue/launches");
   expect(reviewPath("/api/spot?route=quote%2Ftoken&side=buy&amount=0.01")).toBe(
     "/api/spot/quote/token?side=buy&amount=0.01",
   );
@@ -31,6 +32,11 @@ it("rejects issuance writes both before and after a preview route rewrite", asyn
     const addr = server.address();
     if (!addr || typeof addr === "string") throw Error();
     const base = "http://127.0.0.1:" + addr.port + "/api/spot";
+    for (const suffix of ["/issue/launches", "?route=issue%2Flaunches"]) {
+      const launches = await fetch(base + suffix);
+      expect(launches.status).toBe(200);
+      expect(await launches.json()).toEqual({ launches: [] });
+    }
     for (const suffix of ["/issue/nonce", "/issue/prepare", "?route=issue%2Fnonce"]) {
       const res = await fetch(base + suffix, { method: "POST" });
       expect(res.status).toBe(405);

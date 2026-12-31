@@ -19,7 +19,7 @@ import { Icon } from "./UI.js";
 function WalletList({ userId }: { userId: string }) {
   const { user, logout } = usePrivy();
   const { wallets: connected, ready } = useWallets();
-  const { session, choose, signing, setAccountWallets, registerWalletSwitcher, pushToast,
+  const { session, choose, signing, setAccountWallets, registerWalletSwitcher, registerCreatorWallets, pushToast,
     walletBalances: bnbByAddr, setWalletBalances, activities } = useTradingAccount();
   const { sendTransaction } = useSendTransaction();
   const { createWallet } = useCreateWallet();
@@ -99,9 +99,9 @@ function WalletList({ userId }: { userId: string }) {
       (w.walletClientType === "privy" || w.walletClientType === "privy-v2") &&
       w.address.toLowerCase() === currentAddress?.toLowerCase(),
   );
-  async function getSession(wallet: (typeof connected)[number]): Promise<Session> {
+  async function getSession(wallet: (typeof connected)[number], switchNetwork = true): Promise<Session> {
     if (wallet.walletClientType !== "privy" && wallet.walletClientType !== "privy-v2") throw Error();
-    await wallet.switchChain(56);
+    if (switchNetwork) await wallet.switchChain(56);
     const provider = (await wallet.getEthereumProvider()) as EIP1193Provider;
     const account = getAddress(wallet.address);
     const next: Session = {
@@ -119,6 +119,38 @@ function WalletList({ userId }: { userId: string }) {
     await checkAccount(next);
     return next;
   }
+  const creatorActions = useRef<Parameters<typeof registerCreatorWallets>[0]>(undefined);
+  creatorActions.current = {
+    async create() {
+      if (reviewMode || busy || !ready) throw Error();
+      lock(true);
+      try {
+        const created = await (wallets.length ? createWallet({ createAdditional: true }) : createWallet());
+        if (!mounted.current) throw Error();
+        return getAddress(created.address);
+      } finally {
+        lock(false);
+      }
+    },
+    async connect(address) {
+      const linked = wallets.find((w) => getAddress(w.address) === address);
+      const wallet = connected.find((w) => getAddress(w.address) === address &&
+        (w.walletClientType === "privy" || w.walletClientType === "privy-v2"));
+      if (busy || !ready || !linked || prefs.hidden.includes(linked.index) || !wallet) throw Error();
+      // Restoring a pinned creator may read account and chain, never switch networks or request a signature.
+      const next = await getSession(wallet, false);
+      if (!mounted.current || next.account !== address) throw Error();
+      return next;
+    },
+  };
+  useEffect(() => {
+    if (!ready || reviewMode) return;
+    registerCreatorWallets({
+      create: () => creatorActions.current!.create(),
+      connect: (address) => creatorActions.current!.connect(address),
+    });
+    return () => registerCreatorWallets(undefined);
+  }, [ready, registerCreatorWallets]);
   useEffect(() => {
     if (session) {
       auto.current = true;

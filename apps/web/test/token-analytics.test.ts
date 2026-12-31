@@ -153,7 +153,7 @@ describe("token analytics (flow, price impact, countdown, filtering)", () => {
     });
     expect(graduatedOnly.map((r) => r.symbol)).toEqual(["GMG"]);
 
-    const freshOnly = filterAndSortListings(sampleListings, {
+    const newest = filterAndSortListings(sampleListings, {
       query: "",
       favourites: false,
       stars: [],
@@ -161,6 +161,10 @@ describe("token analytics (flow, price impact, countdown, filtering)", () => {
       stage: "all",
       sort: "new",
     });
-    expect(freshOnly.map((r) => r.symbol)).toEqual(["ALPC"]);
+    expect(newest.map((r) => r.symbol)).toEqual(["BTOP", "ALPC", "GMG"]);
+    const progress = filterAndSortListings(sampleListings, {
+      query: "", favourites: false, stars: [], source: "all", stage: "all", sort: "progress",
+    });
+    expect(progress.map((r) => r.symbol)).toEqual(["BTOP", "ALPC", "GMG"]);
   });
 });

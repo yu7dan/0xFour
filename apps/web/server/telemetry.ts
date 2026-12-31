@@ -2,7 +2,7 @@
 // Records aggregate route timings, error counts, concurrency gauges and sanitized dependency freshness.
 // Never records user IPs, wallet addresses, request bodies, auth headers or query strings.
 
-export type RouteGroup = "markets" | "dex" | "token" | "quote" | "issue" | "icon" | "status";
+export type RouteGroup = "markets" | "token" | "quote" | "issue" | "icon" | "status";
 
 interface RouteCounter {
   requests: number;
@@ -19,23 +19,17 @@ export interface RouteSummary {
   p95Ms: number | null;
 }
 
-type SampleState = "unknown" | "ready" | "stale" | "failed" | "partial" | "empty" | "invalid";
+type SampleState = "unknown" | "ready" | "stale" | "failed" | "partial" | "invalid";
 type Engine = "Classic" | "OpenFour";
 
 // Block timestamps include BSC confirmation lag. Board and preview ages follow their cache lifetimes.
-export const freshnessSec = { block: 60, dex: 30, issue: 15, clockSkew: 30 } as const;
+export const freshnessSec = { block: 60, issue: 15, clockSkew: 30 } as const;
 
 function sampleState(age: number | null, lifetime: number, failed = false): SampleState {
   if (failed) return "failed";
   if (age === null) return "unknown";
   if (!Number.isSafeInteger(age) || age < -freshnessSec.clockSkew) return "invalid";
   return age >= lifetime ? "stale" : "ready";
-}
-
-function boardState(state: SampleState, listings: number | null, partial = false): SampleState {
-  if (state !== "ready") return state;
-  if (partial) return "partial";
-  return listings ? "ready" : "empty";
 }
 
 export interface StatusSnapshot {
@@ -66,13 +60,6 @@ export interface StatusSnapshot {
       ageSec: number | null;
       listings: number | null;
     };
-    dex: {
-      state: SampleState;
-      listings: number | null;
-      lastFetched: number | null;
-      ageSec: number | null;
-      partial: boolean | null;
-    };
     issue: {
       classic: SampleState;
       openFour: SampleState;
@@ -85,7 +72,7 @@ export interface StatusSnapshot {
 }
 
 const MAX_SAMPLES = 64;
-const GROUPS: RouteGroup[] = ["markets", "dex", "token", "quote", "issue", "icon", "status"];
+const GROUPS: RouteGroup[] = ["markets", "token", "quote", "issue", "icon", "status"];
 
 export function sanitizeRpcHost(rawUrl: string): string {
   try {
@@ -115,10 +102,7 @@ export class ServerTelemetry {
   private marketTimestamp: number | null = null;
   private marketListings: number | null = null;
   private marketPartial = false;
-  private dexListings: number | null = null;
-  private readonly failed = new Set<"markets" | "dex" | Engine>();
-  private dexFetched: number | null = null;
-  private dexPartial: boolean | null = null;
+  private readonly failed = new Set<"markets" | Engine>();
   private classicTermsMs: number | null = null;
   private openFourTermsMs: number | null = null;
   private rpcHosts: string[] = [];
@@ -130,7 +114,6 @@ export class ServerTelemetry {
     const empty = (): RouteCounter => ({ requests: 0, errors4xx: 0, errors5xx: 0, latenciesMs: [] });
     this.counters = {
       markets: empty(),
-      dex: empty(),
       token: empty(),
       quote: empty(),
       issue: empty(),
@@ -157,7 +140,7 @@ export class ServerTelemetry {
     c.requests++;
     if (statusCode >= 500) c.errors5xx++;
     else if (statusCode >= 400) c.errors4xx++;
-    if (statusCode >= 500 && (group === "markets" || group === "dex")) this.failed.add(group);
+    if (statusCode >= 500 && group === "markets") this.failed.add(group);
     if (Number.isFinite(durationMs) && durationMs >= 0) {
       c.latenciesMs.push(durationMs);
       if (c.latenciesMs.length > MAX_SAMPLES) c.latenciesMs.shift();
@@ -178,13 +161,6 @@ export class ServerTelemetry {
     this.marketListings = listings;
   }
 
-  recordDexBoard(fetched: number, partial: boolean, listings: number): void {
-    this.failed.delete("dex");
-    this.dexListings = listings;
-    this.dexFetched = fetched;
-    this.dexPartial = partial;
-  }
-
   recordIssueFailure(engine: Engine): void {
     this.failed.add(engine);
   }
@@ -199,20 +175,15 @@ export class ServerTelemetry {
     const nowSec = Math.floor(now / 1000);
     const lagSec = this.bscTimestamp === null ? null : nowSec - this.bscTimestamp;
     const marketAge = this.marketTimestamp === null ? null : nowSec - this.marketTimestamp;
-    const dexAge = this.dexFetched === null ? null : nowSec - this.dexFetched;
     const ageSec = (ms: number | null) => ms === null ? null : Math.floor((now - ms) / 1000);
     const classicTermsAgeSec = ageSec(this.classicTermsMs);
     const openFourTermsAgeSec = ageSec(this.openFourTermsMs);
     const bsc = sampleState(lagSec, freshnessSec.block);
-    const markets = boardState(
-      sampleState(marketAge, freshnessSec.block, this.failed.has("markets")), this.marketListings, this.marketPartial,
-    );
-    const dex = boardState(
-      sampleState(dexAge, freshnessSec.dex, this.failed.has("dex")), this.dexListings, this.dexPartial === true,
-    );
+    const marketState = sampleState(marketAge, freshnessSec.block, this.failed.has("markets"));
+    const markets = marketState === "ready" && this.marketPartial ? "partial" : marketState;
     const classic = sampleState(classicTermsAgeSec, freshnessSec.issue, this.failed.has("Classic"));
     const openFour = sampleState(openFourTermsAgeSec, freshnessSec.issue, this.failed.has("OpenFour"));
-    const states = [bsc, markets, dex, classic, openFour];
+    const states = [bsc, markets, classic, openFour];
     const readiness = states.some((state) => state !== "ready" && state !== "unknown")
       ? "degraded"
       : states.includes("unknown") ? "unknown" : "ready";
@@ -259,13 +230,6 @@ export class ServerTelemetry {
           timestamp: this.marketTimestamp,
           ageSec: marketAge,
           listings: this.marketListings,
-        },
-        dex: {
-          state: dex,
-          listings: this.dexListings,
-          lastFetched: this.dexFetched,
-          ageSec: dexAge,
-          partial: this.dexPartial,
         },
         issue: { classic, openFour, classicTermsAgeSec, openFourTermsAgeSec },
       },

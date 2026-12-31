@@ -17,7 +17,10 @@ import {
 import { openCreationCall, sameOpenSettings, type OpenIssueTerms } from "../lib/openIssue.js";
 import { useTradingAccount, stateLabel } from "./TradingAccount.js";
 import { Icon } from "./UI.js";
-import { rememberLaunch } from "../lib/launchRegistry.ts";
+import { LaunchSuccess, MyLaunches } from "./LaunchResults.js";
+import { LaunchWallet, type CreatorSelection } from "./LaunchWallet.js";
+import { IssueFunding } from "./Assets.js";
+import { ReceiptRecovery } from "./ReceiptRecovery.js";
 
 import { IssueModes, TaxControls, SocialFields, ModeSummary } from "./IssueSettings.js";
 import { draftFields, draftKey, type IssueEngine } from "../lib/issueDraft.ts";
@@ -76,12 +79,44 @@ async function crop(file: File) {
     bmp.close();
   }
 }
-export function IssueStudio({ active }: { active: boolean }) {
-  const { session, member, sign, withWallet, signing, activities, history, accountWallets = [], switchAccountWallet } =
+type Workspace = { draft: Draft; engine: IssueEngine; submitted?: { hash: string; draft: Draft } };
+type StudioProps = { active: boolean; openLogin?: () => void };
+export function IssueStudio({ active, openLogin }: StudioProps) {
+  const { member } = useTradingAccount();
+  const workspaces = useRef(new Map<string, Workspace>());
+  useEffect(() => {
+    if (!member) workspaces.current.clear();
+  }, [member]);
+  return (
+    <LaunchWallet active={active} openLogin={openLogin}>
+      {(creator) => (
+        <Editor key={creator.address ?? "guest"} active={active} openLogin={openLogin} creator={creator}
+          workspaces={workspaces.current} />
+      )}
+    </LaunchWallet>
+  );
+}
+
+function Editor({ active, creator, openLogin, workspaces }: StudioProps & {
+  creator: CreatorSelection; workspaces: Map<string, Workspace>;
+}) {
+  const { session: wallet, member, sign, withWallet, signing, activities: rows, history, accountWallets = [], message } =
     useTradingAccount();
-  const [draft, update] = useState(initial);
-  const [engine, chooseEngine] = useState<IssueEngine>("Classic");
+  const session = wallet && wallet.account === creator.address && wallet.kind === "embedded" ? wallet : null;
+  const activities = session ? rows : [];
   const storageKey = draftKey(session?.account);
+  const saved = workspaces.get(storageKey);
+  const [draft, update] = useState(saved?.draft ?? initial);
+  const [engine, chooseEngine] = useState<IssueEngine>(saved?.engine ?? "Classic");
+  const [submitted, setSubmitted] = useState(saved?.submitted);
+  const [sharedConsent, consent] = useState(false);
+  const [showLaunches, viewLaunches] = useState(false);
+  const [balanceVersion, refreshBalance] = useState(0);
+  const accepted = !creator.shared || sharedConsent;
+  useEffect(() => {
+    if (draft !== initial || engine !== "Classic" || submitted) workspaces.set(storageKey, { draft, engine, submitted });
+    else workspaces.delete(storageKey);
+  }, [workspaces, storageKey, draft, engine, submitted]);
   const [hasCopy, setCopy] = useState(false);
   const [guestCopy, setGuestCopy] = useState(false);
   const [copyNote, notifyCopy] = useState("");
@@ -89,9 +124,10 @@ export function IssueStudio({ active }: { active: boolean }) {
     notifyCopy("");
     try {
       setCopy(!!sessionStorage.getItem(storageKey));
-      setGuestCopy(!!session && !!sessionStorage.getItem(draftKey()));
+      setGuestCopy(!!session && (workspaces.has(draftKey()) || !!sessionStorage.getItem(draftKey())));
     } catch {
       setCopy(false);
+      setGuestCopy(!!session && workspaces.has(draftKey()));
     }
   }, [storageKey]);
   const [plan, setPlan] = useState<Terms | OpenIssueTerms>();
@@ -104,7 +140,7 @@ export function IssueStudio({ active }: { active: boolean }) {
   const [balance, setBalance] = useState<bigint>();
   const [now, clock] = useState(Date.now);
   const ttl = review ? Math.max(0, Math.ceil((review.created + 30000 - now) / 1000)) : 0;
-  const [trackedHash, setTrackedHash] = useState("");
+  const [trackedHash, setTrackedHash] = useState(submitted?.hash ?? "");
   const [acknowledged, acknowledge] = useState<string[]>([]);
   const request = useRef<AbortController | null>(null);
   const logoId = useRef(0);
@@ -124,31 +160,11 @@ export function IssueStudio({ active }: { active: boolean }) {
   const receipt =
     pendingCreate ?? activities.find((a) => a.action === "create" && a.hash === trackedHash &&
       a.status !== "review" && a.status !== "replaced") ?? unresolved;
-  useEffect(() => {
-    if (!session || !recent?.token || !isAddress(recent.token) || !recent.hash || recent.status !== "confirmed") return;
-    rememberLaunch(localStorage, session.account, {
-      token: getAddress(recent.token),
-      source: recent.source === "OpenFour" ? "OpenFour" : "Classic",
-      tx: recent.hash,
-      time: recent.time,
-    });
-  }, [recent, session]);
   const shownEngine = receipt ? (receipt.source ?? "Classic") : engine;
   const funding = needsFunding(balance, draft.preSale, createFee);
-  const previousAccount = useRef(session?.account);
-  useEffect(() => {
-    const next = session?.account;
-    if (previousAccount.current && previousAccount.current.toLowerCase() !== next?.toLowerCase()) {
-      update(initial);
-      chooseEngine("Classic");
-      setPlan(undefined);
-      setReview(undefined);
-      setTrackedHash("");
-      acknowledge([]);
-      warn("发行钱包已切换，未保存的表单不会带到另一个钱包。");
-    }
-    previousAccount.current = next;
-  }, [session?.account]);
+  const confirmed = receipt?.status === "confirmed" && isAddress(receipt.token);
+  const disabled = creator.busy || signing;
+  const paused = activities.find((a) => a.action === "create" && a.status === "review");
   useEffect(() => {
     setBalance(undefined);
     if (!active || !session) return;
@@ -169,13 +185,13 @@ export function IssueStudio({ active }: { active: boolean }) {
       alive = false;
       clearTimeout(timer);
     };
-  }, [active, session]);
+  }, [active, session, balanceVersion]);
   useEffect(() => {
     if (!review) return;
     const timer = setInterval(() => clock(Date.now()), 500);
     return () => clearInterval(timer);
   }, [review]);
-  const locked = !!busy || !!review || receipt?.status === "pending" || receipt?.status === "unverified";
+  const locked = creator.busy || !!busy || !!review || receipt?.status === "pending" || receipt?.status === "unverified";
   useEffect(() => {
     const ctrl = new AbortController();
     setLoading(true);
@@ -200,9 +216,6 @@ export function IssueStudio({ active }: { active: boolean }) {
   useEffect(() => {
     stage("");
     setReview(undefined);
-    setTrackedHash("");
-    acknowledge([]);
-    warn("");
     return () => {
       request.current?.abort();
       logoId.current++;
@@ -233,7 +246,8 @@ export function IssueStudio({ active }: { active: boolean }) {
         setCopy(true);
         notifyCopy("已在此标签页暂存，刷新后可手动恢复。");
       } else {
-        const raw = JSON.parse(sessionStorage.getItem(action === "guest" ? draftKey() : storageKey) ?? "null");
+        const guest = action === "guest" && workspaces.get(draftKey());
+        const raw = guest || JSON.parse(sessionStorage.getItem(action === "guest" ? draftKey() : storageKey) ?? "null");
         const saved = draftFields(raw.engine, raw.draft);
         setPlan(undefined);
         setLoading(true);
@@ -270,7 +284,7 @@ export function IssueStudio({ active }: { active: boolean }) {
     }
   }
   async function prepare() {
-    if (reviewMode || !session || !plan || locked || signing || !royalty.allowed) return;
+    if (reviewMode || !session || !plan || locked || signing || !accepted || !royalty.allowed) return;
     const hit = firstDraftError(selectedDraft);
     if (hit) {
       warn(hit.message);
@@ -355,7 +369,7 @@ export function IssueStudio({ active }: { active: boolean }) {
     }
   }
   async function submit() {
-    if (reviewMode || !session || !review || busy || signing || !royalty.allowed) return;
+    if (reviewMode || !session || !review || busy || disabled || !accepted || !royalty.allowed) return;
     const c = (request.current = new AbortController());
     stage("请在钱包确认发行交易…");
     warn("");
@@ -363,6 +377,7 @@ export function IssueStudio({ active }: { active: boolean }) {
       const hash = await sign(session, review, c.signal, royalty.recheck);
       if (hash && !c.signal.aborted) {
         setTrackedHash(hash);
+        setSubmitted({ hash, draft: selectedDraft });
         // Only clear the identical submitted copy. A different saved draft is independent.
         try {
           const copy = sessionStorage.getItem(storageKey);
@@ -398,36 +413,20 @@ export function IssueStudio({ active }: { active: boolean }) {
           <h1>发行代币</h1>
           <small>Four.meme · BSC 主网</small>
         </div>
-        <a href="https://four.meme/en/create-token" target="_blank" rel="noreferrer">
-          更多币种与 Open Mode <Icon name="arrow-up-right" />
-        </a>
+        {session && !reviewMode && (
+          <button className="launch-mine" aria-expanded={showLaunches} onClick={() => viewLaunches(!showLaunches)}>
+            <Icon name="rocket" /> 我的发行 <Icon name="chevron-down" />
+          </button>
+        )}
       </div>
       <div className="cat-issue-shell">
-        {session && accountWallets.length > 0 && (
-          <section className="cat-panel cat-launch-identity" aria-label="发行钱包">
-            <div className="cat-line">
-              <h2>发行钱包</h2>
-              <small>独立于外部登录钱包</small>
-            </div>
-            <p>当前选择的钱包会公开成为链上创建者。可先在资产页选择 Hinkal 私密充值，再从此钱包公开发行；这不会隐藏创建者地址、Logo、描述或后续交易。</p>
-            <div className="cat-wallet-choice" role="group" aria-label="选择发行钱包">
-              {accountWallets.filter((wallet) => !wallet.hidden).map((wallet) => (
-                <button
-                  key={wallet.address}
-                  type="button"
-                  aria-pressed={wallet.address.toLowerCase() === session.account.toLowerCase()}
-                  disabled={locked || signing || wallet.address.toLowerCase() === session.account.toLowerCase()}
-                  onClick={() => void switchAccountWallet?.(wallet.index)}
-                >
-                  <b>{wallet.alias}</b><small>{wallet.address.slice(0, 7)}…{wallet.address.slice(-5)}</small>
-                </button>
-              ))}
-            </div>
-            <small className="cat-launch-boundary">隐私增强仅减少主钱包与发行钱包的直接资金关联，不提供匿名发行。</small>
-          </section>
+        {!reviewMode && creator.controls(locked || !!receipt)}
+        {message && !session && <small role="alert">{message}</small>}
+        {showLaunches && active && session && (
+          <section className="cat-panel launch-history"><MyLaunches account={session.account} activities={activities} /></section>
         )}
-        <div className="cat-issue-layout">
-        <fieldset className="cat-panel" disabled={locked || !!receipt}>
+        <div className={receipt ? "cat-issue-layout launch-receipt" : "cat-issue-layout"}>
+        <fieldset className="cat-panel" disabled={locked || !!receipt} hidden={!!receipt}>
           {!reviewMode && (
             <div className="issue-block">
               <h2>发行引擎</h2>
@@ -451,7 +450,7 @@ export function IssueStudio({ active }: { active: boolean }) {
               </div>
               <small role="status">
                 {copyNote ||
-                  `仅在此标签页为${session ? "当前钱包" : "访客"}保存图片和表单，未加密。登录、退出或切换钱包前请先暂存。恢复将覆盖当前输入。`}
+                  `草稿按钱包分开，切换后可继续编辑。手动暂存会在本标签页保存未加密副本，刷新后可恢复。恢复将覆盖当前输入。`}
               </small>
               <div className="issue-picks" role="group" aria-label="发行引擎">
                 {(["Classic", "OpenFour"] as const).map((mode) => (
@@ -599,7 +598,7 @@ export function IssueStudio({ active }: { active: boolean }) {
                 <div className="cat-line">
                   <span>平台基础买费 / 卖费</span>
                   <b>
-                    {terms ? Number(terms.feeBuy) * 100 + "% / " + Number(terms.feeSell) * 100 + "%" : "—"}
+                    {terms ? formatEther(parseEther(terms.feeBuy) * 100n) + "% / " + formatEther(parseEther(terms.feeSell) * 100n) + "%" : "—"}
                   </b>
                 </div>
               )}
@@ -610,25 +609,42 @@ export function IssueStudio({ active }: { active: boolean }) {
               <ModeSummary draft={selectedDraft} creatorIncentives={open} />
             </>
           )}
-          {session && (
+          {session && !confirmed && (
             <small className="cat-addr">
               公开发行地址
               <br />
               {session.account}
             </small>
           )}
-          {session && balance !== undefined && (
+          {session && !receipt && balance !== undefined && (
             <div className="cat-line">
               <span>钱包余额</span>
               <b>{formatEther(balance)} BNB</b>
             </div>
           )}
+          {session && !reviewMode && !receipt && !review && active && (
+            <>
+              <small>{funding ? "发行钱包余额不足。" : ""}请为首购、发行费和 BSC 网络费预留原生 BNB。Hinkal 可见双方地址，另收协议费，到账需等待。</small>
+              <IssueFunding s={session} disabled={disabled || locked} updated={() => refreshBalance((v) => v + 1)} />
+              <button className="launch-refresh" disabled={disabled || locked} onClick={() => refreshBalance((v) => v + 1)}>
+                <Icon name="refresh-cw" />刷新发行钱包余额
+              </button>
+            </>
+          )}
           {receipt ? (
             <>
-              <h2>{stateLabel[receipt.status]}</h2>
-              <a href={"https://bscscan.com/tx/" + receipt.hash} target="_blank" rel="noreferrer">
-                查看交易 <Icon name="arrow-up-right" />
-              </a>
+              {confirmed && session ? (
+                <LaunchSuccess key={receipt.hash} active={active} owner={session.account} address={getAddress(receipt.token)}
+                  receipt={receipt} submitted={submitted?.hash === receipt.hash ? submitted.draft : undefined} />
+              ) : (
+                <>
+                  <h2>{stateLabel[receipt.status]}</h2>
+                  <a href={"https://bscscan.com/tx/" + receipt.hash} target="_blank" rel="noreferrer">
+                    查看交易 <Icon name="arrow-up-right" />
+                  </a>
+                  <code>{receipt.hash}</code>
+                </>
+              )}
               {receipt.status === "pending" && (
                 <small role="status">
                   发行交易已广播，正在等待 3 次区块确认。请勿重复发行。
@@ -637,24 +653,21 @@ export function IssueStudio({ active }: { active: boolean }) {
                     : "记录仅在当前标签页。关闭前请先保存交易哈希或开启本机记录。"}
                 </small>
               )}
-              {receipt.status === "pending" && history.saved && (
+              {receipt.status === "pending" && history.saved && creator.shared && (
                 <a href="#/wallet">前往交易活动核对进度 <Icon name="arrow-right" /></a>
               )}
+              {session && receipt.status === "pending" && <ReceiptRecovery s={session} row={receipt} />}
               {receipt.status === "unverified" && (
                 <small role="alert">
                   未匹配到发行事件。请先在 BscScan 确认代币是否已创建，避免重复发行。
                 </small>
-              )}
-              {receipt.token && (
-                <a className="cat-cta" href={"#/bsc/" + receipt.token}>
-                  进入交易页
-                </a>
               )}
               {(receipt.status === "failed" || receipt.status === "unverified") && (
                 <button
                   onClick={() => {
                     if (receipt.status === "unverified") acknowledge((known) => [...known, receipt.hash]);
                     setTrackedHash("");
+                    setSubmitted(undefined);
                   }}
                 >
                   {receipt.status === "unverified" ? "我已核对，返回编辑" : "返回编辑"}
@@ -664,13 +677,15 @@ export function IssueStudio({ active }: { active: boolean }) {
                 <button
                   onClick={() => {
                     setTrackedHash("");
+                    setSubmitted(undefined);
+                    consent(false);
                     update(initial);
                   }}
                 >
                   再发一枚
                 </button>
               )}
-              {!history.saved && (
+              {!history.saved && creator.shared && (
                 <a className="cat-resume" href="#/wallet">
                   在我的资产开启本机记录 <Icon name="arrow-right" />
                 </a>
@@ -679,6 +694,7 @@ export function IssueStudio({ active }: { active: boolean }) {
             </>
           ) : (
             <>
+              {session && paused && <ReceiptRecovery s={session} row={paused} />}
               {review ? (
                 <>
                   <div className="cat-line">
@@ -687,14 +703,18 @@ export function IssueStudio({ active }: { active: boolean }) {
                   </div>
                   <div className="cat-line">
                     <span>预计网络费</span>
-                    <b>≈ {Number(formatEther(review.gasEstimate)).toPrecision(4)} BNB</b>
+                    <b>≈ {formatEther(review.gasEstimate)} BNB</b>
+                  </div>
+                  <div className="cat-line launch-total">
+                    <span>预计总支出</span>
+                    <b>≈ {formatEther(review.value + review.gasEstimate)} BNB</b>
                   </div>
                   <small className="cat-issue-stage">
                     阶段 2/2 · 即将广播 BSC 主网交易（支出 {formatEther(review.value)} BNB + 网络费），发行信息将公开。
                   </small>
                   <button
                     className="cat-cta"
-                    disabled={signing || !!busy || (!!ttl && !royalty.allowed)}
+                    disabled={disabled || !!busy || (!!ttl && (!accepted || !royalty.allowed))}
                     onClick={ttl ? submit : () => setReview(undefined)}
                   >
                     {busy || (ttl ? "确认发行 · " + ttl + " 秒" : "核对已过期，返回预览")}
@@ -717,29 +737,30 @@ export function IssueStudio({ active }: { active: boolean }) {
                     </small>
                   ) : !session ? (
                     member ? (
-                      <a href="#/wallet">
-                        选择发行钱包 <Icon name="arrow-right" />
-                      </a>
+                      <small>在上方选择发行钱包，再核对创建者地址。</small>
                     ) : (
-                      <small className="cat-login-hint">
-                        登录前请先暂存，登录后可手动导入访客草稿。钱包之间不共享草稿。
-                      </small>
+                      <>
+                        <small className="cat-login-hint">登录后可导入访客草稿。钱包之间不共享草稿。</small>
+                        {openLogin && <button className="cat-cta" onClick={openLogin}>登录并选择发行钱包</button>}
+                      </>
                     )
                   ) : funding ? (
-                    <>
-                      <small>发行钱包余额不足。可先在资产页选择「Hinkal 隐私充值」；发行交易、创建者地址和代币资料仍会公开上链。</small>
-                      <a className="cat-cta" href="#/wallet">
-                        去资产页充值 <Icon name="arrow-right" />
-                      </a>
-                    </>
+                    <small role="status">充值到账后请重新核对余额，发行需手动签名。</small>
                   ) : (
                     <>
+                      {creator.shared && (
+                        <label className="launch-consent">
+                          <input type="checkbox" checked={sharedConsent} disabled={disabled || locked}
+                            onChange={(e) => consent(e.target.checked)} />
+                          我确认使用交易钱包公开发行，接受发行与交易历史关联
+                        </label>
+                      )}
                       <small className="cat-issue-stage">
-                        阶段 1/2 · 身份验证与官方签发（不发送链上交易，但会上传图片与资料）。
+                        阶段 1/2 · 签署 Four.meme 验证消息后，将上传图片、资料与创建者地址。此步不发送链上交易。
                       </small>
                       <button
                         className="cat-cta"
-                        disabled={!plan || !!busy || signing || !royalty.allowed}
+                        disabled={!plan || locked || disabled || !accepted || !royalty.allowed}
                         onClick={prepare}
                       >
                         {busy || (loading ? "读取官方模板…" : "签名并预览费用")}

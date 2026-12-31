@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { getAddress } from "viem";
-import { launchRegistryKey, readLaunches, rememberLaunch } from "../src/lib/launchRegistry.ts";
+import { launchRegistryKey, publicLaunches, readLaunches, walletLaunches } from "../src/lib/launchRegistry.ts";
 
 const account = getAddress("0x1111111111111111111111111111111111111111");
 const token = getAddress("0x2222222222222222222222222222222222222222");
@@ -15,19 +15,30 @@ function store() {
 }
 
 describe("wallet-scoped launch registry", () => {
-  it("keeps only public confirmed-launch references under the selected wallet", () => {
-    const local = store();
-    rememberLaunch(local, account, { token, source: "OpenFour", tx: tx("a"), time: 100 });
-    expect(readLaunches(local, account)).toEqual([{ token, source: "OpenFour", tx: tx("a"), time: 100 }]);
-    expect(readLaunches(local, getAddress("0x3333333333333333333333333333333333333333"))).toEqual([]);
-    expect(launchRegistryKey(account)).toContain("0xcat.launches.v1.56.");
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const row = { address: token, source: "OpenFour" as const, tx: tx("a"), block: 45, launchedAt: 100,
+    name: "Night Cat", symbol: "CAT", creator: account };
+
+  it("filters the public feed locally without sending wallet identifiers or credentials", async () => {
+    const other = { ...row, creator: token, tx: tx("b"), address: account };
+    const request = vi.fn().mockResolvedValue(Response.json({ launches: [other, row] }));
+    vi.stubGlobal("fetch", request);
+    const feed = await publicLaunches(new AbortController().signal);
+    expect(request).toHaveBeenCalledWith("/api/spot/issue/launches", expect.objectContaining({ credentials: "omit" }));
+    expect(JSON.stringify(request.mock.calls)).not.toContain(account);
+    expect(walletLaunches(feed, account, [], [])).toEqual({ indexed: [row], local: [] });
+    expect(walletLaunches(feed, token, [], []).indexed).toEqual([other]);
   });
 
-  it("deduplicates a transaction and rejects malformed rows", () => {
+  it("keeps legacy records wallet-scoped and suppresses duplicates and invalid rows", () => {
     const local = store();
-    rememberLaunch(local, account, { token, source: "Classic", tx: tx("b"), time: 100 });
-    rememberLaunch(local, account, { token, source: "Classic", tx: tx("b"), time: 200 });
-    local.setItem(launchRegistryKey(account), JSON.stringify([{ token: "bad" }, { token, source: "Classic", tx: tx("c"), time: 300 }]));
-    expect(readLaunches(local, account)).toEqual([{ token, source: "Classic", tx: tx("c"), time: 300 }]);
+    const legacy = { token, source: "Classic" as const, tx: tx("b"), time: 100 };
+    local.setItem(launchRegistryKey(account), JSON.stringify([{ token: "bad" }, legacy, { ...legacy, tx: row.tx }]));
+    const saved = readLaunches(local, account);
+    expect(readLaunches(local, token)).toEqual([]);
+    expect(walletLaunches([row], account, [
+      { action: "create", status: "confirmed", hash: legacy.tx, token, time: 100 },
+      { action: "create", status: "pending", hash: tx("c"), token: "", time: 200 },
+    ], saved)).toEqual({ indexed: [row], local: [legacy] });
   });
 });

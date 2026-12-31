@@ -2,15 +2,14 @@
 import { useEffect, useRef, useState } from "react";
 import { isAddress, type Address } from "viem";
 import { Icon } from "./UI.js";
-import type { Detail, DexListing, Listing, Snapshot } from "../lib/spot.js";
+import { StarNova } from "./ControlMotion.js";
+import type { Detail, Listing, Snapshot } from "../lib/spot.js";
 
 export const short = (a: string) => a.slice(0, 6) + "…" + a.slice(-4);
 export const fmt = (value: number | string, precision = 5) =>
   Number(value).toLocaleString("en-US", { maximumSignificantDigits: precision });
 export const time = (t: number) => new Date(t * 1000).toLocaleTimeString("zh-CN", { hour12: false });
 export const tokenUrl = (a: string) => "#/bsc/" + a;
-export const dollars = (v: number | null) =>
-  v === null ? "—" : "$" + v.toLocaleString("en-US", { notation: "compact", maximumSignificantDigits: 4 });
 
 export const starsKey = "0xcat.bsc.watch";
 
@@ -89,9 +88,9 @@ export type Draft = {
 export type TradeReturn = { draft?: Draft; remember: (next: Draft) => void; startSell: boolean };
 
 export function Face({ row }: { row: Listing }) {
-  const [failed, fail] = useState<string[]>([]);
-  const src = [row.image, row.dexImage].find((url) => url && !failed.includes(url));
-  if (src)
+  const [failed, fail] = useState<string>();
+  const src = row.image;
+  if (src && src !== failed)
     return (
       <img
         className="cat-face"
@@ -99,13 +98,21 @@ export function Face({ row }: { row: Listing }) {
         alt=""
         loading="lazy"
         referrerPolicy="no-referrer"
-        onError={() => fail((previous) => [...previous.slice(-1), src])}
+        onError={() => fail(src)}
       />
     );
   const hue = parseInt(row.address.slice(2, 6), 16) % 360;
+  const bits = parseInt(row.address.slice(-6), 16);
+  let tiles = "";
+  for (let i = 0; i < 15; i++) {
+    if (!(bits & (1 << i)) && i !== 8) continue;
+    const x = i % 3, y = Math.floor(i / 3);
+    tiles += `M${x + 1} ${y + 1}h.9v.9h-.9z`;
+    if (x < 2) tiles += `M${5 - x} ${y + 1}h.9v.9h-.9z`;
+  }
   return (
-    <span className="cat-face" style={{ "--h": hue } as React.CSSProperties} aria-hidden>
-      {Array.from(row.symbol || row.name || "?")[0]?.toUpperCase()}
+    <span className="cat-face" style={{ "--h": hue } as React.CSSProperties} title="暂无代币图片 · 按合约地址生成图标">
+      <svg width="100%" height="100%" viewBox="0 0 7 7" aria-hidden><path d={tiles} fill="currentColor" /></svg>
     </span>
   );
 }
@@ -197,14 +204,20 @@ export function Price({ value }: { value: string | null }) {
 
 export function Star({ address, watch }: { address: Address; watch: Watch }) {
   const active = watch.stars.includes(address);
+  const [burst, showBurst] = useState(false);
   return (
     <button
+      type="button"
       className={"cat-star" + (active ? " active" : "")}
       aria-label={active ? "取消自选" : "加入自选"}
       aria-pressed={active}
-      onClick={() => watch.toggle(address)}
+      onClick={() => {
+        watch.toggle(address);
+        showBurst(!active && !matchMedia("(prefers-reduced-motion: reduce)").matches);
+      }}
     >
       <Icon name="star" size={17} />
+      {active && burst && <StarNova finish={() => showBurst(false)} />}
     </button>
   );
 }
