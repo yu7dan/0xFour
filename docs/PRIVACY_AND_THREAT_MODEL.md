@@ -6,7 +6,7 @@
 
 ## Part A · 0xcat (BSC Mainnet, Chain 56)
 
-**Positioning:** Participate in public Four.meme / OpenFour / PancakeSwap V2 meme markets from an isolated embedded BSC trading wallet, with optional private native-BNB funding and withdrawal paths via Hinkal Private Send.
+**Positioning:** Participate in public Four.meme / OpenFour / PancakeSwap V2 meme markets from an isolated embedded BSC trading wallet, with optional private native-BNB funding and withdrawal paths via Hinkal Private Send. The optional launch-wallet flow uses a selected independent embedded wallet for issuance; it reduces direct funding linkage only and does not make issuance anonymous.
 
 ### A.1 What Reduces Linkage vs. What Stays Public
 

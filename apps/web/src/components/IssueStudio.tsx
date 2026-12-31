@@ -1,6 +1,6 @@
 import { reviewMode } from "../lib/review.js";
 import { useEffect, useRef, useState } from "react";
-import { formatEther, parseEther, toHex, type Hex } from "viem";
+import { formatEther, getAddress, isAddress, parseEther, toHex, type Hex } from "viem";
 import { reader, checkAccount, prepareCreation, OrderError, type CreationReview } from "../lib/orders.js";
 import {
   sameFees,
@@ -17,6 +17,7 @@ import {
 import { openCreationCall, sameOpenSettings, type OpenIssueTerms } from "../lib/openIssue.js";
 import { useTradingAccount, stateLabel } from "./TradingAccount.js";
 import { Icon } from "./UI.js";
+import { rememberLaunch } from "../lib/launchRegistry.ts";
 
 import { IssueModes, TaxControls, SocialFields, ModeSummary } from "./IssueSettings.js";
 import { draftFields, draftKey, type IssueEngine } from "../lib/issueDraft.ts";
@@ -76,7 +77,7 @@ async function crop(file: File) {
   }
 }
 export function IssueStudio({ active }: { active: boolean }) {
-  const { session, member, sign, withWallet, signing, activities, history, accountWallets = [] } =
+  const { session, member, sign, withWallet, signing, activities, history, accountWallets = [], switchAccountWallet } =
     useTradingAccount();
   const [draft, update] = useState(initial);
   const [engine, chooseEngine] = useState<IssueEngine>("Classic");
@@ -123,8 +124,31 @@ export function IssueStudio({ active }: { active: boolean }) {
   const receipt =
     pendingCreate ?? activities.find((a) => a.action === "create" && a.hash === trackedHash &&
       a.status !== "review" && a.status !== "replaced") ?? unresolved;
+  useEffect(() => {
+    if (!session || !recent?.token || !isAddress(recent.token) || !recent.hash || recent.status !== "confirmed") return;
+    rememberLaunch(localStorage, session.account, {
+      token: getAddress(recent.token),
+      source: recent.source === "OpenFour" ? "OpenFour" : "Classic",
+      tx: recent.hash,
+      time: recent.time,
+    });
+  }, [recent, session]);
   const shownEngine = receipt ? (receipt.source ?? "Classic") : engine;
   const funding = needsFunding(balance, draft.preSale, createFee);
+  const previousAccount = useRef(session?.account);
+  useEffect(() => {
+    const next = session?.account;
+    if (previousAccount.current && previousAccount.current.toLowerCase() !== next?.toLowerCase()) {
+      update(initial);
+      chooseEngine("Classic");
+      setPlan(undefined);
+      setReview(undefined);
+      setTrackedHash("");
+      acknowledge([]);
+      warn("发行钱包已切换，未保存的表单不会带到另一个钱包。");
+    }
+    previousAccount.current = next;
+  }, [session?.account]);
   useEffect(() => {
     setBalance(undefined);
     if (!active || !session) return;
@@ -378,7 +402,31 @@ export function IssueStudio({ active }: { active: boolean }) {
           更多币种与 Open Mode <Icon name="arrow-up-right" />
         </a>
       </div>
-      <div className="cat-issue-layout">
+      <div className="cat-issue-shell">
+        {session && accountWallets.length > 0 && (
+          <section className="cat-panel cat-launch-identity" aria-label="发行钱包">
+            <div className="cat-line">
+              <h2>发行钱包</h2>
+              <small>独立于外部登录钱包</small>
+            </div>
+            <p>当前选择的钱包会公开成为链上创建者。可先在资产页选择 Hinkal 私密充值，再从此钱包公开发行；这不会隐藏创建者地址、Logo、描述或后续交易。</p>
+            <div className="cat-wallet-choice" role="group" aria-label="选择发行钱包">
+              {accountWallets.filter((wallet) => !wallet.hidden).map((wallet) => (
+                <button
+                  key={wallet.address}
+                  type="button"
+                  aria-pressed={wallet.address.toLowerCase() === session.account.toLowerCase()}
+                  disabled={locked || signing || wallet.address.toLowerCase() === session.account.toLowerCase()}
+                  onClick={() => void switchAccountWallet?.(wallet.index)}
+                >
+                  <b>{wallet.alias}</b><small>{wallet.address.slice(0, 7)}…{wallet.address.slice(-5)}</small>
+                </button>
+              ))}
+            </div>
+            <small className="cat-launch-boundary">隐私增强仅减少主钱包与发行钱包的直接资金关联，不提供匿名发行。</small>
+          </section>
+        )}
+        <div className="cat-issue-layout">
         <fieldset className="cat-panel" disabled={locked || !!receipt}>
           {!reviewMode && (
             <div className="issue-block">
@@ -679,9 +727,9 @@ export function IssueStudio({ active }: { active: boolean }) {
                     )
                   ) : funding ? (
                     <>
-                      <small>钱包余额不足。请预留发行、首购金额和网络费，离开本页会保留草稿。</small>
+                      <small>发行钱包余额不足。可先在资产页选择「Hinkal 隐私充值」；发行交易、创建者地址和代币资料仍会公开上链。</small>
                       <a className="cat-cta" href="#/wallet">
-                        去充值 BNB <Icon name="arrow-right" />
+                        去资产页充值 <Icon name="arrow-right" />
                       </a>
                     </>
                   ) : (
@@ -708,6 +756,7 @@ export function IssueStudio({ active }: { active: boolean }) {
             </>
           )}
         </aside>
+      </div>
       </div>
     </section>
   );

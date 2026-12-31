@@ -1032,6 +1032,41 @@
   background: #282d38;
   color: var(--lime);
 }
+.cat-launch-identity {
+  grid-column: 1 / -1;
+  gap: 10px !important;
+  border-color: #43582a;
+  background: linear-gradient(110deg, #1a2119, var(--card));
+}
+.cat-launch-identity p { margin: 0; color: #c2cbbf; line-height: 1.6; }
+.cat-wallet-choice { display: flex; gap: 8px; flex-wrap: wrap; }
+.cat-wallet-choice button {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  padding: 9px 12px;
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  background: #101217;
+  color: var(--muted);
+}
+.cat-wallet-choice button[aria-pressed="true"] { border-color: var(--lime); color: white; background: #d4ff4e12; }
+.cat-wallet-choice button:disabled { opacity: .8; cursor: default; }
+.cat-wallet-choice small { font-size: 11px; }
+.cat-launch-boundary { color: #ffd177 !important; }
+.cat-issue-shell { display: grid; gap: 20px; }
+.cat-issue-shell > .cat-issue-layout { grid-row: 2; }
+.cat-file img,
+.cat-issue-preview img {
+  width: 80px;
+  height: 80px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: #282d38;
+  color: var(--lime);
+}
 .cat-file > span:last-of-type {
   margin-left: auto;
 }
