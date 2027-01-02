@@ -422,6 +422,35 @@ function Editor({ active, creator, openLogin, workspaces }: StudioProps & {
         {showLaunches && active && session && (
           <section className="launch-history"><MyLaunches account={session.account} activities={activities} /></section>
         )}
+        <section
+          aria-label="密封发射"
+          style={{
+            marginBottom: 16,
+            padding: 16,
+            borderRadius: 14,
+            border: "1px solid var(--edge)",
+            background: "linear-gradient(135deg, color-mix(in srgb, var(--lime) 8%, var(--card)), var(--card))",
+          }}
+        >
+          <div className="cat-line" style={{ alignItems: "flex-start", gap: 12 }}>
+            <div>
+              <h2 style={{ margin: 0 }}>密封发射</h2>
+              <p style={{ margin: "5px 0 0", fontSize: 13, lineHeight: 1.6 }}>
+                限时认购、统一清算、等额分配与隐私领币。当前主网版本只展示流程说明，隔离 BSC Testnet 服务接入完成前不会接受资金。
+              </p>
+            </div>
+            <span className="pill sealed">准备中</span>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", marginTop: 12 }}>
+            <a className="gray" href="#/docs/launch">
+              <Icon name="lock-keyhole" size={15} />
+              查看密封发射流程
+            </a>
+            <small style={{ color: "var(--muted)", lineHeight: 1.5 }}>
+              已验收 V3 合约与分叉流程；主网权限、独立服务和资金前置条件仍未满足。
+            </small>
+          </div>
+        </section>
         <div className={receipt ? "launch-layout launch-receipt" : "launch-layout"}>
         <fieldset className="launch-form" disabled={locked || !!receipt} hidden={!!receipt}>
           <IssueModes
