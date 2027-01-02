@@ -3,7 +3,7 @@ import { parseEther, zeroAddress } from "viem";
 import { primaryIndex, readPrefs, setHidden } from "../src/lib/identities.js";
 import { emptySearchState, toCandles, tradingRules, validAmount, type Listing, type Trade } from "../src/lib/spot.js";
 import { creatorPreset, creatorTags } from "../src/lib/openIssue.ts";
-import { selectWatchRows } from "../src/components/MarketBoard.js";
+import { selectWatchRows } from "../src/studio/Watchlist.js";
 
 const chain = vi.hoisted(() => ({
   getChainId: vi.fn(),

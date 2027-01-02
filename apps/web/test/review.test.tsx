@@ -25,6 +25,35 @@ it("removes only the routing parameter on original and rewritten Vercel requests
   );
 });
 
+it("reads only the selected public template without forwarding preview credentials", async () => {
+  const server = createServer(reviewApi).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const remote = fetch;
+  const classic = { target: "18", feeBuy: "0.01", feeSell: "0.01" };
+  const open = { target: "17", supply: "1000000000", sale: "800000000", createFee: "0", presetId: 1778027615724 };
+  const upstream = vi.fn().mockResolvedValueOnce(Response.json(classic)).mockResolvedValueOnce(Response.json(open));
+  vi.stubGlobal("fetch", upstream);
+  try {
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw Error();
+    const base = `http://127.0.0.1:${addr.port}/api/spot`;
+    for (const [route, terms] of [["issue", classic], ["issue/openfour", open]] as const) {
+      const response = await remote(`${base}?route=${encodeURIComponent(route)}`, {
+        headers: { cookie: "session=private", authorization: "Bearer private" },
+      });
+      expect(await response.json()).toEqual(terms);
+      expect(upstream).toHaveBeenLastCalledWith(`https://0xfour-production.up.railway.app/api/spot/${route}`, {
+        redirect: "error", signal: expect.any(AbortSignal),
+      });
+    }
+    expect((await remote(base + "/issue/openfour", { method: "POST" })).status).toBe(405);
+    expect(upstream).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllGlobals();
+    server.close();
+  }
+});
+
 it("rejects issuance writes both before and after a preview route rewrite", async () => {
   const server = createServer(reviewApi).listen(0, "127.0.0.1");
   await once(server, "listening");

@@ -1,0 +1,103 @@
+/* Shared boundaries for the trading, launch and wallet components. */
+.studio [hidden], .studio dialog:not([open]) { display: none !important; }
+.studio :where(input, textarea, select) { min-width: 0; border: 0; color: inherit; font: inherit; }
+.studio :where(button, a) { overflow-wrap: anywhere; }
+.studio :where(button, a, input, textarea, select, [id]) { scroll-margin-block: 92px; }
+.studio .content { min-width: 0; }
+.studio .tools { z-index: 6; }
+.studio .network { display: inline-flex; gap: 6px; align-items: center; }
+.studio .cat-review { background: var(--tint); color: var(--ink); font-size: 12px; }
+.studio .cat-review strong { color: var(--violet); }
+.studio .cat-wallet-caret { min-height: 42px; min-width: 40px; }
+.studio .cat-wallet-menu { box-shadow: 3px 4px var(--soft); }
+.studio .cat-wallet-menu button { justify-content: space-between; }
+.studio .cat-wallet-menu button[aria-checked=true] { opacity: 1; }
+.studio .cat-login { overflow: auto; }
+.studio .cat-login-method { justify-content: flex-start; }
+.studio .cat-toasts { z-index: 10; }
+.studio .cat-toast { color: var(--ink); background: var(--card); box-shadow: 2px 3px var(--soft); }
+.studio .cat-toast-info > .icon { color: var(--violet); }
+.studio .history button { max-width: 100%; overflow-wrap: anywhere; padding: 5px; }
+.studio .market-back { width: fit-content; color: var(--violet); margin-bottom: 18px; font-weight: 700; }
+.studio .market-back::before { content: '←'; }
+.studio .intro h1 { font-size: clamp(26px, 2.6vw, 42px); }
+.empty-market {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  align-content: center;
+  min-height: clamp(240px, 41vh, 420px);
+  padding: 32px 16px;
+  gap: 10px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+}
+.empty-market > .icon { color: var(--violet); margin-bottom: 6px; }
+.empty-market p { font-size: 13px; color: var(--muted); }
+.empty-market .line { flex-wrap: wrap; justify-content: center; margin-top: 12px; }
+.empty-market :is(a, button) { padding: 11px; background: var(--tint); color: var(--violet); font-weight: 700; border-radius: 12px; }
+.setting-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 16px 0; border-top: 1px solid var(--line); font-weight: 700; }
+.setting-row button { font-size: 13px; border-radius: 9px; padding: 9px; color: var(--muted); }
+.setting-row [aria-pressed=true] { color: var(--violet); background: var(--tint); }
+.studio .launch-page .issue-modes [aria-pressed=true] small { color: #484650; }
+.studio .launch-page .launch-layout > aside { top: 92px; }
+.studio .launch-page :is(.launch-layout > *, .issue-setting-card, .cat-issue-preview > div) { min-width: 0; overflow-wrap: anywhere; }
+.studio .launch-page .issue-block .cat-line { flex-wrap: wrap; }
+.studio .launch-page .select-menu { z-index: 4; max-height: min(260px, 40dvh); overflow: auto; }
+.studio .launch-page .select-menu button { justify-content: start; }
+.studio .launch-page .cat-file input[type=file] { display: block; position: absolute; width: 1px; min-height: 1px; height: 1px; opacity: 0; padding: 0; }
+.studio .launch-page .cat-file:focus-within { outline: 2px solid var(--violet); }
+.studio .cat-assets { margin: 0 auto; }
+.studio .cat-assets > .cat-line h1 { font-size: clamp(28px, 3vw, 44px); }
+.studio .cat-assets section.cat-panel { border-radius: 18px; box-shadow: 2px 3px var(--soft); }
+.studio .cat-assets .cat-vault { background: radial-gradient(ellipse at 84% -35%, #c5f54232, transparent 67%), var(--card); }
+.studio .cat-assets .cat-welcome { margin-top: 18px; padding: 36px; }
+.studio .cat-assets .cat-welcome h2 { margin: 14px 0; }
+.studio .cat-assets p { line-height: 1.7; }
+.studio .cat-assets .cat-panel { color: var(--ink); }
+.studio .cat-assets :is(.cat-fund-route, .cat-out input, .cat-members section, .cat-history-note, .cat-hygiene-metrics > div, .cat-compare > div, .cat-revoke-box) {
+  border-color: var(--line); background: var(--paper);
+}
+.studio .cat-assets :is(.cat-wallet-bal, .cat-public-warn, .cat-hygiene-details summary) { color: var(--ink); }
+.studio .cat-assets :is(.cat-private-route, .cat-members .cat-current-wallet, .cat-act-filters button[aria-pressed=true]) { background: var(--tint); border-color: var(--soft); }
+.studio .cat-assets :is(.cat-private-route b, .cat-private-route button, .cat-fund-head, .cat-act-filters button[aria-pressed=true]) { color: var(--violet); }
+.studio .cat-assets .cat-private-route button { background: var(--card); }
+.studio .cat-assets [role=alert] { color: var(--red); }
+.studio .cat-assets :is(.cat-fund-head, .cat-actions, .cat-private-options, .cat-wallet-tabs) button { border-radius: 9px; padding-inline: 10px; }
+.studio .cat-assets :is(.cat-linkage-warn, .cat-linkage-critical) { color: #ffdfc7; }
+.studio .cat-assets :is(.cat-linkage-warn, .cat-linkage-critical) small { color: inherit; }
+.studio .cat-assets .cat-fund-head { justify-content: space-between; }
+:root:not([data-theme=dark]) .studio .cat-assets :is(.cat-address button, .cat-members button:not(.cat-cta), .cat-asset-row button, .cat-manage-wallets, h2 .icon, .cat-export-btn, .cat-hygiene-link, .cat-actions button) { color: var(--violet); }
+:root[data-theme=dark] .studio { --gold: #ffc067; }
+:root[data-motion=reduced] .studio *, :root[data-motion=reduced] .studio *::before, :root[data-motion=reduced] .studio *::after {
+  animation: none !important; transition: none !important; scroll-behavior: auto !important;
+}
+@media (max-width: 1200px) {
+  .studio .network { display: none; }
+  .studio .launch-layout { grid-template-columns: minmax(0, 1fr); }
+  .studio .launch-layout > aside { position: static; }
+}
+@media (max-width: 960px) {
+  .studio .content { padding-bottom: calc(74px + env(safe-area-inset-bottom)); }
+  .studio main, .studio .standalone-main { padding-bottom: 26px; }
+  .studio .cat-toasts { bottom: calc(82px + env(safe-area-inset-bottom)); }
+  .studio .tools .switcher { display: none; }
+  .studio .tools .connect { min-height: 42px; }
+  .studio .phone-tools { min-height: 52px; }
+  .studio .phone-tools .switcher { min-height: 40px; }
+  .studio .cat-wallet-menu { right: -36px; }
+  .studio > nav { z-index: 5; }
+  .studio:has(input:focus, textarea:focus) > nav { display: none; }
+  .studio :is(input, textarea, select):not([type=checkbox]):not([type=file]) { font-size: 16px; }
+}
+@media (max-width: 400px) {
+  .tools:has(.cat-wallet-caret) .brand { display: none; }
+  .studio .tools { padding-inline: 10px; }
+  .studio .tools .brand > span { width: 38px; height: 38px; }
+  .studio .tools .wordmark { width: 63px; }
+  .studio .tools .connect { padding-inline: 10px; }
+  .studio .launch-page .issue-setting-card { padding: 12px; }
+  .studio .launch-page .cat-file { padding: 10px; gap: 9px; }
+  .studio .launch-page .cat-file > span:first-child { width: 46px; height: 46px; }
+}

@@ -1,0 +1,132 @@
+.side-feed {
+  display: flex;
+  flex-direction: column;
+}
+.side-feed > section:first-child { flex: none; }
+.side-feed .side-stars {
+  max-height: min(96px, 12dvh);
+  overscroll-behavior: contain;
+}
+.side-feed .feed-tape {
+  display: flex;
+  flex-direction: column;
+  min-height: 125px;
+  flex: 1;
+}
+.side-feed .feed-tape header {
+  margin: 0 2px;
+  flex: none;
+}
+.side-feed .feed-tape h2 { color: var(--ink); }
+.side-feed .feed-tape header button { padding: 7px 6px; }
+.side-feed .feed-status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  min-height: 28px;
+  margin: 2px 0 4px 5px;
+}
+.side-feed .feed-status small,
+.side-feed .feed-status button { font-size: 11px; }
+.side-feed .feed-status button {
+  white-space: nowrap;
+  padding: 5px;
+  border-radius: 7px;
+  color: var(--violet);
+}
+.side-feed .feed-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+}
+.side-feed :is(.feed-scroll, .side-stars) button:focus-visible {
+  outline-offset: -3px;
+}
+.side-feed sakuga-dial,
+.feed-ticker sakuga-dial {
+  flex: none;
+  width: 46px;
+  height: 40px;
+}
+.feed-ticker { display: none; }
+@media (max-width: 960px) {
+  .side > .side-feed { display: none; }
+  .feed-ticker {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    margin-bottom: 14px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--card);
+  }
+  .feed-ticker h2 {
+    font-size: 13px;
+    letter-spacing: 0;
+  }
+  .feed-ticker h2 small {
+    display: block;
+    font-weight: 550;
+    font-size: 10px;
+    margin-top: 3px;
+    white-space: nowrap;
+  }
+  .feed-ticker > small { text-align: right; }
+  .feed-ticker .side-trade {
+    min-width: 0;
+    min-height: 44px;
+    gap: 7px;
+    font-size: 13px;
+  }
+  .feed-ticker .cat-face { --size: 24px; }
+}
+@media (max-width: 460px) {
+  .feed-ticker { gap: 5px; }
+  .feed-ticker .side-trade {
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    gap: 0 5px;
+    padding-inline: 0;
+  }
+  .feed-ticker .side-trade small {
+    grid-area: 2 / 2;
+    font-size: 10px;
+  }
+  .feed-ticker .side-trade .cat-face { grid-row: 1 / 3; }
+  .feed-ticker .side-trade span:last-child {
+    grid-area: 1 / 3 / 3 / 4;
+    font-size: 11px;
+  }
+}
+@media (max-width: 355px) {
+  .feed-ticker .side-trade .cat-face { display: none; }
+  .feed-ticker .side-trade { grid-template-columns: 0 minmax(0, 1fr) auto; }
+  .feed-ticker .side-trade bdi { grid-column: 2; }
+}
+
+/* Only the head that drove the needle gets a strike. The color peaks at impact. */
+:is(.side-feed, .feed-ticker) .side-trade { animation: none; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduced"]) :is(.side-feed, .feed-ticker) .side-trade[data-arrival] {
+    --strike: var(--green);
+    animation: feed-arrive 780ms ease-out;
+  }
+  :root:not([data-motion="reduced"]) :is(.side-feed, .feed-ticker) .side-trade[data-arrival]:has(.negative) {
+    --strike: var(--red);
+  }
+  @keyframes feed-arrive {
+    0% { transform: translateY(-8px); opacity: .55; }
+    26% {
+      transform: translateY(1px);
+      opacity: 1;
+      background-color: color-mix(in srgb, var(--strike) 18%, transparent);
+      box-shadow: inset 3px 0 var(--strike);
+    }
+    46% { transform: translateY(0); }
+    100% { background-color: transparent; box-shadow: inset 0 0 transparent; }
+  }
+}

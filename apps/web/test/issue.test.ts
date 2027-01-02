@@ -8,9 +8,9 @@ import {
   needsFunding,
   sameFees,
   creationCall,
+  firstDraftError,
   validateDraft,
   publishedPlan,
-  previewTerms,
   loginMessage,
 } from "../src/lib/issue.ts";
 import { defaultTax, expectedTemplate, taxPayload, split, allocations } from "../src/lib/launchSettings.ts";
@@ -153,6 +153,14 @@ describe("Classic template and tax rules", () => {
         validateDraft({ ...draft, tax: { ...defaultTax, ...split(values), recipientAddress: addr } }),
       ).not.toThrow();
   });
+  it.each([
+    ["webUrl", "https://cat.localhost"], ["twitterUrl", "https:///x.com/cat"],
+    ["telegramUrl", "https://t.me/a b"], ["deboxUrl", "https://user@debox.pro/cat"],
+  ] as const)("flags the same unsafe %s before preview and signing", (field, url) => {
+    const input = { ...draft, [field]: url };
+    expect(firstDraftError(input)?.fieldId).toBe(`issue-${field}`);
+    expect(() => validateDraft(input)).toThrow(/HTTPS/);
+  });
   it("rejects malformed settings and unsafe links before login", () => {
     for (const patch of [
       { feeRate: 0 },
@@ -174,27 +182,6 @@ describe("Classic template and tax rules", () => {
   });
 });
 describe("Four.meme issuance", () => {
-  it("fetches only the public template in preview and rejects changed terms", async () => {
-    const read = vi
-      .fn()
-      .mockResolvedValueOnce(Response.json({ code: 0, data: [plan] }))
-      .mockResolvedValueOnce(Response.json({ code: 0, data: [{ ...plan, saleRate: "0.7" }] }));
-    vi.stubGlobal("fetch", read);
-    const signal = new AbortController().signal;
-    await expect(previewTerms(signal)).resolves.toEqual(terms);
-    expect(read.mock.calls[0]).toEqual([
-      "https://four.meme/meme-api/v1/public/config",
-      {
-        method: "GET",
-        credentials: "omit",
-        referrerPolicy: "no-referrer",
-        redirect: "error",
-        cache: "no-store",
-        signal: expect.any(AbortSignal),
-      },
-    ]);
-    await expect(previewTerms(signal)).rejects.toThrow();
-  });
   it("rejects altered templates, fees, unknown layouts and mismatched pre-buys", () => {
     expect(creationCall(draft, terms, reply)).toMatchObject({ value: 0n, requestId: "55" });
     for (const change of [

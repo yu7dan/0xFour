@@ -127,7 +127,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     const click = (name) => p.getByRole("button", { name, exact: true }).click();
     const walletTab = (name) => p.getByRole("tab", { name, exact: true }).click();
     async function login(method = "wallet") {
-      const trigger = p.getByRole("button", { name: "登录", exact: true });
+      const trigger = p.getByRole("button", { name: await p.locator(".terminal-sheet[open]").count() ? "登录后交易" : "登录", exact: true });
       await trigger.waitFor();
       assert.equal(await trigger.count(), 1);
       await trigger.click();
@@ -142,7 +142,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
       await rpc("anvil_setBalance", [account, "0x0"]);
       await p.setViewportSize({ width: 375, height: 812 });
     }
-    await p.goto(url + "/#/bsc/" + token);
+    await p.goto(url + "/#/bsc/" + token + (recovery ? "/buy" : ""));
     await click("编辑快捷金额");
     await p.getByLabel("快捷金额 1").fill("0.002");
     await click("保存快捷金额");
@@ -179,7 +179,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     assert.equal(sends, 0);
     await click("0.002");
     await click("2%");
-    await p.locator(".cat-bar a[href='#/wallet']").click();
+    await p.locator(".cat-order > .cat-line:first-child a[href='#/wallet']").click();
     if (recovery) {
       await p.evaluate(() => {
         const original = window.forkProvider.request;
@@ -201,7 +201,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     const trade = async (side) => {
       const button = p.locator(".cat-order button.cat-cta").filter({ hasText: side });
       await button.click();
-      assert.equal(await p.locator("dialog[open]").count(), 0);
+      assert.equal(await p.locator("dialog[open]:not(.terminal-sheet)").count(), 0);
     };
     if (recovery) {
       await p.getByText(/钱包节点响应较慢/).waitFor();
@@ -235,11 +235,12 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     assert.equal(sends, 0);
     await p.reload();
     await login("email");
+    if (recovery) await p.locator(".terminal-actions").getByRole("button", { name: "买入" }).click();
     await click("0.002");
     await trade("买入");
     await p.locator(".cat-receipt").waitFor();
     assert.equal(sends, 1);
-    await p.locator(".cat-bar a[href='#/wallet']").click();
+    await p.locator(".cat-order > .cat-line:first-child a[href='#/wallet']").click();
     await walletTab("活动");
     await p.getByText("确认中", { exact: true }).waitFor();
     assert.equal(
@@ -284,7 +285,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     if (dir) await p.screenshot({ path: join(dir, "mobile.png"), fullPage: true });
     await p.getByRole("link", { name: "卖出", exact: true }).click();
     assert.equal(
-      await p.getByRole("button", { name: "卖出", exact: true }).getAttribute("aria-pressed"),
+      await p.locator(".cat-quote").getByRole("button", { name: "卖出", exact: true }).getAttribute("aria-pressed"),
       "true",
     );
     await click("1,000");
@@ -294,7 +295,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await noOverflow();
     await trade("卖出");
     // Leave immediately, while the approval and swap are in flight.
-    await p.locator(".cat-bar a[href='#/wallet']").click();
+    await p.locator(".cat-order > .cat-line:first-child a[href='#/wallet']").click();
     await walletTab("活动");
     const sale = p.locator(".cat-asset-row").filter({ hasText: "卖出 ·" });
     try {
@@ -390,12 +391,16 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await click("取消");
     assert.equal(sends, 3);
     console.log("Sibling-wallet self-linkage guard and Hinkal redirect PASS");
-    await p.locator("a[href='#/issue']:visible").first().click();
+    await click("发行代币");
     await p.getByPlaceholder("完整名称").fill("Wallet A only");
     // Top-bar quick wallet switcher lets users switch embedded wallets without leaving the current page.
     await p.getByRole("button", { name: "切换交易钱包", exact: true }).click();
     await p.getByRole("menuitemradio", { name: /备用钱包/ }).click();
     await p.locator(".cat-bar a[href='#/wallet']").filter({ hasText: /0002/ }).waitFor();
+    const creators = p.getByRole("group", { name: "选择发行钱包" });
+    await creators.getByRole("button", { name: /钱包 1/, pressed: true }).waitFor();
+    assert.equal(await p.getByPlaceholder("完整名称").inputValue(), "Wallet A only");
+    await creators.getByRole("button", { name: /备用钱包/ }).click();
     assert.equal(await p.getByPlaceholder("完整名称").inputValue(), "");
     await p.getByPlaceholder("完整名称").fill("Wallet B only");
     await p.getByRole("button", { name: "切换交易钱包", exact: true }).click();
@@ -404,20 +409,23 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
       .locator(".cat-bar a[href='#/wallet']")
       .filter({ hasText: account.slice(0, 6) })
       .waitFor();
-    assert.equal(await p.getByPlaceholder("完整名称").inputValue(), "");
+    await creators.getByRole("button", { name: /备用钱包/, pressed: true }).waitFor();
+    assert.equal(await p.getByPlaceholder("完整名称").inputValue(), "Wallet B only");
+    await creators.getByRole("button", { name: /钱包 1/ }).click();
+    assert.equal(await p.getByPlaceholder("完整名称").inputValue(), "Wallet A only");
     await noOverflow();
     assert.equal(sends, 3);
     console.log("Top-bar quick wallet switcher PASS");
     await p.getByPlaceholder("完整名称").fill("0xcat fork check");
     await p.getByPlaceholder("交易代码").fill("CAT");
     if (recovery) {
-      await click("OpenFour");
+      await click("创作者激励 · OpenFour");
       await click("暂存草稿");
       await p.reload();
       await login("email");
       await click("恢复草稿");
       assert.equal(
-        await p.getByRole("button", { name: "OpenFour", exact: true }).getAttribute("aria-pressed"),
+        await p.getByRole("button", { name: "创作者激励 · OpenFour", exact: true }).getAttribute("aria-pressed"),
         "true",
       );
       await click("删除暂存");
@@ -470,7 +478,7 @@ export async function testBrowser({ rpc, account, token, localUrl }) {
     await importedSell.waitFor();
     await importedSell.click();
     assert.equal(
-      await p.getByRole("button", { name: "卖出", exact: true }).getAttribute("aria-pressed"),
+      await p.locator(".cat-quote").getByRole("button", { name: "卖出", exact: true }).getAttribute("aria-pressed"),
       "true",
     );
     await noOverflow();

@@ -253,7 +253,7 @@ function createPlot(
   const grid = { color: color("--line") };
   const up = color("--good");
   const down = color("--bad");
-  const accent = color("--lime") || color("--accent");
+  const accent = color("--chart-accent") || color("--accent");
   const locale = zh ? "zh-CN" : "en-GB";
   const clock = new Intl.DateTimeFormat(locale, {
     hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: seconds < 60 ? "2-digit" : undefined,
@@ -391,6 +391,7 @@ function ChartView({ label, pool, candles, trades, listing, zh, theme, onOlder, 
   const points = useMemo(() => trades ? tradePath(trades) : candles.map((c) => ({ ...c, slot: c.time })), [trades, candles]);
   const [selected, setPeriod] = useState<number>();
   const [pro, setPro] = useState(false);
+  const [chartError, setChartError] = useState(false);
   const line = useRef<Navigation>(null);
   const [expanded, expand] = useState(false);
   const [hover, select] = useState<number>();
@@ -421,12 +422,18 @@ function ChartView({ label, pool, candles, trades, listing, zh, theme, onOlder, 
       return;
     }
     let disposed = false;
+    setChartError(false);
     void import("lightweight-charts").then((library) => {
       if (disposed || !node.current) return;
       const view = createPlot(node.current, library, seconds, zh, select, () => older.current?.());
       plot.current = view;
       view.sync(data.current);
       if (saved.current?.seconds === seconds) view.scale.setVisibleLogicalRange(saved.current.range);
+    }).catch(() => {
+      if (!disposed) {
+        setChartError(true);
+        setPro(false);
+      }
     });
     return () => {
       disposed = true;
@@ -498,6 +505,9 @@ function ChartView({ label, pool, candles, trades, listing, zh, theme, onOlder, 
           </button>
         </div>
       </div>
+      {chartError && <div className="price-gap" role="alert">
+        {zh ? "K 线加载失败，已切换为价格走势。点击「专业 K 线」可重试。" : "Candles unavailable. Showing price data. Select Candles to retry."}
+      </div>}
       {!populated ? <div className="chart price-empty">
         <Icon name="chart-line" size={28} />
         <strong>{zh ? "暂无成交" : "No trades yet"}</strong>

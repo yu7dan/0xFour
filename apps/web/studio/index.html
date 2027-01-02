@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="robots" content="noindex" />
+    <title>0xcat · 发现市场</title>
+    <link rel="icon" href="/src/studio/metal/favicon.png" />
+    <script>
+      try {
+        if (localStorage.getItem("0xcat.studio.theme") === "dark")
+          document.documentElement.dataset.theme = "dark";
+      } catch {}
+    </script>
+    <style>
+      html {
+        background: #f8f9fc;
+      }
+      html[data-theme="dark"] {
+        background: #101017;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/studio/index.tsx"></script>
+  </body>
+</html>

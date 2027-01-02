@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { formatEther } from "viem";
 import type { Detail, Listing, Trade, TradePage } from "../lib/spot.ts";
 import { stateLabel } from "../lib/history.ts";
@@ -7,6 +7,7 @@ import { PriceChart } from "./PriceChart.js";
 import { fmt, Price, short, time } from "./SpotShared.js";
 import { Icon } from "./UI.js";
 import { MotionTabs } from "./ControlMotion.js";
+import { ProjectLinks } from "./ProjectLinks.js";
 import "./TerminalHistory.css";
 
 const id = (t: Trade) => `${t.tx}:${t.index}`;
@@ -21,12 +22,7 @@ function TokenInfo({ row }: { row: Listing }) {
     {row.launchTx && <a href={txUrl(row.launchTx)} target="_blank" rel="noreferrer">发行交易 <code>{short(row.launchTx)}</code><Icon name="external-link" size={13} /></a>}
     {row.launchedAt && <span>发行于 {new Date(row.launchedAt * 1000).toLocaleString("zh-CN", { hour12: false })}</span>}
     {row.description && <p dir="auto">{row.description}</p>}
-    {(row.website || row.twitter || row.telegram) && <>
-      <small>外部链接由发行者提供，请自行核实。</small>
-      <div>{[["网站", row.website], ["X", row.twitter], ["Telegram", row.telegram]].map(([label, href]) => href && (
-        <a key={href} href={href} target="_blank" rel="noopener noreferrer nofollow">{label}<Icon name="arrow-up-right" size={13} /></a>
-      ))}</div>
-    </>}
+    <ProjectLinks profile={row} variant="details" />
   </div>;
 }
 
@@ -118,7 +114,7 @@ function Trades({ row, trades, more, load, loading }: {
 }
 
 // Mount per venue. A PCS pair has its own block cursor and price series.
-export function TerminalHistory({ detail }: { detail: Detail }) {
+export function TerminalHistory({ detail, dark, children }: { detail: Detail; dark: boolean; children: ReactNode }) {
   const { listing, pair } = detail;
   const [range, setRange] = useState({ from: detail.from, to: detail.to, trades: detail.history, more: !!detail.hasOlder, gap: false });
   const [loading, setLoading] = useState(false);
@@ -159,7 +155,7 @@ export function TerminalHistory({ detail }: { detail: Detail }) {
       if (!page.history.length) show(page.hasOlder ? "这一段没有成交，可继续向前查看。" : "已到可查范围的起点。");
       const rows = page.history.reverse();
       setRange((prev) => prev.from !== range.from ? prev : ({
-        from: page.before, to: prev.to, trades: prev.trades.concat(rows), more: page.hasOlder, gap: page.gap,
+        from: page.before, to: prev.to, trades: prev.trades.concat(rows), more: page.hasOlder, gap: prev.gap || page.gap,
       }));
     } catch {
       if (!controller.signal.aborted) show("历史行情暂时不可用，当前行情仍会更新。请重试。");
@@ -179,10 +175,11 @@ export function TerminalHistory({ detail }: { detail: Detail }) {
   }, [load, loading, range.trades.length, range.more]);
   return <>
     <div className="cat-panel cat-plot">
-      <PriceChart label={pair ? "PCS V2 / BNB" : listing.source + " / BNB"} pool={!!pair} zh theme="dark"
+      <PriceChart label={pair ? "PCS V2 / BNB" : listing.source + " / BNB"} pool={!!pair} zh theme={dark ? "dark" : "light"}
         trades={range.trades} listing={listing} onOlder={load} loadingOlder={loading} hasOlder={range.more} gap={range.gap} />
       {message && <p className="cat-history-note" role="status">{message}</p>}
     </div>
+    {children}
     <Trades row={listing} trades={range.trades} more={range.more} load={load} loading={loading} />
   </>;
 }

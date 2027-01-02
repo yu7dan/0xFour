@@ -30,6 +30,15 @@ describe("wallet-scoped launch registry", () => {
     expect(walletLaunches(feed, token, [], []).indexed).toEqual([other]);
   });
 
+  it("keeps safe profile fields and the launch when other links are unsafe", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ launches: [{
+      ...row, website: "https://localhost", twitter: "https://x.com.evil.test/cat",
+      telegram: "https://t.me/cat", debox: "HTTPS://APP.DEBOX.PRO/cat",
+    }] }));
+    const feed = await publicLaunches(new AbortController().signal);
+    expect(feed).toStrictEqual([{ ...row, telegram: "https://t.me/cat", debox: "https://app.debox.pro/cat" }]);
+  });
+
   it("keeps legacy records wallet-scoped and suppresses duplicates and invalid rows", () => {
     const local = store();
     const legacy = { token, source: "Classic" as const, tx: tx("b"), time: 100 };

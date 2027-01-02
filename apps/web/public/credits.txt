@@ -344,7 +344,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 Control motion adapted from two projects by Justin Finkelman (2026, MIT).
 
-Sakuga VFX · star-rating/star-rating.js starNova, copy/copy.js impactFlash and kira
+Sakuga VFX · star-rating/star-rating.js starNova, copy/copy.js impactFlash and kira, dial/dial.js Overdrive Tachometer Dial (adapted for the Studio market feed)
 https://github.com/finktheartist/sakuga-vfx
 Original license at /brand/sakuga-vfx-LICENSE.txt
 

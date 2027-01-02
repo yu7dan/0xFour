@@ -27,6 +27,7 @@ describe("verified Four metadata", () => {
     const upstream = vi.fn(async () => Response.json({ code: 0, data: {
       ...info, descr: "  示例\n\u202e代币\u0000 ", webUrl: "https://example.org/site",
       twitterUrl: "https://x.com/example", telegramUrl: "https://t.me/example",
+      deboxUrl: "HTTPS://M.DEBOX.PRO/group?id=42",
       price: "0", wallet: creator, name: "spoof", launchTx: "0xbad",
     } }));
     vi.stubGlobal("fetch", upstream);
@@ -43,6 +44,7 @@ describe("verified Four metadata", () => {
     expect(a).toEqual({
       description: "示例 代币", launchedAt: 1798638552, creator, website: "https://example.org/site",
       twitter: "https://x.com/example", telegram: "https://t.me/example",
+      debox: "https://m.debox.pro/group?id=42",
       image: expect.stringMatching(/^\/api\/spot\/icon\/[a-z0-9_-]{8,100}\?sig=[a-z0-9_-]{43}$/i),
     });
     vi.stubEnv("CAT_ICON_SIGNING_KEY", "rotated");
@@ -69,7 +71,7 @@ describe("verified Four metadata", () => {
     vi.stubGlobal("fetch", async () => Response.json({ code: 0, data: {
       ...info, descr: "猫".repeat(600), image: "https://evil.test/a.webp", launchTime: 100,
       userAddress: "invalid", webUrl: "https://a@evil.test", telegramUrl: "javascript:alert(1)",
-      twitterUrl: "https://x.com.evil.test/name",
+      twitterUrl: "https://x.com.evil.test/name", deboxUrl: "https://debox.pro@evil.test/group",
     } }));
     expect(await metadata(address)).toEqual({ description: "猫".repeat(500) });
   });

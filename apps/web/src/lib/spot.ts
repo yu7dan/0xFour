@@ -1,8 +1,9 @@
 import { getAddress, isAddress, type Address, type Hash } from "viem";
 import type { Candle } from "./marketApi.js";
+import type { SocialProfile } from "./social.ts";
 
 export type Venue = "Classic" | "OpenFour" | "PCS V2" | "Unavailable";
-export interface Listing {
+export interface Listing extends SocialProfile {
   address: Address;
   name: string;
   symbol: string;
@@ -23,9 +24,6 @@ export interface Listing {
   observedAt?: number;
   creator?: Address;
   description?: string;
-  website?: string;
-  twitter?: string;
-  telegram?: string;
 }
 export interface Trade {
   tx: Hash;

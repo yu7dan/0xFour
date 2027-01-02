@@ -32,7 +32,9 @@ export async function testRecovery({
   await trade("卖出");
   await p.locator(".cat-receipt").filter({ hasText: "授权" }).waitFor();
   await p.reload();
+  await p.locator(".terminal-sheet[open]").waitFor();
   await login("email");
+  await click("关闭交易");
   await p.locator(".cat-bar a[href='#/wallet']").click();
   await walletTab("授权");
   await rpc("anvil_mine", ["0x3"]);
@@ -59,7 +61,7 @@ export async function testRecovery({
   await click("100%");
   await trade("卖出");
   await p.locator(".cat-receipt").filter({ hasText: "卖出" }).waitFor();
-  await p.locator(".cat-bar a[href='#/wallet']").click();
+  await p.locator(".cat-order > .cat-line:first-child a[href='#/wallet']").click();
   await walletTab("活动");
   await rpc("anvil_mine", ["0x3"]);
   await p.locator(".cat-asset-row").filter({ hasText: "卖出 ·" }).getByText("已确认").waitFor();
@@ -93,21 +95,21 @@ export async function testRecovery({
     );
     await p.reload();
     await login("email");
-    const preview = p.locator(".cat-issue aside");
+    const preview = p.locator(".launch-page aside");
     await preview.getByText(/发行交易已广播/).waitFor();
     assert.equal(await preview.getByText("查看交易").getAttribute("href"), "https://bscscan.com/tx/" + hash);
-    assert.equal(await p.locator(".cat-issue fieldset:disabled").count(), 1);
+    assert.equal(await p.locator(".launch-form:disabled").count(), 1);
     if (mode === "Classic") {
       await p.locator(".cat-bar a[href='#/wallet']").click();
       await p.getByRole("button", { name: /笔交易需关注/ }).click();
-      await p.locator(".cat-recovery summary").click();
+      await p.getByRole("tabpanel", { name: "活动" }).locator(".cat-recovery summary").click();
       await click("我已核对，转入待核对");
-      await p.locator("a[href='#/issue']:visible").first().click();
-      await p.locator(".cat-issue fieldset:enabled").waitFor();
+      await click("发行代币");
+      await p.locator(".launch-form:enabled").waitFor();
       await p.locator(".cat-bar a[href='#/wallet']").click();
       await walletTab("活动");
       await click("恢复查询原交易");
-      await p.locator("a[href='#/issue']:visible").first().click();
+      await click("发行代币");
       await preview.getByText(/发行交易已广播/).waitFor();
     }
     const event = (open ? openEvents : classicEvents)[0];
@@ -154,16 +156,18 @@ export async function testRecovery({
       await login("email");
       await preview.getByText(/未匹配到发行事件/).waitFor();
       await click("我已核对，返回编辑");
-      await p.locator(".cat-issue fieldset:enabled").waitFor();
+      await p.locator(".launch-form:enabled").waitFor();
     } else {
       const link = preview.getByText("进入交易页");
       await link.waitFor();
-      assert.equal((await link.getAttribute("href")).toLowerCase(), "#/bsc/" + token.toLowerCase());
+      assert.equal((await link.getAttribute("href")).toLowerCase(), "#/bsc/" + token.toLowerCase() + "/buy");
       await p.locator(".cat-bar a[href='#/wallet']").click();
       await walletTab("发行");
-      await p.locator(".cat-launches summary").click();
-      assert.equal((await p.locator(".cat-launches code").innerText()).toLowerCase(), token.toLowerCase());
-      assert.equal(await p.getByText("发行回执", { exact: true }).getAttribute("href"), "https://bscscan.com/tx/" + hash);
+      const local = p.locator(".cat-launches .launch-local details");
+      await local.locator("summary").click();
+      assert.equal((await local.locator("code").innerText()).toLowerCase(), token.toLowerCase());
+      const receipt = local.getByRole("link", { name: "核对发行回执" });
+      assert.equal(await receipt.getAttribute("href"), "https://bscscan.com/tx/" + hash);
       await noOverflow();
     }
     assert.equal(sends(), 8);

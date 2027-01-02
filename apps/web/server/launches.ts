@@ -7,12 +7,12 @@ import { getAddress, keccak256, type Address, type Hash, type Hex, type PublicCl
 import { classicEvents, core, manager, openEvents } from "../src/lib/bsc.ts";
 import { issuedToken, type Draft } from "../src/lib/issue.ts";
 import { issuedOpenToken } from "../src/lib/openIssue.ts";
+import { sanitizeSocials, socialProfile, type SocialProfile } from "../src/lib/social.ts";
 import { fourIconPath } from "./icons.ts";
 
 type Source = "Classic" | "OpenFour";
-type Profile = {
+type Profile = SocialProfile & {
   name: string; symbol: string; description: string; image?: string;
-  website?: string; twitter?: string; telegram?: string;
 };
 export type PublicLaunch = Profile & {
   address: Address; creator: Address; source: Source; tx: Hash; block: number; launchedAt: number;
@@ -54,8 +54,7 @@ export class LaunchStore {
     draft: Draft, image: string, tip: bigint) {
     const profile: Profile = {
       name: draft.name, symbol: draft.symbol, description: draft.desc, image,
-      website: draft.webUrl || undefined, twitter: draft.twitterUrl || undefined,
-      telegram: draft.telegramUrl || undefined,
+      ...socialProfile(draft),
     };
     const digest = keccak256(call.data);
     const saved = this.db.prepare(`INSERT INTO launches56
@@ -74,6 +73,7 @@ export class LaunchStore {
       FROM launches56 WHERE address IS NOT NULL ORDER BY block DESC, tx`).all().map((row) => {
         const { profile, ...proof } = row;
         const data: Profile = JSON.parse(String(profile));
+        sanitizeSocials(data);
         return { ...data, ...proof, image: data.image && fourIconPath(data.image) } as PublicLaunch;
       });
     this.snapshot = { version, launches };

@@ -1,8 +1,10 @@
 import { getAddress, isAddress, keccak256, toBytes, zeroAddress, type Address, type Hash } from "viem";
 import type { Activity } from "./history.ts";
+import { sanitizeSocials, type SocialProfile } from "./social.ts";
 import type { Listing } from "./spot.ts";
 
-export type PlatformLaunch = Pick<Listing, "address" | "name" | "symbol" | "image" | "source" | "block"> & {
+export type PlatformLaunch = SocialProfile & Pick<Listing,
+  "address" | "name" | "symbol" | "image" | "source" | "block" | "description"> & {
   creator: Address;
   tx: Hash;
   launchedAt: number;
@@ -47,11 +49,16 @@ export async function publicLaunches(signal: AbortSignal): Promise<PlatformLaunc
   if (!response.ok) throw Error("launch registry unavailable");
   const { launches } = await response.json();
   if (!Array.isArray(launches)) throw Error("invalid launch registry");
-  return launches.filter((row) => row && typeof row.address === "string" && isAddress(row.address) &&
+  const rows = launches.filter((row) => row && typeof row.address === "string" && isAddress(row.address) &&
     row.address !== zeroAddress && typeof row.creator === "string" && isAddress(row.creator) &&
     hash(row.tx) && (row.source === "Classic" || row.source === "OpenFour") &&
     typeof row.name === "string" && typeof row.symbol === "string" && Number.isSafeInteger(row.launchedAt) &&
     (row.image === undefined || (typeof row.image === "string" && row.image.startsWith("/api/spot/"))));
+  for (const row of rows) {
+    if (row.description !== undefined && typeof row.description !== "string") delete row.description;
+    sanitizeSocials(row);
+  }
+  return rows;
 }
 
 export function walletLaunches(

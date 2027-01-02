@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { formatEther, type Address } from "viem";
 import { reviewMode } from "../lib/review.js";
 import { tradingRules, validAmount, type Detail, type Estimate } from "../lib/spot.js";
@@ -8,6 +8,7 @@ import { costMessage, displayBNB, position, valueAsset } from "../lib/portfolio.
 import { computeTradeFlow } from "../lib/tokenAnalytics.js";
 import { OrderPanel } from "./OrderPanel.js";
 import { TerminalHistory } from "./TerminalHistory.js";
+import { ProjectLinks } from "./ProjectLinks.js";
 import { useTradingAccount } from "./TradingAccount.js";
 import { Copy, Icon } from "./UI.js";
 import {
@@ -19,11 +20,13 @@ import {
   Star,
   Sync,
   Token,
+  tokenUrl,
   useRead,
   Waiting,
   type TradeReturn,
   type Watch,
 } from "./SpotShared.js";
+import "./TokenTerminal.css";
 
 function MechanicsStrip({ detail }: { detail: Detail }) {
   const { listing: row, venue, mechanics } = detail;
@@ -195,15 +198,64 @@ function EmbeddedPosition({ detail }: { detail: Detail }) {
   );
 }
 
-function Quote({ detail, draft, remember, startSell }: { detail: Detail } & TradeReturn) {
+type TradeOptions = TradeReturn & { openTrade?: boolean; openLogin?: () => void };
+
+function TradeSheet({ children, close, symbol }: { children: ReactNode; close: () => void; symbol: string }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const node = dialog.current!;
+    node.showModal();
+    // Software keyboards can resize and pan the visual viewport independently of 100dvh.
+    const viewport = window.visualViewport;
+    function fit() {
+      if (!viewport) return;
+      node.style.setProperty("--trade-height", `${viewport.height}px`);
+      node.style.setProperty("--trade-top", `${viewport.offsetTop}px`);
+      const focus = document.activeElement;
+      if (focus instanceof HTMLInputElement && node.contains(focus)) {
+        focus.scrollIntoView({ block: "nearest" });
+      }
+    }
+    fit();
+    viewport?.addEventListener("resize", fit);
+    viewport?.addEventListener("scroll", fit);
+    return () => {
+      viewport?.removeEventListener("resize", fit);
+      viewport?.removeEventListener("scroll", fit);
+      node.close();
+    };
+  }, []);
+  return (
+    <dialog
+      className="terminal-sheet"
+      ref={dialog}
+      aria-label={`${symbol} 交易`}
+      onCancel={(event) => { event.preventDefault(); close(); }}
+      onClick={(event) => { if (event.target === event.currentTarget) close(); }}
+    >
+      {children}
+    </dialog>
+  );
+}
+
+function Quote({ detail, draft, remember, startSell, openTrade, openLogin }: { detail: Detail } & TradeOptions) {
   const { listing: row, venue } = detail;
-  const { session } = useTradingAccount();
+  const { session, member } = useTradingAccount();
   const [wallet] = useState(session?.account);
   const prior =
     draft?.token === row.address && draft.venue === venue && draft.wallet === wallet
       ? draft
       : undefined;
-  const [buy, side] = useState(prior?.buy ?? !startSell);
+  const [media] = useState(() => matchMedia("(max-width: 960px)"));
+  const [mobile, setMobile] = useState(media.matches);
+  useEffect(() => {
+    const update = () => setMobile(media.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, [media]);
+  const [opened, setOpened] = useState(openTrade || !!prior);
+  const active = !mobile || opened;
+  const [buy, side] = useState(openTrade ? !startSell : prior?.buy ?? !startSell);
   const [bps, slip] = useState(prior?.bps ?? 100);
   const [presets, setPresets] = useState(() => {
     try {
@@ -220,15 +272,27 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
     return ["0.01", "0.05", "0.1", "0.5"];
   });
   const [editing, edit] = useState<string[] | null>(null);
-  const [input, change] = useState(prior?.input ?? (startSell ? "" : "0.01"));
+  const [input, change] = useState(prior?.buy === buy ? prior.input : buy ? "0.01" : "");
+  function selectSide(next: boolean) {
+    if (next !== buy) {
+      side(next);
+      change(next ? "0.01" : "10000");
+      edit(null);
+    }
+    setOpened(true);
+  }
+  function close() {
+    edit(null);
+    setOpened(false);
+  }
   useEffect(() => {
-    if (wallet !== session?.account) return;
+    if (!active || wallet !== session?.account) return;
     remember({ token: row.address, symbol: row.symbol, venue, wallet, input, buy, bps });
-  }, [remember, row.address, row.symbol, venue, wallet, session?.account, input, buy, bps]);
+  }, [active, remember, row.address, row.symbol, venue, wallet, session?.account, input, buy, bps]);
   const valid = validAmount(input);
   const enabled = venue !== "Unavailable";
   const { data, error, retry } = useRead<Estimate>(
-    (reviewMode || !session) && valid && enabled
+    active && (reviewMode || !session) && valid && enabled
       ? "quote/" + row.address + "?side=" + (buy ? "buy" : "sell") + "&amount=" + input
       : "",
     12000,
@@ -245,11 +309,20 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
         "=" +
         row.address
       : "https://four.meme/token/" + row.address;
-  return (
-    <div className="cat-panel cat-quote">
-      <div className="cat-line">
-        <h2>交易</h2>
+  if (!active) return (
+    <div className="terminal-actions" role="group" aria-label="交易操作">
+      {enabled ? <>
+        <button aria-haspopup="dialog" onClick={() => selectSide(true)}>买入</button>
+        <button aria-haspopup="dialog" onClick={() => selectSide(false)}>卖出</button>
+      </> : <button aria-haspopup="dialog" onClick={() => setOpened(true)}>暂停交易 · 查看原因</button>}
+    </div>
+  );
+  const ticket = (
+    <div className="cat-panel cat-quote" data-side={buy ? "buy" : "sell"}>
+      <div className="cat-line terminal-ticket-head">
+        <h2>交易 <bdi>{row.symbol}</bdi></h2>
         <small>{enabled ? venue : "暂停报价"}</small>
+        {mobile && <button aria-label="关闭交易" onClick={close}><Icon name="x" size={18} /></button>}
       </div>
       {enabled ? (
         <>
@@ -258,13 +331,7 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
               <button
                 key={String(b)}
                 aria-pressed={buy === b}
-                onClick={() => {
-                  if (b !== buy) {
-                    side(b);
-                    change(b ? "0.01" : "10000");
-                    edit(null);
-                  }
-                }}
+                onClick={() => selectSide(b)}
               >
                 {b ? "买入" : "卖出"}
               </button>
@@ -277,6 +344,8 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
                 aria-label="支付数量"
                 value={input}
                 maxLength={39}
+                placeholder="0.00"
+                autoComplete="off"
                 inputMode="decimal"
                 onChange={(e) => change(e.target.value.trim())}
               />
@@ -314,7 +383,7 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
           ) : (
             <div className="cat-presets">
               {(buy ? presets : ["1000", "10000", "100000", "1000000"]).map((v) => (
-                <button key={v} onClick={() => change(v)}>
+                <button key={v} title={v} aria-pressed={input === v} onClick={() => change(v)}>
                   {buy ? v : Number(v).toLocaleString("en-US")}
                 </button>
               ))}
@@ -336,7 +405,7 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
               {!valid ? (
                 <small>输入大于 0 的数量，最多 18 位小数。</small>
               ) : error || expired || (data && !result) ? (
-                <Notice message={expired ? "报价已过期" : "当前数量无法报价"} retry={retry} />
+                <Notice message={error ?? (expired ? "报价已过期" : "交易场所已变更，请刷新报价。")} retry={retry} />
               ) : result ? (
                 <>
                   <div className="cat-line">
@@ -368,7 +437,11 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
             <small>仅供试算，预览期间不会提交订单。</small>
           ) : (
             <>
-              <OrderPanel
+              {!session && !member && openLogin ? (
+                <button className="cat-cta" onClick={() => { if (mobile) close(); openLogin(); }}>
+                  登录后交易 <Icon name="arrow-right" />
+                </button>
+              ) : <OrderPanel
                 token={row.address}
                 source={row.source}
                 venue={venue}
@@ -379,7 +452,7 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
                 slip={slip}
                 buy={buy}
                 change={change}
-              />
+              />}
               <a className="cat-external" href={url} rel="noopener noreferrer" target="_blank">
                 在 {venue === "PCS V2" ? "PancakeSwap" : "Four.meme"} 打开{" "}
                 <Icon name="arrow-up-right" size={14} />
@@ -392,9 +465,12 @@ function Quote({ detail, draft, remember, startSell }: { detail: Detail } & Trad
       )}
     </div>
   );
+  return mobile ? <TradeSheet symbol={row.symbol} close={close}>{ticket}</TradeSheet> : ticket;
 }
 
-export function TokenTerminal({ address, watch, ...trade }: { address: Address; watch: Watch } & TradeReturn) {
+export function TokenTerminal({ address, watch, dark = true, ...trade }: {
+  address: Address; watch: Watch; dark?: boolean;
+} & TradeOptions) {
   const { data, error, retry } = useRead<Detail>("token/" + address, 6000, 0, true);
   const { activities, pushToast, session } = useTradingAccount();
   const wallet = session?.account;
@@ -405,11 +481,37 @@ export function TokenTerminal({ address, watch, ...trade }: { address: Address; 
   }, [last?.status, last?.hash]);
   const row = data?.listing;
   useEffect(() => { if (row) visitToken(row); }, [row?.address]);
+  const name = row?.symbol || row?.name;
+  useEffect(() => {
+    if (!name) return;
+    const previous = document.title;
+    const title = `${name} / BNB · 0xcat`;
+    document.title = title;
+    return () => { if (document.title === title) document.title = previous; };
+  }, [name]);
+
+  async function share() {
+    const url = new URL(tokenUrl(address), location.origin + location.pathname).href;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: document.title, url });
+        return;
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "AbortError") return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      pushToast("已复制代币分享链接", "good");
+    } catch {
+      window.prompt("请手动复制分享链接", url);
+    }
+  }
   return (
     <>
       <div className="cat-heading">
         <a href="#/">
-          <Icon name="arrow-left" /> 发行市场
+          <Icon name="arrow-left" /> 返回市场
         </a>
         {data && <Sync data={data} />}
       </div>
@@ -418,21 +520,26 @@ export function TokenTerminal({ address, watch, ...trade }: { address: Address; 
       {data && row && (
         <>
           <div className="cat-panel cat-summary">
-            <Token row={row} showSource />
-            <Star watch={watch} address={address} />
-            <Copy value={address} iconOnly label="复制合约地址" onCopied={() => pushToast?.("已复制完整合约地址", "good")} />
-            <a
-              aria-label="查看合约"
-              href={"https://bscscan.com/token/" + address}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <Icon name="external-link" />
-            </a>
-            <span className="cat-mainprice">
-              <Price value={row.price} /> <small>BNB</small>
-            </span>
-            <Progress row={row} />
+            <div className="terminal-identity">
+              <Token row={row} showSource />
+              <ProjectLinks profile={row} />
+            </div>
+            <div className="terminal-tools">
+              <Star watch={watch} address={address} />
+              <Copy value={address} iconOnly label="复制合约地址" onCopied={() => pushToast("已复制完整合约地址", "good")} />
+              <a aria-label="查看合约" title="在 BscScan 查看合约" href={"https://bscscan.com/token/" + address} target="_blank" rel="noopener noreferrer">
+                <Icon name="external-link" />
+              </a>
+              <button aria-label="分享代币" title="分享代币" onClick={share}><Icon name="share-2" /></button>
+            </div>
+            <div className="cat-mainprice">
+              <small>当前价格</small>
+              <strong><Price value={row.price} /> <small>BNB</small></strong>
+            </div>
+            <div className="terminal-graduation">
+              <small>毕业进度</small>
+              <Progress row={row} />
+            </div>
           </div>
           <div className="cat-origin">
             {row.launchTx ? (
@@ -442,11 +549,14 @@ export function TokenTerminal({ address, watch, ...trade }: { address: Address; 
             ) : <span>按地址查询 · 未收录到 0xcat 发行市场</span>}
             {row.creator && <span>创建者 {short(row.creator)}</span>}
           </div>
-          <MechanicsStrip detail={data} />
-          <EmbeddedPosition key={positionKey} detail={data} />
           <div className="cat-trade">
-            <TerminalHistory key={`${address}:${data.pair ?? row.source}`} detail={data} />
-            <Quote key={`${positionKey}:${data.venue}`} detail={data} {...trade} />
+            <div className="terminal-market">
+              <TerminalHistory key={`${address}:${data.pair ?? row.source}`} detail={data} dark={dark}>
+                <MechanicsStrip detail={data} />
+                <EmbeddedPosition key={positionKey} detail={data} />
+              </TerminalHistory>
+            </div>
+            <Quote key={`${positionKey}:${data.venue}:${trade.openTrade}:${trade.startSell}`} detail={data} {...trade} />
           </div>
         </>
       )}

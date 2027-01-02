@@ -1,6 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type * as SQLite from "node:sqlite";
 import { encodeAbiParameters, encodeEventTopics, parseEther, zeroAddress, type Address, type Hex } from "viem";
 import { describe, expect, it } from "vitest";
 import { LaunchStore } from "../server/launches.ts";
@@ -46,6 +48,18 @@ function chainFor(open: boolean) {
 }
 
 describe("0xcat shared launch registry", () => {
+  it("publishes canonical profile links after confirmation", async () => {
+    const store = new LaunchStore(":memory:");
+    try {
+      store.prepare("Classic", creator, call, { ...draft, webUrl: "HTTPS://CAT.EXAMPLE",
+        twitterUrl: "https://x.com/cat", telegramUrl: "https://t.me/cat", deboxUrl: "https://DEBOX.PRO/group?i=1",
+      }, image, 100n);
+      await store.reconcile(chainFor(false).chain);
+      expect(store.list()).toMatchObject([{ address: token, website: "https://cat.example/",
+        twitter: "https://x.com/cat", telegram: "https://t.me/cat", debox: "https://debox.pro/group?i=1" }]);
+    } finally { store.close(); }
+  });
+
   it.each(["Classic", "OpenFour"] as const)("recovers %s after restart and revokes a reorganized launch", async source => {
     const dir = mkdtempSync(join(tmpdir(), "cat-launch-test-"));
     const path = join(dir, "launch.sqlite");
@@ -64,12 +78,20 @@ describe("0xcat shared launch registry", () => {
       state.outage = true;
       await expect(store.reconcile(chain)).rejects.toThrow("rpc offline");
       store.close();
+      // Simulate a profile persisted before DeBox support and stricter website validation.
+      const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof SQLite;
+      const legacy = new DatabaseSync(path);
+      try {
+        legacy.exec(`UPDATE launches56 SET profile = json_set(profile,
+          '$.website', 'https://localhost', '$.twitter', 'HTTPS://X.COM/cat')`);
+      } finally { legacy.close(); }
       store = new LaunchStore(path);
       state.outage = false;
       await Promise.all([store.reconcile(chain), store.reconcile(chain)]);
       const reader = new LaunchStore(path);
       try {
         expect(reader.list()).toEqual([{ address: token, creator, tx, source, block: 101, launchedAt: 1000,
+          twitter: "https://x.com/cat",
           name: "Black Cat", symbol: "CAT", description: "test launch", image: expect.stringMatching(/^\/api\/spot\/icon\//) }]);
         state.hash = "0xdef";
         state.logs = [];

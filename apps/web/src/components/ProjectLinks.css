@@ -1,0 +1,25 @@
+.studio .project-links { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+.studio .project-links a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 8px;
+  min-height: 34px;
+  min-width: 34px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+}
+.studio .project-links a:is(:hover, :focus-visible) { color: var(--violet); border-color: currentColor; background: var(--tint); }
+.studio .project-links svg { flex: none; }
+.studio .project-links small { color: var(--muted); }
+.studio .project-links.is-compact { margin-top: 8px; }
+.studio .project-links.is-preview { display: grid; grid-template-columns: minmax(0, 1fr); }
+.studio .project-links.is-preview a { justify-content: start; text-align: left; overflow-wrap: anywhere; padding-block: 6px; }
+.studio .project-links.is-preview bdi { min-width: 0; font-size: 12px; }
+@media (max-width: 960px), (pointer: coarse) {
+  .studio .project-links a { min-width: 44px; min-height: 44px; }
+}

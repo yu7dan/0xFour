@@ -301,13 +301,13 @@ function sameLaunches(a: PublicLaunch[], b: PublicLaunch[]) {
     const r = b[i]!;
     return l.address === r.address && l.tx === r.tx && l.source === r.source && l.block === r.block &&
       l.creator === r.creator && l.launchedAt === r.launchedAt && l.image === r.image && l.description === r.description &&
-      l.website === r.website && l.twitter === r.twitter && l.telegram === r.telegram;
+      l.website === r.website && l.twitter === r.twitter && l.telegram === r.telegram && l.debox === r.debox;
   });
 }
 
 function withLaunch(row: Listing, launch: PublicLaunch, created: boolean): Listing {
-  const { tx, block, creator, launchedAt, image, description, website, twitter, telegram } = launch;
-  return { ...row, launchTx: tx, block, created, creator, launchedAt, image, description, website, twitter, telegram };
+  const { tx, block, creator, launchedAt, image, description, website, twitter, telegram, debox } = launch;
+  return { ...row, launchTx: tx, block, created, creator, launchedAt, image, description, website, twitter, telegram, debox };
 }
 
 // Bound concurrent RPC work without limiting which registered launches get checked.

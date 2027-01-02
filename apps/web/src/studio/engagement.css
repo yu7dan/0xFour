@@ -1,0 +1,209 @@
+.docs-page .guide-heading,
+.docs-page article footer,
+.flywheel-page .wheel-window {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.docs-page .guide-heading {
+  margin: 36px 0 16px;
+}
+.docs-page .guide-heading a,
+.docs-page .guide-back,
+.docs-page article footer a,
+.flywheel-page .flywheel-flow header a {
+  width: fit-content;
+  color: var(--violet);
+  font-size: 13px;
+  font-weight: 750;
+  min-height: 38px;
+}
+.docs-page .guide-heading a:hover,
+.docs-page .guide-back:hover,
+.docs-page article footer a:hover,
+.flywheel-page .flywheel-flow header a:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.docs-page .doc-card {
+  grid-template-columns: 1fr auto;
+  align-content: start;
+  min-height: 164px;
+}
+.docs-page .doc-no {
+  align-self: center;
+}
+.docs-page .doc-card h3 {
+  font-size: 17px;
+}
+.docs-page .doc-card p {
+  grid-column: 1 / -1;
+  font-size: 13px;
+}
+.docs-page .doc-arrow {
+  grid-area: 2 / 2;
+  display: flex;
+  margin: 0;
+}
+.docs-page.guide-reader {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 216px;
+  max-width: 1020px;
+  align-items: start;
+  gap: 16px 24px;
+}
+.guide-reader .guide-back {
+  grid-column: 1 / -1;
+}
+.guide-reader article {
+  padding: clamp(20px, 3vw, 40px);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--card);
+  box-shadow: 3px 4px var(--soft);
+}
+.guide-reader h1 {
+  margin: 14px 0 8px;
+}
+.guide-reader article > p {
+  color: var(--muted);
+}
+.guide-reader section {
+  margin-top: 28px;
+}
+.guide-reader section h2 {
+  margin-bottom: 8px;
+  font-size: 18px;
+}
+.guide-reader section p {
+  line-height: 1.9;
+  font-size: 15px;
+}
+.guide-reader article footer {
+  margin-top: 30px;
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+.guide-reader article footer .guide-action {
+  background: var(--tint);
+  border-radius: 10px;
+  padding: 0 14px;
+}
+.guide-reader nav {
+  display: grid;
+  gap: 4px;
+}
+.guide-reader nav a {
+  border-radius: 10px;
+  padding: 12px 14px;
+  gap: 12px;
+  font-weight: 650;
+  color: var(--muted);
+}
+.guide-reader nav a:hover,
+.guide-reader nav a[aria-current] {
+  background: var(--tint);
+  color: var(--violet);
+}
+.docs-page .guide-missing,
+.flywheel-page .wheel-status {
+  border-radius: 14px;
+  padding: 18px;
+  background: var(--tint);
+  color: var(--violet);
+}
+.flywheel-page .wheel-window {
+  margin-bottom: 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.flywheel-page .wheel-window b {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--violet);
+  font-size: 14px;
+}
+.flywheel-page .flywheel-stats article {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.flywheel-page .flywheel-stats strong {
+  font-size: clamp(18px, 2vw, 25px);
+}
+.flywheel-page .flywheel-step {
+  align-content: start;
+}
+.flywheel-page .flywheel-step:hover {
+  border-color: var(--violet);
+  background: var(--tint);
+}
+.flywheel-page .flywheel-step p,
+.flywheel-page .boundary-card p {
+  font-size: 13px;
+  line-height: 1.75;
+}
+.flywheel-page .wheel-plan {
+  background: var(--tint);
+}
+.flywheel-page .wheel-plan h2 {
+  color: var(--violet);
+}
+@media (max-width: 1160px) {
+  .docs-page .docs-grid,
+  .flywheel-page .flywheel-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .flywheel-page .step-arrow {
+    display: none;
+  }
+  .docs-page .debut-copy .line {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 840px) {
+  .docs-page.guide-reader {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .guide-reader nav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .guide-reader nav a {
+    padding: 10px 6px;
+    gap: 6px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 600px) {
+  .docs-page .docs-grid,
+  .flywheel-page .flywheel-steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .docs-page .doc-card,
+  .flywheel-page .flywheel-step {
+    grid-template-columns: auto 1fr auto;
+    min-height: 0;
+    gap: 6px 12px;
+    padding: 14px;
+  }
+  .docs-page .doc-icon,
+  .flywheel-page .step-icon {
+    grid-area: 1 / 1 / 3;
+  }
+  .docs-page .doc-card .doc-no,
+  .flywheel-page .step-index {
+    grid-area: 1 / 3;
+  }
+  .docs-page .doc-card p,
+  .flywheel-page .flywheel-step p {
+    grid-column: 2 / -1;
+  }
+  .docs-page .doc-arrow {
+    display: none;
+  }
+  .flywheel-page .flywheel-stats article {
+    padding: 13px;
+  }
+}

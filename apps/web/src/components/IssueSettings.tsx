@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { Select } from "../studio/Select";
 import {
   allocations,
   defaultTax,
@@ -11,9 +12,13 @@ import {
 } from "../lib/launchSettings.js";
 import type { Draft } from "../lib/issue.js";
 import { Icon } from "./UI.js";
+import { ProjectLinks } from "./ProjectLinks.js";
+import type { IssueEngine } from "../lib/issueDraft.ts";
 
 type SettingsProps = { draft: Draft; change: (patch: Partial<Draft>) => void; address?: string };
-export function IssueModes({ draft, change }: SettingsProps) {
+export function IssueModes({ draft, change, engine, selectEngine }: SettingsProps & {
+  engine: IssueEngine; selectEngine: (engine: IssueEngine) => void;
+}) {
   const saved = useRef<Tax>(defaultTax);
   return (
     <div className="issue-block">
@@ -34,26 +39,35 @@ export function IssueModes({ draft, change }: SettingsProps) {
       <div className="issue-modes">
         {(
           [
-            ["无税发行", "不收项目税，按平台费率交易", "zap"],
-            ["有税发行", "自定义买卖税率和税金分配", "chart-pie"],
+            ["无税发行", "不收项目税，按平台费率交易", "zap", "即时开盘"],
+            ["有税发行", "自定义买卖税率和税金分配", "chart-pie", "Classic"],
           ] as const
-        ).map(([title, text, icon], i) => (
+        ).map(([title, text, icon, badge], i) => (
           <button
             key={title}
             type="button"
             aria-pressed={!!draft.tax === !!i}
             onClick={() => {
+              if (!!draft.tax === !!i) return;
+              if (i) selectEngine("Classic");
               if (draft.tax) saved.current = draft.tax;
               change({ tax: i ? saved.current : null });
             }}
           >
             <Icon name={icon} size={21} />
-            <strong>{title}</strong>
+            <span className="issue-mode-copy"><strong>{title}</strong><small>{text}</small></span>
+            <span className="issue-mode-badge">{badge}</span>
             <span className="issue-dot" />
-            <small>{text}</small>
           </button>
         ))}
       </div>
+      {!draft.tax && <>
+        <div className="issue-picks" role="group" aria-label="无税发行方案">
+          <button type="button" aria-pressed={engine === "Classic"} onClick={() => selectEngine("Classic")}>标准发行 · Classic</button>
+          <button type="button" aria-pressed={engine === "OpenFour"} onClick={() => selectEngine("OpenFour")}>创作者激励 · OpenFour</button>
+        </div>
+        <small>{engine === "OpenFour" ? "BNB 内盘不收项目税，毕业后适用 Four.meme 的创作者与平台费率。" : "标准曲线交易，平台交易费和网络费另计。"}</small>
+      </>}
     </div>
   );
 }
@@ -242,65 +256,31 @@ export function SocialFields({ draft, change }: SettingsProps) {
         </div>
       </div>
       <div className="issue-block" id="issue-settings">
-        <h2>发行设置</h2>
-        <div className="issue-two">
-          <label>
-            分类
-            <select value={draft.label} onChange={(e) => change({ label: e.target.value as Draft["label"] })}>
-              {tags.map((t) => (
-                <option key={t}>{t}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            募集币种
-            <span className="issue-asset">
-              <Icon name="bnb" />
-              BNB <small>BSC</small>
-            </span>
-          </label>
-        </div>
-        <div className="cat-line">
-          <div>
-            <b>防狙击</b>
-            <small className="issue-hint">开启后，开盘前几个区块的平台交易费更高，随后逐步降低。</small>
-          </div>
-          <button
-            role="switch"
-            className="issue-switch"
-            type="button"
-            aria-label="防狙击"
-            aria-checked={draft.feePlan}
-            onClick={() => change({ feePlan: !draft.feePlan })}
-          >
-            <span />
-          </button>
-        </div>
-        <label>
-          发行时首购 <small>BNB · 选填</small>
-          <input
-            id="issue-preSale"
-            inputMode="decimal"
-            placeholder="0"
-            value={draft.preSale}
-            onFocus={(e) => e.target.select()}
-            onBlur={() => {
-              if (!draft.preSale) change({ preSale: "0" });
-            }}
-            onChange={(e) => change({ preSale: e.target.value })}
-          />
-        </label>
-        <div className="issue-picks">
-          {["0", "0.01", "0.05", "0.1", "0.5"].map((n) => (
-            <button
-              key={n}
-              type="button"
-              aria-pressed={draft.preSale === n}
-              onClick={() => change({ preSale: n })}
-            >
-              {n === "0" ? "不首购" : n + " BNB"}
-            </button>
-          ))}
+        <div className="issue-settings-heading"><div><h2>发行设置</h2><small>分类、募集资产与开盘策略</small></div></div>
+        <div className="issue-settings-grid">
+          <section className="issue-setting-card">
+            <header><strong>基础资产</strong><small>决定市场展示和募集方式</small></header>
+            <label>
+              分类
+              <Select label="选择发行分类" value={draft.label} options={tags.map((tag) => ({ value: tag, label: tag }))} onChange={(label) => change({ label })} />
+            </label>
+            <label>
+              募集币种
+              <span className="issue-asset"><Icon name="bnb" /><strong>BNB</strong><small>BSC Smart Chain · 原生资产</small><Icon name="check" size={14}/></span>
+            </label>
+          </section>
+          <section className="issue-setting-card">
+            <header><strong>开盘策略</strong><small>控制首购与早期交易保护</small></header>
+            <div className="issue-setting-row">
+              <div><b>防狙击</b><small>开盘前几个区块提高平台交易费，随后逐步降低。</small></div>
+              <button role="switch" className="issue-switch" type="button" aria-label="防狙击" aria-checked={draft.feePlan} onClick={() => change({ feePlan: !draft.feePlan })}><span /></button>
+            </div>
+            <label>
+              发行时首购 <small>BNB · 选填</small>
+              <input id="issue-preSale" inputMode="decimal" placeholder="0" value={draft.preSale} onFocus={(e) => e.target.select()} onBlur={() => { if (!draft.preSale) change({ preSale: "0" }); }} onChange={(e) => change({ preSale: e.target.value })}/>
+            </label>
+            <div className="issue-picks">{["0", "0.01", "0.05", "0.1", "0.5"].map((n) => <button key={n} type="button" aria-pressed={draft.preSale === n} onClick={() => change({ preSale: n })}>{n === "0" ? "不首购" : n + " BNB"}</button>)}</div>
+          </section>
         </div>
       </div>
     </>
@@ -310,24 +290,7 @@ export function ModeSummary({ draft, creatorIncentives = false }: { draft: Draft
   const t = draft.tax;
   return (
     <>
-      {[draft.webUrl, draft.twitterUrl, draft.telegramUrl, draft.deboxUrl].some(Boolean) && (
-        <div className="issue-links-preview">
-          {[
-            ["网站", draft.webUrl],
-            ["X", draft.twitterUrl],
-            ["Telegram", draft.telegramUrl],
-            ["DeBox", draft.deboxUrl],
-          ].map(
-            ([label, url]) =>
-              url && (
-                <div key={label}>
-                  <small>{label}</small>
-                  <bdi>{url}</bdi>
-                </div>
-              ),
-          )}
-        </div>
-      )}
+      <ProjectLinks variant="preview" profile={{ website: draft.webUrl, twitter: draft.twitterUrl, telegram: draft.telegramUrl, debox: draft.deboxUrl }} />
       <div className="cat-line">
         <span>发行方式</span>
         <b>

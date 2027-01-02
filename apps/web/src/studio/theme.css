@@ -1,0 +1,347 @@
+@font-face {
+  font-family: Inter;
+  src: url(/inter.woff2) format("woff2");
+  font-display: swap;
+}
+:root {
+  color-scheme: light;
+  --paper: #f8f9fc;
+  --card: #fff;
+  --ink: #19182d;
+  --muted: #66677f;
+  --line: #dedeea;
+  --tint: #efedff;
+  --green: #007e55;
+  --red: #c83258;
+  --lime: #c5f542;
+  --violet: #6750cd;
+  --pink: #ff5498;
+  --soft: #b9b0ff;
+  --sk-card: var(--card);
+  --sk-ink: var(--ink);
+  --sk-dim: var(--muted);
+  --sk-track: var(--line);
+  --sk-soft: var(--soft);
+  --sk-pri: #9983ff;
+  --sk-acc: var(--pink);
+  --sk-bw: 2px;
+  --sk-btn-line: #19182d;
+  --sk-r: 13px;
+  --sk-btn-sh: 3px 4px 0 #19182d;
+  --sk-sh: 4px 4px 0 var(--soft);
+  font:
+    14px/1.5 Inter,
+    "PingFang SC",
+    system-ui,
+    sans-serif;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #101017;
+  --card: #1c1c29;
+  --ink: #f5f5fc;
+  --muted: #aeaeca;
+  --line: #3b3b52;
+  --tint: #353150;
+  --green: #42e6a4;
+  --red: #ff708b;
+  --lime: #d1ff48;
+  --violet: #c0b2ff;
+  --pink: #ff68aa;
+  --soft: #7065b7;
+  --sk-btn-line: #080810;
+  --sk-btn-sh: 3px 4px 0 var(--soft);
+}
+* {
+  box-sizing: border-box;
+}
+body,
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+body {
+  background: var(--paper);
+  overscroll-behavior-y: contain;
+}
+/* Keep decorative overflow from Sakuga's back canvas out of the scrollable page. */
+.content {
+  overflow-x: clip;
+}
+body:has(dialog:modal) > canvas.sakuga-fx { visibility: hidden; }
+html {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--violet) 48%, transparent)
+    transparent;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--violet) 42%, transparent)
+    transparent;
+}
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--violet) 42%, transparent);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 99px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--violet);
+  background-clip: padding-box;
+}
+.wide-panel {
+  width: min(1040px, 94vw);
+}
+.wide-panel .sheet {
+  max-height: 90dvh;
+}
+.wide-panel .sheet > .product-page {
+  min-height: 0;
+}
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+button,
+a,
+select {
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+button,
+a,
+.line,
+.theme,
+header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+button {
+  border: 0;
+  background: none;
+  padding: 0;
+  justify-content: center;
+  font-weight: 650;
+}
+a {
+  color: inherit;
+  text-decoration: none;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+:focus-visible {
+  outline: 3px solid var(--violet);
+  outline-offset: 3px;
+}
+::selection {
+  background: #d9ff79;
+  color: #19182d;
+}
+.icon {
+  display: inline-flex;
+  flex: none;
+}
+.icon svg {
+  width: 100%;
+  height: 100%;
+}
+h1,
+h2,
+h3 {
+  letter-spacing: -0.04em;
+  line-height: 1.25;
+  font-weight: 850;
+}
+h1 {
+  font-size: clamp(26px, 2.3vw, 38px);
+}
+h2 {
+  font-size: 20px;
+}
+h3 {
+  font-size: 16px;
+}
+small,
+.hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+strong,
+b {
+  font-weight: 780;
+}
+.positive {
+  color: var(--green);
+}
+.negative {
+  color: var(--red);
+}
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+.theme {
+  gap: 6px;
+  --sk-toggle-w: 48px;
+}
+sakuga-toggle {
+  margin: 0;
+}
+sakuga-button {
+  --sk-card: var(--lime);
+  --sk-ink: #19182d;
+  flex: none;
+}
+sakuga-button::part(button) {
+  font:
+    800 15px/1.2 Inter,
+    system-ui,
+    sans-serif;
+  padding: 13px 24px;
+  white-space: nowrap;
+}
+sakuga-button,
+sakuga-command,
+sakuga-segmented,
+sakuga-progress {
+  overflow: clip;
+  overflow-clip-margin: 120px;
+}
+.sheet sakuga-progress:not([compact])::part(bar) {
+  height: 24px;
+}
+.sheet .sample-meter {
+  padding-bottom: 64px;
+}
+sakuga-segmented::part(bar) {
+  box-shadow: 3px 3px var(--soft);
+}
+sakuga-command {
+  max-width: none;
+}
+sakuga-progress {
+  --sk-progress-width: 100%;
+  --sk-fill: var(--lime);
+}
+sakuga-progress::part(progress) {
+  padding: 0;
+  margin: 0;
+}
+sakuga-progress::part(bar) {
+  height: 12px;
+  border-width: 2px;
+}
+sakuga-progress::part(label) {
+  display: none;
+}
+dialog {
+  padding: 0;
+  border: 0;
+  background: none;
+  overflow: visible;
+  width: min(520px, 92vw);
+  color: inherit;
+  max-height: 88dvh;
+}
+dialog::backdrop {
+  background: #14132a66;
+  backdrop-filter: blur(4px);
+}
+body:has(dialog:modal) {
+  overflow: hidden;
+}
+.sheet {
+  background: var(--card);
+  border: 2px solid var(--ink);
+  box-shadow: 6px 7px var(--soft);
+  border-radius: 22px;
+  padding: 24px;
+  max-height: 88dvh;
+  overflow: auto;
+  animation: drop 0.28s cubic-bezier(0.23, 1.4, 0.48, 1);
+}
+.sheet {
+  overflow-x: hidden;
+}
+.sheet > header {
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+.sheet > header button {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--paper);
+}
+.sheet p {
+  color: var(--muted);
+  margin: 14px 0;
+}
+.sheet a {
+  justify-content: center;
+  background: var(--ink);
+  color: var(--card);
+  border-radius: 12px;
+  padding: 13px;
+  margin-top: 20px;
+  font-weight: 750;
+}
+.history {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 20px;
+  font-size: 12px;
+  color: var(--violet);
+}
+@keyframes drop {
+  from {
+    opacity: 0.3;
+    transform: translateY(-30px) scale(0.93);
+  }
+}
+@media (max-width: 740px) {
+  dialog {
+    margin: auto 0 0;
+    max-width: none;
+    width: 100%;
+  }
+  .sheet {
+    border-radius: 22px 22px 0 0;
+    box-shadow: none;
+    padding: 18px 18px calc(22px + env(safe-area-inset-bottom));
+  }
+  .theme {
+    --sk-toggle-w: 44px;
+  }
+  .theme .icon {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

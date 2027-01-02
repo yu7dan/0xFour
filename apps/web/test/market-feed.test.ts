@@ -1,9 +1,11 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getAddress, parseEther, toHex, zeroAddress, type Address } from "viem";
 import type * as Viem from "viem";
 import { core, manager, wbnb } from "../src/lib/bsc.ts";
 import type { PublicLaunch } from "../server/launches.ts";
-import { boardSnapshot, detail, feed } from "../server/market.ts";
+import { boardSnapshot, detail, feed, marketApi } from "../server/market.ts";
+import { metadata } from "../server/metadata.ts";
 
 const chain = vi.hoisted(() => ({
   getChainId: vi.fn(), getBlockNumber: vi.fn(), getBlock: vi.fn(),
@@ -64,6 +66,9 @@ describe("registered market activity", () => {
     registeredLaunches.mockReturnValue([launch(200)]);
     const { listings } = await boardSnapshot();
     expect(listings).toMatchObject([{ address: token(200), launchTx: launch(200).tx }]);
+    const debox = "https://debox.pro/group";
+    registeredLaunches.mockReturnValue([{ ...launch(200), debox }]);
+    expect((await boardSnapshot()).listings).toMatchObject([{ address: token(200), debox }]);
     registeredLaunches.mockImplementation(() => { throw Error("registry offline"); });
     await expect(boardSnapshot()).rejects.toThrow("registry offline");
     registeredLaunches.mockReturnValue([]);
@@ -109,8 +114,29 @@ describe("registered market activity", () => {
     });
   });
 
+  it("serves cached external DeBox links on direct reads without adding the token to the board", async () => {
+    const address = token(410);
+    registeredLaunches.mockReturnValue([]);
+    chain.readContract.mockResolvedValue([address, zeroAddress, 0n]);
+    const request = { method: "GET", url: `/api/spot/token/${address}`, headers: {} } as IncomingMessage;
+    const end = vi.fn();
+    const response = { setHeader: vi.fn(), end } as unknown as ServerResponse;
+    vi.stubGlobal("fetch", async () => Response.json({ code: 0, data: {
+      networkCode: "BSC", address, deboxUrl: "https://DEBOX.PRO/cat", webUrl: "https://localhost",
+    } }));
+    try {
+      await marketApi(request, response, vi.fn());
+      await metadata(address);
+      await marketApi(request, response, vi.fn());
+      const { listing } = JSON.parse(end.mock.calls.at(-1)![0]);
+      expect(listing).toMatchObject({ address, debox: "https://debox.pro/cat" });
+      expect(listing).not.toHaveProperty("website");
+      expect((await feed()).listings).toEqual([]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("serves direct chain detail independently and decorates it only while a matching registration exists", async () => {
-    const own = launch(400);
+    const own = { ...launch(400), debox: "https://debox.pro/cat" };
     registeredLaunches.mockReturnValue([]);
     chain.getLogs.mockImplementation(async ({ toBlock }) => toBlock === 9000n ? [trade(own.address), trade(token(401))] : []);
     chain.readContract.mockResolvedValue([own.address, zeroAddress, 0n]);
@@ -121,6 +147,7 @@ describe("registered market activity", () => {
     registeredLaunches.mockReturnValue([own]);
     expect((await detail(own.address)).listing).toMatchObject({
       launchTx: own.tx, creator, description: own.description, image: own.image, launchedAt: own.launchedAt,
+      debox: own.debox,
     });
   });
 });

@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { getAddress, isAddress, zeroAddress, type Address } from "viem";
+import { socialProfile } from "../src/lib/social.ts";
 import type { Listing } from "../src/lib/spot.ts";
 import { SingleFlightCache } from "./cache.ts";
 import { fourIconPath, readBounded } from "./icons.ts";
@@ -9,15 +10,6 @@ const cache = new SingleFlightCache<Partial<Listing>>({ maxEntries: 512, ttlMs: 
 const workers = Array.from({ length: 3 }, () => ({ pending: 0, ready: Promise.resolve() }));
 let nextStart = 0, failures = 0, pausedUntil = 0;
 
-function link(value: unknown, hosts?: string[]) {
-  if (typeof value !== "string" || value.length > 200 || !/^https:\/\//i.test(value) || /[\s\\\p{Cc}\p{Cf}]/u.test(value)) return;
-  const url = URL.parse(value);
-  if (!url || url.username || url.password || url.port || url.href.length > 512) return;
-  if (!/^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/.test(url.hostname) || /\.(localhost|local|internal)$/.test(url.hostname)) return;
-  if (hosts && !hosts.includes(url.hostname)) return;
-  return url.href;
-}
-
 function parse(body: unknown, address: string) {
   const { code, data } = body as { code?: unknown; data?: Record<string, unknown> };
   if (
@@ -25,7 +17,7 @@ function parse(body: unknown, address: string) {
     typeof data.address !== "string" || data.address.toLowerCase() !== address
   ) throw Error("invalid_metadata");
 
-  const result: Partial<Listing> = {};
+  const result: Partial<Listing> = socialProfile(data);
   if (typeof data.image === "string" && data.image.length <= 160) result.image = data.image;
   if (typeof data.launchTime === "number" && Number.isSafeInteger(data.launchTime) &&
       data.launchTime >= 1_577_836_800_000 && data.launchTime <= Date.now() + 86_400_000)
@@ -36,12 +28,6 @@ function parse(body: unknown, address: string) {
     const text = data.descr.replace(/\s+/gu, " ").replace(/[\p{Cc}\p{Bidi_Control}\u200b\ufeff]/gu, "").trim();
     if (text) result.description = text.slice(0, 500).replace(/[\ud800-\udbff]$/, "");
   }
-  const website = link(data.webUrl);
-  const twitter = link(data.twitterUrl, ["x.com", "www.x.com", "twitter.com", "www.twitter.com"]);
-  const telegram = link(data.telegramUrl, ["t.me", "telegram.me", "telegram.org"]);
-  if (website) result.website = website;
-  if (twitter) result.twitter = twitter;
-  if (telegram) result.telegram = telegram;
   return result;
 }
 

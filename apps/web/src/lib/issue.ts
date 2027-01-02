@@ -16,6 +16,7 @@ import {
 } from "viem";
 import { manager, wbnb } from "./bsc.ts";
 import { expectedTemplate, tags, taxProblem, type LaunchSettings } from "./launchSettings.ts";
+import { socialFields, socialUrl } from "./social.ts";
 export type Draft = LaunchSettings & {
   deboxUrl: string;
   name: string;
@@ -36,21 +37,13 @@ export function needsFunding(balance: bigint | undefined, firstBuy: string, fee 
   if (balance === undefined || !/^(0|[1-9]\d{0,2})(\.\d{1,18})?$/.test(firstBuy)) return false;
   return balance <= parseEther(firstBuy) + fee;
 }
-const validLink = (link: string, hosts?: string[]) => {
-  if (!link) return true;
-  try {
-    const u = new URL(link);
-    return (
-      link.length <= 200 &&
-      u.protocol === "https:" &&
-      !u.username &&
-      !u.password &&
-      (!hosts || hosts.includes(u.hostname))
-    );
-  } catch {
-    return false;
+function socialError(d: Draft) {
+  for (const [key, field] of socialFields) {
+    if (d[field] === "" || socialUrl(key, d[field])) continue;
+    const label = { website: "官方网站", twitter: "X / Twitter ", telegram: "Telegram ", debox: "DeBox " }[key];
+    return { fieldId: `issue-${field}`, message: `${label}请填写有效的 HTTPS 链接。` };
   }
-};
+}
 export function validateDraft(d: Draft) {
   if (
     !d ||
@@ -71,12 +64,7 @@ export function validateDraft(d: Draft) {
     /[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/.test(d.name + d.symbol)
   )
     throw new IssueError("请填写名称、简称和简介，去掉首尾空格。");
-  if (
-    !validLink(d.webUrl) ||
-    !validLink(d.twitterUrl, ["x.com", "www.x.com", "twitter.com", "www.twitter.com"]) ||
-    !validLink(d.telegramUrl, ["t.me", "telegram.me", "telegram.org"]) ||
-    !validLink(d.deboxUrl, ["debox.pro", "www.debox.pro", "m.debox.pro", "app.debox.pro"])
-  )
+  if (socialError(d))
     throw new IssueError("请检查网站、X、Telegram 和 DeBox 的 HTTPS 链接。");
   if (!tags.includes(d.label) || typeof d.feePlan !== "boolean")
     throw new IssueError("请选择有效分类和防狙击设置。");
@@ -121,13 +109,8 @@ export function firstDraftError(d: Draft): { fieldId: string; message: string } 
     return { fieldId: "issue-symbol", message: "请填写代币简称，去掉首尾空格。" };
   if (typeof d.desc !== "string" || !d.desc.trim() || d.desc.length > 500)
     return { fieldId: "issue-desc", message: "请填写代币简介（500 字符以内）。" };
-  if (!validLink(d.webUrl)) return { fieldId: "issue-webUrl", message: "官方网站请填写有效的 HTTPS 链接。" };
-  if (!validLink(d.twitterUrl, ["x.com", "www.x.com", "twitter.com", "www.twitter.com"]))
-    return { fieldId: "issue-twitterUrl", message: "X / Twitter 请填写有效的 HTTPS 链接。" };
-  if (!validLink(d.telegramUrl, ["t.me", "telegram.me", "telegram.org"]))
-    return { fieldId: "issue-telegramUrl", message: "Telegram 请填写有效的 HTTPS 链接。" };
-  if (!validLink(d.deboxUrl, ["debox.pro", "www.debox.pro", "m.debox.pro", "app.debox.pro"]))
-    return { fieldId: "issue-deboxUrl", message: "DeBox 请填写有效的 HTTPS 链接。" };
+  const invalidLink = socialError(d);
+  if (invalidLink) return invalidLink;
   if (!tags.includes(d.label) || typeof d.feePlan !== "boolean")
     return { fieldId: "issue-settings", message: "请选择有效分类和防狙击设置。" };
   if (typeof d.preSale !== "string" || !/^(0|[1-9]\d{0,2})(\.\d{1,18})?$/.test(d.preSale))
@@ -166,22 +149,6 @@ export function publishedPlan(data: unknown) {
   };
   return { plan: p, terms };
 }
-// Preview-only public terms. No wallet, user session or draft is sent to Four.meme.
-export async function previewTerms(signal: AbortSignal): Promise<Terms> {
-  const response = await fetch("https://four.meme/meme-api/v1/public/config", {
-    method: "GET",
-    credentials: "omit",
-    referrerPolicy: "no-referrer",
-    redirect: "error",
-    cache: "no-store",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
-  });
-  if (!response.ok) throw new IssueError("暂时无法获取公开发行模板");
-  const json = await response.json();
-  if (String(json?.code) !== "0") throw new IssueError("公开发行模板暂不可用");
-  return publishedPlan(json.data).terms;
-}
-
 export function loginMessage(nonce: string) {
   if (typeof nonce !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(nonce))
     throw new IssueError("Four.meme 登录请求无效。");

@@ -13,9 +13,9 @@ export const tokenUrl = (a: string) => "#/bsc/" + a;
 
 export const starsKey = "0xcat.bsc.watch";
 
-export function readStars(): Address[] {
+export function readStars(key = starsKey): Address[] {
   try {
-    const stars: unknown = JSON.parse(localStorage.getItem(starsKey) ?? "[]");
+    const stars: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
     return Array.isArray(stars)
       ? stars.filter((a) => typeof a === "string" && isAddress(a)).slice(0, 80)
       : [];

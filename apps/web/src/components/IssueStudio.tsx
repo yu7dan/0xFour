@@ -4,7 +4,6 @@ import { formatEther, getAddress, isAddress, parseEther, toHex, type Hex } from 
 import { reader, checkAccount, prepareCreation, OrderError, type CreationReview } from "../lib/orders.js";
 import {
   sameFees,
-  previewTerms,
   needsFunding,
   creationCall,
   firstDraftError,
@@ -197,10 +196,7 @@ function Editor({ active, creator, openLogin, workspaces }: StudioProps & {
     setLoading(true);
     setPlan(undefined);
     setTermsError("");
-    const termsRequest = reviewMode
-      ? previewTerms(ctrl.signal)
-      : api<Terms | OpenIssueTerms>(open ? "/openfour" : "", ctrl.signal);
-    termsRequest
+    api<Terms | OpenIssueTerms>(open ? "/openfour" : "", ctrl.signal)
       .then((data) => {
         if (!ctrl.signal.aborted) setPlan(data);
       })
@@ -407,29 +403,44 @@ function Editor({ active, creator, openLogin, workspaces }: StudioProps & {
     }
   }
   return (
-    <section className="cat-issue">
-      <div className="cat-heading">
+    <section className="launch-page">
+      <header className="launch-header">
         <div>
+          <span className="launch-kicker">ISSUE STUDIO · BSC</span>
           <h1>发行代币</h1>
-          <small>Four.meme · BSC 主网</small>
+          <p>配置发行方式、代币资料与开盘参数，发行预览会同步更新。</p>
         </div>
         {session && !reviewMode && (
-          <button className="launch-mine" aria-expanded={showLaunches} onClick={() => viewLaunches(!showLaunches)}>
+          <button className="launch-history-toggle" aria-expanded={showLaunches} onClick={() => viewLaunches(!showLaunches)}>
             <Icon name="rocket" /> 我的发行 <Icon name="chevron-down" />
           </button>
         )}
-      </div>
-      <div className="cat-issue-shell">
+      </header>
+      <div className="launch-shell">
         {!reviewMode && creator.controls(locked || !!receipt)}
-        {message && !session && <small role="alert">{message}</small>}
+        {message && !session && <small role="alert" className="launch-alert">{message}</small>}
         {showLaunches && active && session && (
-          <section className="cat-panel launch-history"><MyLaunches account={session.account} activities={activities} /></section>
+          <section className="launch-history"><MyLaunches account={session.account} activities={activities} /></section>
         )}
-        <div className={receipt ? "cat-issue-layout launch-receipt" : "cat-issue-layout"}>
-        <fieldset className="cat-panel" disabled={locked || !!receipt} hidden={!!receipt}>
-          {!reviewMode && (
+        <div className={receipt ? "launch-layout launch-receipt" : "launch-layout"}>
+        <fieldset className="launch-form" disabled={locked || !!receipt} hidden={!!receipt}>
+          <IssueModes
+            key={revision}
+            draft={selectedDraft}
+            change={patch}
+            engine={engine}
+            selectEngine={(mode) => {
+              if (mode === engine) return;
+              notifyCopy("");
+              setPlan(undefined);
+              setTermsError("");
+              setLoading(true);
+              warn("");
+              chooseEngine(mode);
+            }}
+          />
             <div className="issue-block">
-              <h2>发行引擎</h2>
+              <h2>发行草稿</h2>
               <div className="cat-draft-controls">
                 <button type="button" onClick={() => manageDraft("save")}>
                   {hasCopy ? "更新暂存" : "暂存草稿"}
@@ -452,37 +463,7 @@ function Editor({ active, creator, openLogin, workspaces }: StudioProps & {
                 {copyNote ||
                   `草稿按钱包分开，切换后可继续编辑。手动暂存会在本标签页保存未加密副本，刷新后可恢复。恢复将覆盖当前输入。`}
               </small>
-              <div className="issue-picks" role="group" aria-label="发行引擎">
-                {(["Classic", "OpenFour"] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    aria-pressed={engine === mode}
-                    onClick={() => {
-                      if (mode !== engine) {
-                        notifyCopy("");
-                        setPlan(undefined);
-                        setTermsError("");
-                        setLoading(true);
-                        warn("");
-                        chooseEngine(mode);
-                      }
-                    }}
-                  >
-                    {mode}
-                  </button>
-                ))}
-              </div>
-              {open && <small>创作者激励 · BNB 内盘，毕业后适用 Four.meme 的创作者与平台费率</small>}
             </div>
-          )}
-          {!open && (
-            <IssueModes
-              key={(receipt?.hash ?? "draft") + (session?.account ?? "")}
-              draft={draft}
-              change={patch}
-            />
-          )}
           {selectedDraft.tax && (
             <TaxControls
               tax={selectedDraft.tax}
@@ -733,7 +714,7 @@ function Editor({ active, creator, openLogin, workspaces }: StudioProps & {
                   )}
                   {reviewMode ? (
                     <small>
-                      浏览器从 Four.meme 读取公开费率。可试填草稿，图片不会上传，预览期间无法提交。
+                      仅查询所选引擎的公开配置。可试填草稿，图片不会上传，预览期间无法提交。
                     </small>
                   ) : !session ? (
                     member ? (

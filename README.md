@@ -17,7 +17,7 @@ Open [the preview](http://127.0.0.1:3101/). This build reads live BSC data and s
 
 ### Protected Vercel preview
 
-The review build serves static assets and a Node function for market data. No always-on server, keeper, database or transaction key is required for this preview. The issuance draft reads the public Four.meme config directly from the browser, without cookies, a referrer, a wallet address or draft data. Four.meme can see the browser's IP and origin.
+The review build serves static assets and a Node function for market data. No always-on server, keeper, database or transaction key is required for this preview. The preview server reads the selected Classic or OpenFour template from the public 0xcat API on Railway. It forwards no browser headers, wallet address or draft data. If the template is unavailable, the form offers a retry.
 
 Use the existing isolated `0xcat-stage-a` Vercel project with Vercel Authentication enabled. Its production slot contains only a 404 page. The preview deploy uses the CLI, independently of pushes to GitHub. Set `VITE_PRIVY_APP_ID` locally at build time. Keep a random 32-byte `CAT_ICON_SIGNING_KEY` in the project's sensitive Preview environment. This server-side value lets different function instances verify the same Four icon URL. Never prefix it with `VITE_`.
 

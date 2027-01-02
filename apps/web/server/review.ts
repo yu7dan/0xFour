@@ -10,6 +10,21 @@ export default async function reviewApi(req: IncomingMessage, res: ServerRespons
     return res.end('{"error":"read_only"}');
   }
   req.url = reviewPath(req.url ?? "/");
+  // Read only the two validated public templates. Never forward browser headers or query data.
+  if (req.url === "/api/spot/issue" || req.url === "/api/spot/issue/openfour") {
+    try {
+      const response = await fetch("https://0xfour-production.up.railway.app" + req.url, {
+        redirect: "error",
+        signal: AbortSignal.timeout(12000),
+      });
+      const terms = await response.json();
+      res.writeHead(response.status);
+      return res.end(JSON.stringify(terms));
+    } catch {
+      res.writeHead(503);
+      return res.end(JSON.stringify({ error: "暂时无法读取公开发行模板，请稍后重试。" }));
+    }
+  }
   return marketApi(req, res, () => {
     res.writeHead(404);
     res.end('{"error":"not_found"}');

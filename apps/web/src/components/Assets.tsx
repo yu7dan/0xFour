@@ -554,38 +554,12 @@ function Profit({ label, value }: { label: string; value: bigint | null }) {
   );
 }
 
-function Holdings({ s }: { s: Session }) {
-  const { activities, signing, history, editHistory, accountWallets } = useTradingAccount();
-  const [tab, selectTab] = useState<WalletTab>("持仓");
-  const [filter, setFilter] = useState<ActivityFilter>("all");
-  const unresolved = activities.filter(needsReview);
-  const alias = accountWallets.find((w) => w.address === s.account && !w.hidden)?.alias;
-  const tabs = useRef<HTMLDivElement>(null);
-  function select(next: WalletTab, focusPending = false) {
-    selectTab(next);
-    setFilter(next === "授权" ? "approve" : focusPending ? "unresolved" : "all");
-    if (focusPending) {
-      tabs.current?.querySelector<HTMLButtonElement>("#wallet-tab-1")?.focus({ preventScroll: true });
-      tabs.current?.scrollIntoView({ block: "start" });
-    }
-  }
+export function useWalletAssets(s: Session) {
+  const { activities, signing, history } = useTradingAccount();
   const extra = history.tokens;
   const [assets, set] = useState<Record<string, (Asset & { value?: bigint | null }) | null>>({});
-  const [panel, show] = useState<"receive" | "import" | "private" | Asset>();
-  const [privatePreset, setPrivatePreset] = useState<{
-    direction: "in" | "out";
-    recipient?: string;
-    seq: number;
-  }>();
-  const openPrivate = (direction: "in" | "out", recipient?: string) => {
-    setPrivatePreset((prev) => ({ direction, recipient, seq: (prev?.seq ?? 0) + 1 }));
-    show("private");
-  };
-  const [query, change] = useState("");
-  const [error, warn] = useState("");
   const [version, refresh] = useState(0);
   const [loading, wait] = useState(false);
-  const [adding, add] = useState(false);
   const tokens = [
     ...new Set([
       ...defaults,
@@ -638,16 +612,52 @@ function Holdings({ s }: { s: Session }) {
       clearTimeout(timer);
     };
   }, [s, ids, activities, version, signing]);
+  return {
+    assets, tokens, loading,
+    refresh: () => refresh((v) => v + 1),
+    rememberAsset: (asset: Asset) => set((old) => ({ ...old, [asset.token]: asset })),
+  };
+}
+
+function Holdings({ s }: { s: Session }) {
+  const { activities, signing, history, editHistory, accountWallets } = useTradingAccount();
+  const { assets, tokens, loading, refresh, rememberAsset } = useWalletAssets(s);
+  const [tab, selectTab] = useState<WalletTab>("持仓");
+  const [filter, setFilter] = useState<ActivityFilter>("all");
+  const unresolved = activities.filter(needsReview);
+  const alias = accountWallets.find((w) => w.address === s.account && !w.hidden)?.alias;
+  const tabs = useRef<HTMLDivElement>(null);
+  function select(next: WalletTab, focusPending = false) {
+    selectTab(next);
+    setFilter(next === "授权" ? "approve" : focusPending ? "unresolved" : "all");
+    if (focusPending) {
+      tabs.current?.querySelector<HTMLButtonElement>("#wallet-tab-1")?.focus({ preventScroll: true });
+      tabs.current?.scrollIntoView({ block: "start" });
+    }
+  }
+  const [panel, show] = useState<"receive" | "import" | "private" | Asset>();
+  const [privatePreset, setPrivatePreset] = useState<{
+    direction: "in" | "out";
+    recipient?: string;
+    seq: number;
+  }>();
+  const openPrivate = (direction: "in" | "out", recipient?: string) => {
+    setPrivatePreset((prev) => ({ direction, recipient, seq: (prev?.seq ?? 0) + 1 }));
+    show("private");
+  };
+  const [query, change] = useState("");
+  const [error, warn] = useState("");
+  const [adding, add] = useState(false);
   async function importToken() {
     if (!isAddress(query.trim())) return warn("请填写有效的 BSC 代币合约地址。");
     const token = getAddress(query.trim());
     if (tokens.includes(token)) return warn("该资产已在列表中。");
-    if (extra.length >= TOKEN_LIMIT) return warn("当前钱包最多手动添加 " + TOKEN_LIMIT + " 种代币。");
+    if (history.tokens.length >= TOKEN_LIMIT) return warn("当前钱包最多手动添加 " + TOKEN_LIMIT + " 种代币。");
     add(true);
     try {
       const asset = await readAsset(s, token);
       await editHistory(s, { type: "import", token });
-      set((old) => ({ ...old, [token]: asset }));
+      rememberAsset(asset);
       show(undefined);
       change("");
     } catch {
@@ -669,7 +679,7 @@ function Holdings({ s }: { s: Session }) {
       <section className="cat-panel cat-vault">
         <div className="cat-line">
           <small><bdi>{alias || "交易钱包"}</bdi> · BSC 主网 · 可用余额</small>
-          <button disabled={loading} aria-label="刷新资产" onClick={() => refresh((v) => v + 1)}>
+          <button disabled={loading} aria-label="刷新资产" onClick={refresh}>
             <Icon name="refresh-cw" />
           </button>
         </div>
@@ -698,6 +708,7 @@ function Holdings({ s }: { s: Session }) {
         </div>
         {!reviewMode && (
           <div className="cat-funding">
+            <header className="cat-funding-heading"><div><h2>资金操作</h2><small>为当前交易钱包准备 BNB，或从这里转出资金</small></div><span>隐私充值是可选路径</span></header>
             <div className="cat-fund-route">
               <b><Icon name="globe" /> 公开转账</b>
               <small>双方地址与金额在链上公开可见。请预留 BNB 网络费。</small>
@@ -716,7 +727,7 @@ function Holdings({ s }: { s: Session }) {
                 active={panel === "private"}
                 preset={privatePreset}
                 show={(next) => show(next ? "private" : undefined)}
-                updated={() => refresh((v) => v + 1)}
+                updated={refresh}
               />
             </Suspense>
           </div>
