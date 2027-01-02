@@ -27,14 +27,15 @@ if (import.meta.env.DEV && typeof PerformanceObserver !== "undefined") {
   }).observe({ type: "resource" });
 }
 
-const Legacy = reviewMode ? null : lazy(async () => {
+const v3LegacyEnabled = import.meta.env.DEV || import.meta.env.VITE_ENABLE_V3_LEGACY === "1";
+const Legacy = reviewMode || !v3LegacyEnabled ? null : lazy(async () => {
   const [{ App }, { default: styles }] = await Promise.all([import("./App.js"), import("./styles.css?inline")]);
   return { default: () => <><style>{styles}</style><App /></> };
 });
 
 function Root() {
   const hash = usePageHash();
-  const legacy = !reviewMode && /^#\/(legacy|portfolio|claim|token|verify|launch|create)(?:\/|$)/.test(hash);
+  const legacy = v3LegacyEnabled && !reviewMode && /^#\/(legacy|portfolio|claim|token|verify|launch|create)(?:\/|$)/.test(hash);
   useEffect(() => {
     if (legacy) document.title = "0xFour · 旧版测试网";
   }, [legacy]);
